@@ -99,7 +99,7 @@ const d = translations(),
     "Configura Lyra como editor predeterminado.",
     "Velocidad de desplazamiento configurable.",
     "Arrastra y suelta tus archivos para ordenarlos.",
-    "Corrección de bugs",
+    "Corrección de bugs.",
   ] as const;
 
 function parseChangelog(raw: string | null): string[] | null {
