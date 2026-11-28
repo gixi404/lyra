@@ -348,6 +348,26 @@ async function scenario(name, spec, source, target, options = {}) {
         nested = await point("folder", options.nestedHover, true);
       }
       assert.ok(nested, `${name}: the parent reveals the full subfolder heading`);
+      if (options.nestedThroughEdges) {
+        const entryRows = (await snapshot()).rows;
+        const parent = await point("folder", target.path);
+        let previousHeading = parent;
+        for (const path of [...options.nestedThroughEdges, options.nestedHover]) {
+          const heading = await point("folder", path, true);
+          assert.ok(heading, `${name}: ${path} is visible`);
+          for (const edge of [{ ...previousHeading, y: previousHeading.y + 17 }, { ...heading, y: heading.y - 17 }]) {
+            await actions([{ type: "pointerMove", duration: 0, ...edge }, { type: "pause", duration: 200 }]);
+            assert.deepEqual((await snapshot()).rows, entryRows,
+              `${name}: passing down toward ${path} does not reorder the parent or the dragged subtree`);
+            assert.deepEqual(await point("folder", target.path), parent,
+              `${name}: the parent heading stays in place on the way to the subfolder`);
+          }
+          if (path !== options.nestedHover) {
+            await actions([{ type: "pointerMove", duration: 0, ...heading }, { type: "pause", duration: 100 }]);
+          }
+          previousHeading = heading;
+        }
+      }
       await actions([{ type: "pointerMove", duration: 160, ...nested }, { type: "pause", duration: 850 }]);
       const open = await execute(`return [...document.querySelectorAll("[data-folder-path]")]
         .find(node => node.dataset.folderPath === ${JSON.stringify(options.nestedHover)})
@@ -796,6 +816,19 @@ try {
       nestedHover: "B/C", folderMove: sourceKind === "folder",
     });
   }
+  await scenario("folder: descend through the edges of a temporarily opened parent into its subfolder", {
+    folders: ["A", "B", "B/C"], files: ["A/Archivo.md", "B/C/Existing.md"], expanded: { B: false, "B/C": false },
+  }, "A", { kind: "folder", path: "B" }, {
+    sourceKind: "folder", destination: "B/C/A", folderMove: true, centerHover: true, hoverMs: 850,
+    nestedHover: "B/C", nestedThroughEdges: [],
+  });
+  await scenario("folder: descend past a collapsed sibling to a later subfolder", {
+    folders: ["A", "B", "B/C", "B/D"], files: ["A/Archivo.md", "B/D/Existing.md"],
+    expanded: { B: false, "B/C": false, "B/D": false },
+  }, "A", { kind: "folder", path: "B" }, {
+    sourceKind: "folder", destination: "B/D/A", folderMove: true, centerHover: true, hoverMs: 950,
+    nestedHover: "B/D", nestedThroughEdges: ["B/C"],
+  });
   for (const theme of ["Day", "Night"]) {
     await scenario(`folder row hover matches notes in ${theme}`, {
       folders: ["B", "B/C"], files: ["B/Existing.md"], theme, realFileRows: true,

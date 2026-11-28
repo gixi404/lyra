@@ -780,6 +780,25 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     dragPointerRef.current = { x, y };
     const list = listRef.current;
     const pointerRow = explorerRowAt(list, x, y);
+    const hoveredFolderId = hoverFolderRef.current;
+    if (!scrolled && pointerRow && hoveredFolderId) {
+      const pointerZone = folderDropZone(pointerRow.getBoundingClientRect(), y);
+      const heading = pointerZone === "after" ? pointerRow
+        : pointerZone === "before" ? pointerRow.previousElementSibling : null;
+      if (heading instanceof HTMLElement && heading.dataset.explorerRowId === hoveredFolderId) {
+        const hovered = flatRowsRef.current.find(row => row.id === hoveredFolderId);
+        const nextHeading = heading.nextElementSibling;
+        const nextFolder = nextHeading instanceof HTMLElement
+          ? flatRowsRef.current.find(row => row.id === nextHeading.dataset.explorerRowId) : undefined;
+        if (hovered && nextFolder?.kind === "folder" && nextFolder.open && nextFolder.id !== source.id) {
+          const hoveredKey = hovered.isRoot ? ROOT_FOLDER_ID : hovered.path;
+          // Keep the center selection across adjacent headings when descending
+          // into a temporarily opened subtree. Reordering here shifts the target.
+          if ((nextFolder.parent === hoveredKey && tempExpanded[hoveredKey])
+            || (nextFolder.parent === hovered.parent && tempExpanded[hovered.parent])) return;
+        }
+      }
+    }
     let hit = pointerRow;
     // The seam immediately above a heading belongs to that heading's insertion slot,
     // even when the pixel under the pointer is still part of the preceding row.
