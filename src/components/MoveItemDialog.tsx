@@ -26,6 +26,8 @@ interface MoveItemDialogProps {
   excluded?: string[];
   /** Modo recuperación: usa comandos de recuperación y textos específicos. */
   recovery?: boolean;
+  /** Restores the item without a filesystem move when its original parent is active. */
+  onRecoverInPlace?: () => Promise<void>;
   /** Llamado tras completar correctamente el movimiento/recuperación. */
   onCompleted?: (destinationPath: string) => void;
 }
@@ -36,7 +38,7 @@ interface MoveItemDialogProps {
  */
 const EMPTY_EXCLUDED: string[] = [];
 
-export default function MoveItemDialog({ isOpen, kind, itemName, onClose, excluded = EMPTY_EXCLUDED, recovery = false, onCompleted }: MoveItemDialogProps) {
+export default function MoveItemDialog({ isOpen, kind, itemName, onClose, excluded = EMPTY_EXCLUDED, recovery = false, onRecoverInPlace, onCompleted }: MoveItemDialogProps) {
   const { isDay } = themes();
   const { setItem } = useStorage();
   const folders = fileStore(state => state.folders);
@@ -53,7 +55,8 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
   const currentDir = isVirtualFolder
     ? getVirtualFolderParent(order, folders.filter(path => !isPathInArchivedFolder(path, archivedFolders)))
     : isVirtualChild ? ROOT_FOLDER_ID : getFileDirectory(itemName);
-  const allowRoot = currentDir !== "";
+  const canRecoverInPlace = recovery && !!onRecoverInPlace && !isPathInArchivedFolder(currentDir, archivedFolders);
+  const allowRoot = currentDir !== "" || canRecoverInPlace;
   const displayName = isFolder ? displayFolderName(itemName) : displayNoteName(itemName);
   const topLevelLabel = isFolder ? "Primer nivel" : undefined;
   const destinationDisplayName = destination === "" && topLevelLabel ? topLevelLabel : displayFolderName(destination);
@@ -69,7 +72,11 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
   });
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (isOpen && recovery) setDestination(canRecoverInPlace ? currentDir : "");
+  }, [isOpen, recovery, canRecoverInPlace, currentDir]);
+
+  useEffect(() => {
+    if (!isOpen || recovery) return;
     const archivedFolders = fileStore.getState().archivedFolders;
     const availableForDefault = folders.filter(path =>
       path !== currentDir
@@ -86,7 +93,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
       setDestination("");
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- excludedKey evita resetear la selección por referencias nuevas con igual contenido
-  }, [isOpen, currentDir, folders, excludedKey]);
+  }, [isOpen, currentDir, folders, excludedKey, recovery]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -131,10 +138,15 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
     if (busy) return;
     const physicalBase = getFileBaseName(itemName);
     const target = isVirtualFolder ? itemName : destination ? `${destination}/${physicalBase}` : physicalBase;
-    if (destination === currentDir || (!isVirtualFolder && !isVirtualChild && target === itemName)) return;
+    const restoreInPlace = canRecoverInPlace && destination === currentDir ? onRecoverInPlace : undefined;
+    if (!restoreInPlace && (destination === currentDir || (!isVirtualFolder && !isVirtualChild && target === itemName))) return;
 
     setBusy(true);
     try {
+      if (restoreInPlace) {
+        await restoreInPlace();
+        return;
+      }
       const listing = fileStore.getState();
       const activeFolders = listing.folders.filter(path => !isPathInArchivedFolder(path, listing.archivedFolders));
       const order = readFolderOrder();
@@ -254,7 +266,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
                     onChange={setDestination}
                     onCreateFolder={createFolder}
                     excluded={excludedPaths}
-                    excludedExact={[currentDir]}
+                    excludedExact={canRecoverInPlace ? undefined : [currentDir]}
                     allowRoot={allowRoot}
                     rootLabel={topLevelLabel}
                     label=""
@@ -277,7 +289,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
                     </button>
                     <button
                       type="submit"
-                      disabled={busy || destination === currentDir}
+                      disabled={busy || (destination === currentDir && !canRecoverInPlace)}
                       className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-all select-none ${
                         busy
                           ? `${isDay ? "bg-accent text-ink" : "bg-sky-500 text-zinc-950"} opacity-40 cursor-not-allowed shadow-none`

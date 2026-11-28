@@ -19,7 +19,7 @@ import Modal from "./Modal.tsx";
 import MoveItemDialog from "./MoveItemDialog.tsx";
 import InfoModal, { InfoRow } from "./InfoModal.tsx";
 import FolderAppearanceDialog from "./FolderAppearanceDialog.tsx";
-import { hasArchivedAncestor, type ArchivedFolderKind } from "../utils/archivePathState.ts";
+import type { ArchivedFolderKind } from "../utils/archivePathState.ts";
 import { cleanupAfterDeletedPaths } from "../utils/deletedPathCleanup.ts";
 import { refreshArchiveState } from "../utils/archiveState.ts";
 
@@ -42,7 +42,7 @@ interface DeleteFolderResult {
   counts: { directFiles: number; totalFiles: number; directFolders: number; totalFolders: number };
 }
 
-type DialogMode = "create" | "rename" | "move" | "archive" | "restore" | "restoreMove" | "delete" | "info" | "personalize" | null;
+type DialogMode = "create" | "rename" | "move" | "archive" | "restore" | "delete" | "info" | "personalize" | null;
 
 export default function FolderMenu({ path, archived = false, structural = false, folderArchiveKind = archived ? "explicit" : "active" }: {
   path: string;
@@ -59,9 +59,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
   const [busy, setBusy] = useState(false);
   const isRoot = path === "";
   const folderName = displayFolderName(path);
-  const archivedFolders = fileStore(state => state.archivedFolders);
   const isArchivedItem = !structural && archived && folderArchiveKind !== "active";
-  const needsRecoveryDestination = isArchivedItem && hasArchivedAncestor(path, archivedFolders);
   const canRename = !archived && !structural;
   const canPersonalize = !archived && !structural;
   const canMove = !archived && !structural;
@@ -307,10 +305,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
         <MenuItem
           icon={RotateCcw}
           label="Recuperar"
-          onSelect={() => {
-            if (needsRecoveryDestination) setMode("restoreMove");
-            else setMode("restore");
-          }}
+          onSelect={() => setMode("restore")}
         />
       )}
 
@@ -359,17 +354,6 @@ export default function FolderMenu({ path, archived = false, structural = false,
       busy={busy}
     />
 
-    <Modal
-      isOpen={mode === "restore"}
-      onClose={() => { if (!busy) setMode(null); }}
-      onConfirm={() => void setArchived(false).then(onRecovered)}
-      title={d.RestoreFolderQuestion}
-      description={`"${folderName}"`}
-      confirmText={d.Recover}
-      cancelText={d.Cancel}
-      busy={busy}
-    />
-
     <MoveItemDialog
       isOpen={mode === "move"}
       kind="folder"
@@ -379,11 +363,12 @@ export default function FolderMenu({ path, archived = false, structural = false,
     />
 
     <MoveItemDialog
-      isOpen={mode === "restoreMove"}
+      isOpen={mode === "restore"}
       kind="folder"
       itemName={path}
       excluded={[path]}
       recovery
+      onRecoverInPlace={() => setArchived(false).then(onRecovered)}
       onClose={() => setMode(null)}
       onCompleted={() => onRecovered()}
     />

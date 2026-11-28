@@ -17,7 +17,7 @@ import { getHighlightSegments, hasNormalizedMatch } from "../utils/searchHighlig
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
 import { explorerRowHoverClass } from "../utils/explorerRowStyles.ts";
 
-function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, onDragEnd, archivedByFolder = false, individuallyArchived = true, needsRecoveryDestination = false }: Props): Component {
+function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, onDragEnd }: Props): Component {
   const { goTo } = navigation(),
     { isDay } = themes(),
     paperIsOpen = configStore(state => state.paperIsOpen),
@@ -99,7 +99,7 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
 
       <div className="flex items-center gap-x-2 shrink-0">
         {!paperIsOpen && <MenuFile fileName={fileName} />}
-        {paperIsOpen && <MenuPaperFile fileName={fileName} individuallyArchived={individuallyArchived} archivedByFolder={archivedByFolder} needsRecoveryDestination={needsRecoveryDestination} />}
+        {paperIsOpen && <MenuPaperFile fileName={fileName} />}
       </div>
     </li>
   );
@@ -113,7 +113,4 @@ interface Props {
   folderDepth?: number;
   onDragStart?: (event: React.DragEvent<HTMLLIElement>) => void;
   onDragEnd?: () => void;
-  archivedByFolder?: boolean;
-  individuallyArchived?: boolean;
-  needsRecoveryDestination?: boolean;
 }

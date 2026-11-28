@@ -146,7 +146,7 @@ async function scenario(name, spec, source, target, options = {}) {
       assert.deepEqual(await projection(), expected(path => subtree(path) || previouslyArchived(path)),
         `${name}: archived trees contain all descendants and no active ancestor shells`);
       await openFolderAction(source, "Recuperar");
-      await confirm("¿Deseas restaurar esta carpeta?", "Recuperar");
+      await confirm("Recuperar Proyecto en Trabajo", "Recuperar");
       await waitFor(`return !window.fixtureArchivedFolders.includes(${JSON.stringify(source)})
         && ![...document.querySelectorAll('[data-explorer-row-kind="folder"]')].some(row => row.dataset.explorerPath === ${JSON.stringify(source)});`,
       "recovering returns the subtree to its original location");
@@ -156,6 +156,42 @@ async function scenario(name, spec, source, target, options = {}) {
       const after = await snapshot();
       assert.deepEqual(after.disk, before.disk, `${name}: archiving and recovering preserve physical note paths`);
       assert.deepEqual(after.folders, before.folders, `${name}: archiving and recovering preserve physical folder paths`);
+      console.log(`PASS ${name}`);
+      return;
+    }
+    if (options.recoveryPicker) {
+      await execute(`document.querySelector('[aria-label="Archivados"]').click();`);
+      for (let i = 0; i < 30 && !await execute(`return !!document.querySelector('[data-list-view="paper"]');`); i++) await sleep(40);
+      for (const [selector, title, expectedOptions] of [
+        ['[data-note-name="Recuperable.md"]', "Recuperar Recuperable en Lyra", ["Lyra", "Destino"]],
+        ['[data-explorer-row-kind="folder"][data-explorer-path="Guardada"]', "Recuperar Guardada en Primer nivel", ["Primer nivel", "Destino"]],
+      ]) {
+        await execute(`document.querySelector(${JSON.stringify(`${selector} [aria-haspopup="menu"]`)}).click();`);
+        let clicked = false;
+        for (let i = 0; i < 30 && !clicked; i++) {
+          clicked = await execute(`const item = [...document.querySelectorAll('[role="menuitem"]')].find(button => button.textContent.trim() === "Recuperar");
+            if (!item) return false; item.click(); return true;`);
+          if (!clicked) await sleep(40);
+        }
+        assert.ok(clicked, `${name}: the archived entry offers recovery`);
+        const dialogSelector = `[role="dialog"][aria-label="${title}"]`;
+        let enabled = false;
+        for (let i = 0; i < 30 && !enabled; i++) {
+          enabled = await execute(`return document.querySelector(${JSON.stringify(dialogSelector)})?.querySelector('button[type=submit]')?.disabled === false;`);
+          if (!enabled) await sleep(40);
+        }
+        assert.ok(enabled, `${name}: ${title} opens with the original location available`);
+        await execute(`document.querySelector(${JSON.stringify(dialogSelector)}).querySelector('form button[type=button]').click();`);
+        let destinations = [];
+        for (let i = 0; i < 20 && destinations.length === 0; i++) {
+          destinations = await execute(`return [...document.querySelectorAll('[role="listbox"] button')].map(button => button.textContent.trim());`);
+          if (!destinations.length) await sleep(40);
+        }
+        assert.deepEqual(destinations, ["Nueva carpeta", ...expectedOptions], `${name}: the picker lists valid destinations`);
+        await execute(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));`);
+        await sleep(200);
+      }
+      assert.deepEqual((await snapshot()).disk, before.disk, `${name}: opening and cancelling recovery does not modify files`);
       console.log(`PASS ${name}`);
       return;
     }
@@ -900,6 +936,10 @@ try {
       "Trabajo/Proyecto/Anterior/Previa.md", "Trabajo/Proyectos/Hermana.md", "Otros/Fuera.md", "Otros/Archivada/Previa.md"],
     archivedFolders: ["Trabajo/Proyecto/Anterior", "Otros/Archivada"], archivedNotes: [], archiveViews: true,
   }, "Trabajo/Proyecto", { kind: "folder", path: "Trabajo" }, { archiveSubtree: true });
+  await scenario("recovery always asks for a destination", {
+    folders: ["Destino", "Guardada"], files: ["Recuperable.md", "Destino/Activa.md", "Guardada/Interna.md"],
+    archivedFolders: ["Guardada"], archivedNotes: ["Recuperable.md"], archiveViews: true,
+  }, "Recuperable.md", { kind: "folder", path: "Destino" }, { recoveryPicker: true });
   await scenario("context menus open once on the side with the most space", {
     folders: ["B", "B/C", "Archivo"], files: ["B/C/Activa.md", "Archivada.md"],
     archivedFolders: ["Archivo"], archivedNotes: ["Archivada.md"], archiveViews: true,

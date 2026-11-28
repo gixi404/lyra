@@ -19,7 +19,7 @@ import { displayNoteLabel, displayNoteName, displayNoteSuccessMessage } from "..
 import { PAGES } from "../utils/consts.ts";
 import { logger } from "../utils/logger.ts";
 
-function MenuPaperFile({ fileName, individuallyArchived = true, archivedByFolder = false, needsRecoveryDestination = false }: Props): Component {
+function MenuPaperFile({ fileName }: Props): Component {
   const d = translations(),
     { getItem } = useStorage(),
     { deleteFile } = useFile(),
@@ -31,17 +31,12 @@ function MenuPaperFile({ fileName, individuallyArchived = true, archivedByFolder
     ),
     { goTo } = navigation(),
     [isRestoreOpen, setIsRestoreOpen] = useState<boolean>(false),
-    [isRestoreMoveOpen, setIsRestoreMoveOpen] = useState<boolean>(false),
-    [isRestoring, setIsRestoring] = useState<boolean>(false),
     restoringRef = useRef(false),
     [isDeleteOpen, setIsDeleteOpen] = useState<boolean>(false),
     isDeleting = fileStore(state => state.deletingFiles.includes(fileName)),
     isEmptyingArchived = fileStore(state => state.isEmptyingArchived),
     deletionBusy = isDeleting || isEmptyingArchived,
     mountedRef = useRef(false);
-
-  void archivedByFolder;
-  void individuallyArchived;
 
   useEffect(() => {
     mountedRef.current = true;
@@ -50,13 +45,7 @@ function MenuPaperFile({ fileName, individuallyArchived = true, archivedByFolder
 
   async function handleRestoreConfirm(): Promise<void> {
     if (restoringRef.current) return;
-    if (needsRecoveryDestination) {
-      setIsRestoreOpen(false);
-      setIsRestoreMoveOpen(true);
-      return;
-    }
     restoringRef.current = true;
-    setIsRestoring(true);
     const restoringName = fileName;
     fileStore.getState().retainForExit(restoringName, "paper");
     const isWelcome = isWelcomeFileName(restoringName);
@@ -88,7 +77,6 @@ function MenuPaperFile({ fileName, individuallyArchived = true, archivedByFolder
       notification("error", `No se pudo recuperar ${displayNoteLabel(restoringName)}`);
     } finally {
       restoringRef.current = false;
-      if (mountedRef.current) setIsRestoring(false);
     }
   }
 
@@ -132,10 +120,7 @@ function MenuPaperFile({ fileName, individuallyArchived = true, archivedByFolder
           icon={RecoveryIcon}
           label={d.Recover ?? "Recuperar"}
           tone="success"
-          onSelect={() => {
-            if (needsRecoveryDestination) setIsRestoreMoveOpen(true);
-            else setIsRestoreOpen(true);
-          }}
+          onSelect={() => setIsRestoreOpen(true)}
         />
 
         <MenuSeparator />
@@ -148,23 +133,13 @@ function MenuPaperFile({ fileName, individuallyArchived = true, archivedByFolder
         />
       </ContextMenu>
 
-      <Modal
-        isOpen={isRestoreOpen}
-        onClose={() => { if (!isRestoring) setIsRestoreOpen(false); }}
-        onConfirm={handleRestoreConfirm}
-        title={d.RestoreQuestion}
-        description={`"${displayNoteName(fileName)}"`}
-        confirmText={d.Recover}
-        cancelText={d.Cancel}
-        busy={isRestoring}
-      />
-
       <MoveItemDialog
-        isOpen={isRestoreMoveOpen}
+        isOpen={isRestoreOpen}
         kind="file"
         itemName={fileName}
-        onClose={() => setIsRestoreMoveOpen(false)}
+        onClose={() => setIsRestoreOpen(false)}
         recovery
+        onRecoverInPlace={handleRestoreConfirm}
         onCompleted={() => onRecoveredToActive()}
       />
 
@@ -187,7 +162,4 @@ export default MenuPaperFile;
 
 interface Props {
   fileName: string;
-  individuallyArchived?: boolean;
-  archivedByFolder?: boolean;
-  needsRecoveryDestination?: boolean;
 }

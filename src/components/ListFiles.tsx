@@ -21,7 +21,7 @@ import { getNecessaryFolderPaths } from "../utils/searchProjection.ts";
 import { getVirtualFolderParent, isUnderVirtualFolder, readFolderOrder } from "../utils/folderTree.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
 import { ancestorsOf } from "../utils/dndExpansion.ts";
-import { hasArchivedAncestor, isPathInArchivedFolder } from "../utils/archivePathState.ts";
+import { isPathInArchivedFolder } from "../utils/archivePathState.ts";
 import { logger } from "../utils/logger.ts";
 import { buildFileOrderFromPaths, registerFileOrderCapture } from "../utils/manualOrder.ts";
 import { readNoteSortNames, sortNotePaths } from "../utils/noteSort.ts";
@@ -222,15 +222,13 @@ const ListFiles = memo(({ arr }: Props): Component => {
             showRoot={false}
             archivedPaths={archivedFolders}
             searchActive={isSearching}
-            renderFile={(name, depth) => <ItemFile fileName={name} key={name} folderDepth={depth} archivedByFolder individuallyArchived={paperSet.has(name)} needsRecoveryDestination={hasArchivedAncestor(name, archivedFolders)} isExiting={exitingFiles.includes(name)} />}
+            renderFile={(name, depth) => <ItemFile fileName={name} key={name} folderDepth={depth} isExiting={exitingFiles.includes(name)} />}
           />
         )}
         {separateFiles.map((n: string) => (
           <ItemFile
             fileName={n}
             key={n}
-            individuallyArchived={paperSet.has(n)}
-            needsRecoveryDestination={false}
             isExiting={exitingFiles.includes(n)}
           />
         ))}
