@@ -40,6 +40,16 @@ async function scenario(name, spec, source, target, options = {}) {
   const path = `/session/${session.sessionId}`;
   const execute = script => request(`${path}/execute/sync`, "POST", { script, args: [] });
   const actions = steps => request(`${path}/actions`, "POST", { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: steps }] });
+  const pickUp = async (origin, moveWithinRow = false) => {
+    await actions([{ type: "pointerMove", duration: 0, ...origin }, { type: "pointerDown", button: 0 },
+      { type: "pause", duration: 175 }]);
+    if (moveWithinRow) {
+      // WebKitWebDriver can emit only the endpoint of a pointer move. Separate
+      // entry into the target from dnd-kit's initial sortable measurements.
+      await actions([{ type: "pointerMove", duration: 0, x: origin.x + 16, y: origin.y },
+        { type: "pause", duration: 100 }]);
+    }
+  };
   const point = async (kind, value, requireFullHeading = false) => execute(`return (() => {
     const element = [...document.querySelectorAll(${JSON.stringify(kind === "folder" ? "[data-folder-path]" : "[data-fixture-file]")})]
       .find(node => node.getAttribute(${JSON.stringify(kind === "folder" ? "data-folder-path" : "data-fixture-file")}) === ${JSON.stringify(value)});
@@ -265,7 +275,7 @@ async function scenario(name, spec, source, target, options = {}) {
         if (window.fixtureTraceRunning) requestAnimationFrame(record);
       })()`);
     const sourceAppearance = options.matchFolderAppearance ? await folderAppearance(false) : null;
-    await actions([{ type: "pointerMove", duration: 0, ...from }, { type: "pointerDown", button: 0 }, { type: "pause", duration: 175 }]);
+    await pickUp(from, Boolean(options.crossSortable || (options.visual && options.scrollStart !== undefined)));
     if (options.matchFolderAppearance) {
       assert.ok(sourceAppearance && sourceAppearance.label === "Custom title");
       assert.deepEqual(await folderAppearance(true), sourceAppearance,
@@ -679,8 +689,8 @@ async function scenario(name, spec, source, target, options = {}) {
       const back = await point(file ? "file" : "folder", file ?? folder);
       assert.ok(moved && back, `${name}: second drag targets visible`);
       if (file) back.y -= 10;
-      await actions([{ type: "pointerMove", duration: 0, ...moved }, { type: "pointerDown", button: 0 },
-        { type: "pause", duration: 175 }, { type: "pointerMove", duration: file ? 120 : 400, ...back },
+      await pickUp(moved, Boolean(file));
+      await actions([{ type: "pointerMove", duration: file ? 120 : 400, ...back },
         { type: "pause", duration: file ? 90 : 250 }, { type: "pointerUp", button: 0 }]);
       for (let i = 0; i < 30; i++) {
         if ((await snapshot()).moves.length === moveCount) break;
