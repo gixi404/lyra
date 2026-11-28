@@ -50,7 +50,7 @@ import {
 import { logger } from "../utils/logger.ts";
 import { compareVersions } from "../utils/updaterVersion.ts";
 
-const CHANGELOG_VERSION = "2.1.0";
+const CHANGELOG_VERSION = "2.1.1";
 
 const d = translations(),
   fontsOptions: Options[] = [
@@ -99,6 +99,7 @@ const d = translations(),
     "Configura Lyra como editor predeterminado.",
     "Velocidad de desplazamiento configurable.",
     "Arrastra y suelta tus archivos para ordenarlos.",
+    "Corrección de bugs",
   ] as const;
 
 function parseChangelog(raw: string | null): string[] | null {
