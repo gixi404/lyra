@@ -136,7 +136,10 @@ async function scenario(name, spec, source, target, options = {}) {
       assert.deepEqual((await visibleTree()).map(row => [row.path, row.depth]),
         [["B", 0], ["", 1], ["Nueva", 2], ["Root.md", 2]], `${name}: creation reveals the visual child under the nested virtual folder`);
       assert.deepEqual((await snapshot()).folders, ["B", "Nueva"], `${name}: the real folder is at workspace root`);
-      await sleep(700);
+      const savedChild = () => execute(`const saved = JSON.parse(sessionStorage.getItem(${JSON.stringify(`fixturePreferences:${spec.id}`)}) ?? '{}');
+        return JSON.parse(saved.folderOrder ?? '{}')['root:lyra']?.includes('Nueva') ?? false;`);
+      for (let attempt = 0; attempt < 40 && !await savedChild(); attempt++) await sleep(50);
+      assert.equal(await savedChild(), true, `${name}: the visual parent is persisted before reload`);
       await request(`${path}/refresh`, "POST", {});
       for (let attempt = 0; attempt < 30 && !(await visibleTree()).length; attempt++) await sleep(50);
       assert.equal((await visibleTree()).find(row => row.path === "Nueva")?.depth, 2, `${name}: the visual parent survives reload`);

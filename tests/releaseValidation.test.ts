@@ -19,11 +19,11 @@ function createTestKeypair() {
 
   function sign(data: Buffer | string) {
     const dataBuf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-    const sig = crypto.sign(null, dataBuf, privateKey);
+    const sig = crypto.sign(null, crypto.createHash("blake2b512").update(dataBuf).digest(), privateKey);
     const sigAlgo = Buffer.from("ED");
     const sigBuf = Buffer.concat([sigAlgo, keyId, sig]);
     const trustedComment = `trusted comment: timestamp:${Math.floor(Date.now() / 1000)}\tfile:test`;
-    const commentBuf = Buffer.from(trustedComment);
+    const commentBuf = Buffer.from(trustedComment.slice("trusted comment: ".length));
     const toSignGlobal = Buffer.concat([sig, commentBuf]);
     const globalSig = crypto.sign(null, toSignGlobal, privateKey);
     return `untrusted comment: signature from tauri secret key\n${sigBuf.toString("base64")}\n${trustedComment}\n${globalSig.toString("base64")}\n`;
@@ -181,7 +181,7 @@ test("validateManifest: validates a 100% correct manifest and rejects invalid on
   // Fictitious / placeholder signature fails format audit
   const fakeSig = JSON.parse(JSON.stringify(manifest));
   fakeSig.platforms["linux-x86_64-deb"].signature = "untrusted comment: signature from tauri secret key\nRURi...DebSig";
-  assert.throws(() => validateManifest(fakeSig, "2.0.29", assetMap, { publicKey: testKeys.publicKey }), /Firma Minisign con longitud inválida/);
+  assert.throws(() => validateManifest(fakeSig, "2.0.29", assetMap, { publicKey: testKeys.publicKey }), /Firma Minisign con formato anómalo/);
 
   // Signature signed by a different key fails key ID match
   const otherKeys = createTestKeypair();
@@ -199,6 +199,8 @@ test("verifyMinisign: cryptographically verifies Ed25519 payload and rejects tam
   const signature = testKeys.sign(data);
 
   assert.equal(verifyMinisign(data, signature, testKeys.publicKey), true);
+  assert.throws(() => verifyMinisign(data, signature.replace("file:test", "file:altered"), testKeys.publicKey), /firma global/i);
+  assert.throws(() => verifyMinisign(data, `${signature.trimEnd()}!`, testKeys.publicKey), /Base64.*inválida/);
   assert.throws(() => verifyMinisign(Buffer.from("Tampered content"), signature, testKeys.publicKey), /Verificación criptográfica Ed25519 fallida/);
 
   const otherKey = createTestKeypair();

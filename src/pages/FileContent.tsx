@@ -26,7 +26,7 @@ import {
   markDraftSaved,
   readDraftDisk,
   readDraftLS,
-  readOrphanedDraft,
+  readOrphanedDrafts,
   seedDraftRevision,
   subscribeDraftProtection,
   writeDraft as writeDraftStore,
@@ -163,6 +163,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
     logicalStartingContent = normalizeToLF(initialStartingContent).text,
     logicalDiskContent = normalizeToLF(diskContent).text,
     [content, setContent] = useState<string>(logicalStartingContent),
+    [draftRescueBlocked, setDraftRescueBlocked] = useState(false),
     loadedFileNameRef = useRef<string>(""),
     mountedRef = useRef(false),
     coordinatorRef = useRef<EditorSyncCoordinator | null>(null);
@@ -369,6 +370,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
     loadedFileNameRef.current = selectedFile.name;
 
     let isCancelled = false;
+    setDraftRescueBlocked(false);
     const currentDiskContent: string = selectedFile.content ?? "";
     const draft: DraftPayload | null = readDraft(selectedFile.name);
 
@@ -402,60 +404,42 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       const diskDraft = await readDraftDisk(selectedFile.name);
       if (isCancelled) return;
       if (takeDraftIdentityConflict(selectedFile.name)) {
-        let orphaned = await readOrphanedDraft(selectedFile.name);
+        setDraftRescueBlocked(true);
+        const keys = getCompatibleStorageKeys(selectedFile.name, "", DRAFT_STORAGE_PREFIX);
+        const orphaned = await readOrphanedDrafts(selectedFile.name, keys);
         if (isCancelled) return;
-        if (!orphaned && typeof window !== "undefined") {
-          const draftKeys = getCompatibleStorageKeys(selectedFile.name, "", DRAFT_STORAGE_PREFIX);
-          for (const key of draftKeys) {
-            const raw = window.localStorage.getItem(key);
-            if (!raw) continue;
-            try {
-              const parsed = JSON.parse(raw) as { content?: unknown; updatedAt?: unknown };
-              if (typeof parsed.content === "string") {
-                orphaned = {
-                  content: parsed.content,
-                  updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
-                };
-                break;
-              }
-            } catch {
-              /* ignore */
-            }
-          }
+        takeDraftIdentityConflict(selectedFile.name);
+        const recovered = new Set<string>();
+        if (!orphaned.length) {
+          notification("error", `No se pudo leer el borrador de ${displayNoteLabel(selectedFile.name)}. Se conservó para recuperación manual.`);
+          return;
         }
-
-        if (orphaned && !isContentEquivalent(orphaned.content, currentDiskContent)) {
+        let rescueFailed = false;
+        for (const entry of orphaned) {
           try {
-            const rescueName = await writeUniqueRecoveryFile(
-              selectedFile.name,
-              orphaned.content,
-              async (name, newContent) => {
-                await createFile(name, newContent);
-              },
-              fileExists
-            );
-            if (isCancelled) return;
-            const readBack = await readFile(rescueName);
-            if (!isContentEquivalent(readBack, orphaned.content)) {
-              throw new Error(`Recovery copy could not be verified: ${rescueName}`);
+            if (!recovered.has(entry.content) && !isContentEquivalent(entry.content, currentDiskContent)) {
+              const rescueName = await writeUniqueRecoveryFile(
+                selectedFile.name, entry.content,
+                async (name, content) => { await createFile(name, content); },
+                fileExists
+              );
+              if (isCancelled) return;
+              if (!isContentEquivalent(await readFile(rescueName), entry.content)) {
+                throw new Error(`Recovery copy could not be verified: ${rescueName}`);
+              }
+              recovered.add(entry.content);
+              fileStore.getState().editedFile();
+              notification("info", `Se recuperaron tus modificaciones pendientes en ${displayNoteLabel(rescueName)}.`, undefined, 9000);
             }
-            clearDraft(selectedFile.name);
-            fileStore.getState().editedFile();
-            notification(
-              "info",
-              `Se recuperaron tus modificaciones pendientes en ${displayNoteLabel(rescueName)} debido a un cambio de identidad en el archivo`,
-              undefined,
-              9000
-            );
+            if (isCancelled) return;
+            await entry.removeIfUnchanged();
           } catch (error) {
-            notification(
-              "error",
-              `Un borrador de ${displayNoteLabel(selectedFile.name)} tiene una identidad no verificada. No se pudo crear la copia de rescate (${String(error)}). Se conservó para recuperación manual.`
-            );
+            rescueFailed = true;
+            notification("error", `No se pudo completar el rescate del borrador de ${displayNoteLabel(selectedFile.name)}. Se conservó para recuperación manual (${String(error)}).`);
           }
-        } else if (orphaned) {
-          clearDraft(selectedFile.name);
         }
+        if (rescueFailed) return;
+        setDraftRescueBlocked(false);
       }
 
       const result = await reconcileDraftState({
@@ -507,7 +491,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       isCancelled = true;
       loadedFileNameRef.current = "";
     };
-  }, [selectedFile.name, selectedFile.content, createFile, getFileMtime, saveFileContent, readFile, fileExists]);
+  }, [selectedFile.name, selectedFile.content, createFile, getFileMtime, readFile, fileExists]);
 
   // GD-007: Prevención de carreras entre autosave, desmontaje y sincronización remota
   useEffect(() => {
@@ -580,7 +564,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
             fileName={selectedFile.name}
             content={content}
             onContentChange={handleContentChange}
-            readOnly={updateInstallInProgress}
+            readOnly={updateInstallInProgress || draftRescueBlocked}
             initialCaretPos={selectedFile.initialCaretPos}
           />
         </div>

@@ -432,8 +432,12 @@ test("AUD-004: writeFile en entorno Tauri no enmascara ni degrada errores de sav
 
 test("readOrphanedDraft recupera borrador huérfano incluso ante conflicto de identidad", async () => {
   const store = new Map<string, string>();
+  let diskDraft: string | null = null;
   (globalThis as unknown as { window: unknown }).window = {
-    __TAURI_INTERNALS__: {},
+    __TAURI_INTERNALS__: { invoke: async (command: string) => {
+      if (command === "read_draft_file") return diskDraft;
+      if (command === "delete_draft_file") diskDraft = null;
+    } },
     localStorage: {
       getItem: (k: string) => store.get(k) ?? null,
       setItem: (k: string, v: string) => store.set(k, String(v)),
@@ -441,7 +445,7 @@ test("readOrphanedDraft recupera borrador huérfano incluso ante conflicto de id
     },
   };
 
-  const { readOrphanedDraft, readDraftLS } = await import("../src/utils/draftStore.ts");
+  const { draftIdFor, readOrphanedDrafts, readDraftLS } = await import("../src/utils/draftStore.ts");
   const { rememberNoteIdentity, canAttachDraft, takeDraftIdentityConflict } = await import("../src/utils/noteIdentity.ts");
 
   const fileName = "test-identity-conflict.txt";
@@ -465,8 +469,11 @@ test("readOrphanedDraft recupera borrador huérfano incluso ante conflicto de id
   // 2. readDraftLS debe retornar null debido al filtro de canAttachDraft
   assert.strictEqual(readDraftLS(fileName), null);
 
-  // 3. readOrphanedDraft DEBE extraer el contenido del borrador para rescate
-  const orphaned = await readOrphanedDraft(fileName);
+  // 3. The orphaned snapshot is available for rescue without attaching it.
+  diskDraft = JSON.stringify({ v: 1, noteName: fileName, draftId: draftIdFor(fileName),
+    content: "Borrador distinto en disco", logicalIdentity: "identity-v1" });
+  const [diskSnapshot, orphaned] = await readOrphanedDrafts(fileName);
+  assert.equal(diskSnapshot.content, "Borrador distinto en disco");
   assert.ok(orphaned !== null, "readOrphanedDraft debe encontrar el borrador");
   assert.strictEqual(orphaned.content, "Modificaciones sin guardar del borrador previo");
 
@@ -481,6 +488,13 @@ test("readOrphanedDraft recupera borrador huérfano incluso ante conflicto de id
 
   assert.ok(rescueName.includes("borrador recuperado"));
   assert.strictEqual(disk.get(rescueName), "Modificaciones sin guardar del borrador previo");
+  const newDraft = JSON.stringify({ content: "Edición posterior", updatedAt: Date.now(), logicalIdentity: "identity-v2" });
+  store.set(`lyra-draft:${fileName}`, newDraft);
+  await orphaned.removeIfUnchanged();
+  assert.equal(store.get(`lyra-draft:${fileName}`), newDraft);
+  await diskSnapshot.removeIfUnchanged();
+  assert.equal(diskDraft, null);
+  assert.equal(store.get(`lyra-draft:${fileName}`), newDraft);
 
   delete (globalThis as unknown as { window?: unknown }).window;
 });

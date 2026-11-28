@@ -420,51 +420,43 @@ export function readDraftLS(noteName: string): { content: string; updatedAt: num
   }
 }
 
-/**
- * Recupera el contenido de un borrador huérfano sin filtrar por canAttachDraft.
- * Se utiliza para rescate automático cuando una nota física cambió de identidad
- * en disco pero existían cambios locales no guardados.
- */
-export async function readOrphanedDraft(
-  noteName: string
-): Promise<{ content: string; updatedAt: number } | null> {
-  if (!noteName) return null;
+interface OrphanedDraft {
+  content: string;
+  removeIfUnchanged: () => Promise<void>;
+}
 
-  // 1. Intentar leer desde disco (.drafts/) primero
-  if (isTauri()) {
+/** Keep independent snapshots so rescuing one draft cannot remove another. */
+export async function readOrphanedDrafts(noteName: string, storageKeys = [draftKey(noteName)]): Promise<OrphanedDraft[]> {
+  if (!noteName) return [];
+  const orphaned: OrphanedDraft[] = [];
+  const add = (raw: string, removeIfUnchanged: () => Promise<void>, diskId?: string) => {
     try {
-      const draftId = draftIdFor(noteName);
+      const draft = JSON.parse(raw) as Partial<DraftDiskPayload>;
+      if (typeof draft?.content !== "string" || (diskId && (draft.v !== 1 || draft.draftId !== diskId || draft.noteName !== noteName))) return;
+      if (canAttachDraft(noteName, typeof draft.logicalIdentity === "string" ? draft.logicalIdentity : undefined)) return;
+      orphaned.push({ content: draft.content, removeIfUnchanged });
+    } catch { /* Leave unreadable drafts untouched. */ }
+  };
+
+  if (isTauri()) {
+    const draftId = draftIdFor(noteName);
+    try {
       const raw = await invoke<string | null>("read_draft_file", { draftId });
-      if (raw != null) {
-        const parsed = JSON.parse(raw) as DraftDiskPayload;
-        if (parsed?.v === 1 && typeof parsed.content === "string") {
-          return { content: parsed.content, updatedAt: parsed.updatedAt ?? 0 };
-        }
-      }
-    } catch {
-      /* fallback a localStorage */
-    }
+      if (raw !== null) add(raw, () => enqueue(draftId, async () => {
+        if (await invoke<string | null>("read_draft_file", { draftId }) === raw) await deleteDraftDisk(draftId);
+      }), draftId);
+    } catch { /* A failed disk read does not invalidate local snapshots. */ }
   }
-
-  // 2. Intentar leer desde localStorage (clave canónica)
-  try {
-    if (typeof window !== "undefined" && window.localStorage) {
-      const raw = window.localStorage.getItem(draftKey(noteName));
-      if (raw) {
-        const parsed = JSON.parse(raw) as { content?: unknown; updatedAt?: unknown };
-        if (typeof parsed.content === "string") {
-          return {
-            content: parsed.content,
-            updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
-          };
-        }
-      }
-    }
-  } catch {
-    /* ignore */
+  for (const key of new Set(storageKeys)) {
+    try {
+      const storage = window.localStorage;
+      const raw = storage.getItem(key);
+      if (raw !== null) add(raw, async () => {
+        if (storage.getItem(key) === raw) storage.removeItem(key);
+      });
+    } catch { /* Leave unavailable storage untouched. */ }
   }
-
-  return null;
+  return orphaned;
 }
 
 /**

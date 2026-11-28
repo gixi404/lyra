@@ -150,16 +150,22 @@ export function reconcileManifest(existingManifest, expectedVersion, releaseNote
   return { manifest, wasModified };
 }
 
+function decodeMinisignBase64(value) {
+  const result = Buffer.from(value, "base64");
+  if (result.toString("base64") !== value) throw new Error("Codificación Base64 de Minisign inválida.");
+  return result;
+}
+
 export function decodeMinisignText(value) {
   const text = String(value || "").trim();
-  return text.startsWith("untrusted comment:") ? `${text}\n` : Buffer.from(text, "base64").toString("utf8");
+  return text.startsWith("untrusted comment:") ? `${text}\n` : decodeMinisignBase64(text).toString("utf8");
 }
 
 export function parseMinisignPublicKey(pubkeyText) {
   const raw = decodeMinisignText(pubkeyText);
   const lines = raw.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
   const keyLine = lines.length > 1 ? lines[1] : lines[0];
-  const buf = Buffer.from(keyLine, "base64");
+  const buf = decodeMinisignBase64(keyLine);
   if (buf.length !== 42) throw new Error(`Longitud de clave pública Minisign inválida (${buf.length} bytes, esperados 42).`);
   const algo = buf.subarray(0, 2).toString("utf8");
   if (algo !== "Ed") throw new Error(`Algoritmo de clave pública Minisign no soportado: '${algo}'.`);
@@ -174,28 +180,24 @@ export function parseMinisignPublicKey(pubkeyText) {
 
 export function parseMinisignSignature(sigText) {
   const raw = decodeMinisignText(sigText);
-  const lines = raw.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-  let sigLine = null;
-  let trustedComment = null;
-  let globalSigLine = null;
-  for (let i = 0; i < lines.length; i++) {
-    if (lines[i].startsWith("untrusted comment:")) continue;
-    if (!sigLine) { sigLine = lines[i]; continue; }
-    if (lines[i].startsWith("trusted comment:")) { trustedComment = lines[i]; continue; }
-    if (trustedComment && !globalSigLine) { globalSigLine = lines[i]; continue; }
+  const [comment, sigLine, trustedComment, globalSigLine] = raw.trimEnd().split(/\r?\n/);
+  const prefix = "trusted comment: ";
+  if (!comment?.startsWith("untrusted comment:") || !sigLine || !trustedComment?.startsWith(prefix) || !globalSigLine) {
+    throw new Error("Firma Minisign con formato anómalo: falta la firma global o su comentario.");
   }
-  if (!sigLine) throw new Error("Firma Minisign con formato anómalo: falta la línea de firma en base64.");
-  const buf = Buffer.from(sigLine, "base64");
+  const buf = decodeMinisignBase64(sigLine);
   if (buf.length !== 74) {
     throw new Error(`Firma Minisign con longitud inválida (${buf.length} bytes, esperados 74).`);
   }
   const algo = buf.subarray(0, 2).toString("utf8");
-  if (algo !== "ED") {
+  if (algo !== "ED" && algo !== "Ed") {
     throw new Error(`Algoritmo de firma Minisign no soportado: '${algo}'.`);
   }
   const keyId = buf.subarray(2, 10);
   const sig = buf.subarray(10, 74);
-  return { keyId, sig, trustedComment, globalSig: globalSigLine ? Buffer.from(globalSigLine, "base64") : null };
+  const globalSig = decodeMinisignBase64(globalSigLine);
+  if (globalSig.length !== 64) throw new Error("Firma global Minisign con longitud inválida.");
+  return { keyId, sig, prehashed: algo === "ED", trustedComment: trustedComment.slice(prefix.length), globalSig };
 }
 
 export function verifyMinisign(data, sigText, pubkeyText) {
@@ -205,17 +207,12 @@ export function verifyMinisign(data, sigText, pubkeyText) {
     throw new Error(`Key ID de la firma (${sig.keyId.toString("hex").toUpperCase()}) no coincide con la clave pública (${pub.keyId.toString("hex").toUpperCase()}).`);
   }
   const dataBuf = Buffer.isBuffer(data) ? data : Buffer.from(data);
-  let valid = crypto.verify(null, dataBuf, pub.keyObject, sig.sig);
-  if (!valid) {
-    try {
-      const hash = crypto.createHash("blake2b512").update(dataBuf).digest();
-      valid = crypto.verify(null, hash, pub.keyObject, sig.sig);
-    } catch {
-      // Blake2b prehash fallback
-    }
-  }
-  if (!valid) {
+  const payload = sig.prehashed ? crypto.createHash("blake2b512").update(dataBuf).digest() : dataBuf;
+  if (!crypto.verify(null, payload, pub.keyObject, sig.sig)) {
     throw new Error("Verificación criptográfica Ed25519 fallida: los bytes del instalador no coinciden con la firma.");
+  }
+  if (!crypto.verify(null, Buffer.concat([sig.sig, Buffer.from(sig.trustedComment)]), pub.keyObject, sig.globalSig)) {
+    throw new Error("Firma global Minisign inválida.");
   }
   return true;
 }
@@ -394,7 +391,11 @@ if (isMain) {
       const installerBytes = fs.readFileSync(installer);
       const sigContent = readAssetText(sig.name);
       // Cryptographically verify binary against .sig using node:crypto Ed25519
-      verifyMinisign(installerBytes, sigContent, updaterPubkey);
+      try {
+        verifyMinisign(installerBytes, sigContent, updaterPubkey);
+      } catch (error) {
+        throw new Error(`Firma criptográfica inválida para ${binary.name}: ${error.message}`, { cause: error });
+      }
 
       const signature = path.join(tempDir, `${binary.name}.minisig`);
       fs.writeFileSync(signature, decodeMinisignText(sigContent));
@@ -408,10 +409,7 @@ if (isMain) {
       success(`Firma criptográfica verificada: ${binary.name}`);
     }
 
-    validateManifest(manifest, expectedVersion, platformAssetMap, {
-      publicKey: updaterPubkey,
-      getBinaryData: name => fs.readFileSync(downloadAsset(name)),
-    });
+    validateManifest(manifest, expectedVersion, platformAssetMap);
     if (wasModified && checkOnly) throw new Error("latest.json requiere reconciliación en modo --check-only.");
 
     if (wasModified) {

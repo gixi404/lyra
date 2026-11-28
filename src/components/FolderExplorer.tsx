@@ -569,6 +569,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
   const folderAnchorRef = useRef<{ id: string; bounds: DOMRect } | null>(null);
   const dragRowRef = useRef<FlatRow | null>(null);
+  const cancelMissingDragRef = useRef<(() => void) | null>(null);
   const dropPlacementRef = useRef<string | null>(null);
   const dropOverlayRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const dropReadyRef = useRef<Promise<void> | null>(null);
@@ -678,6 +679,13 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     dragRowRef.current = null;
     dropAnimationRef.current = null;
   }, []);
+  useEffect(() => {
+    const source = dragRowRef.current;
+    if (!source || source.isRoot) return;
+    if (!(source.kind === "file" ? files : folders).includes(source.path)) {
+      cancelMissingDragRef.current?.();
+    }
+  }, [files, folders]);
   const folderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverFolderRef = useRef<string | null>(null);
   const clickBlockUntilRef = useRef(0);
@@ -1002,6 +1010,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         if (pendingOptimisticMoveRef.current?.kind === "folder") event.preventDefault();
       }}
       onDragStart={(event, manager) => {
+        cancelMissingDragRef.current = () => manager.actions.stop({ canceled: true });
         stopDropScrollLock();
         dropPlacementRef.current = null;
         dropOverlayRectRef.current = null;
@@ -1091,6 +1100,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         }
       }}
       onDragEnd={(event, manager) => {
+        cancelMissingDragRef.current = null;
         if (captureFrameRef.current !== null) cancelAnimationFrame(captureFrameRef.current);
         captureFrameRef.current = null;
         const overlay = document.querySelector<HTMLElement>("[data-dnd-overlay]");
