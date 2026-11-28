@@ -34,12 +34,15 @@ export interface MenuPositionOptions {
   align?: MenuAlign;
   /** Colocación deseada; se mantiene salvo que el menú no quepa en ese lado. */
   preferredPlacement?: MenuPlacement;
+  /** Limita la altura del panel al espacio disponible en el lado elegido. */
+  fitToSide?: boolean;
 }
 
 export interface MenuPositionResult {
   top: number;
   left: number;
   placement: MenuPlacement;
+  maxHeight: number;
   /** Indica que el panel hubo que desplazarlo horizontalmente para no salirse. */
   shifted: boolean;
 }
@@ -78,8 +81,8 @@ export function isSameMenuPosition(
 
 /**
  * Calcula la posición del panel en coordenadas de viewport.
- * El menú se coloca debajo del ancla cuando hay espacio y se voltea hacia arriba
- * cuando no cabe, sin salirse nunca de los límites visibles.
+ * Al abrir, elige el lado con más espacio. Durante el seguimiento puede conservar
+ * un lado preferido mientras el menú siga cabiendo.
  */
 export function computeMenuPosition(options: MenuPositionOptions): MenuPositionResult {
   const { anchor, menu, viewport } = options;
@@ -98,24 +101,20 @@ export function computeMenuPosition(options: MenuPositionOptions): MenuPositionR
   } else if (options.preferredPlacement === "bottom") {
     placement = fitsBelow || (!fitsAbove && spaceBelow >= spaceAbove) ? "bottom" : "top";
   } else {
-    placement = fitsBelow
-      ? "bottom"
-      : fitsAbove
-        ? "top"
-        : spaceBelow >= spaceAbove
-          ? "bottom"
-          : "top";
+    placement = spaceBelow >= spaceAbove ? "bottom" : "top";
   }
 
+  const maxHeight = Math.max(0, placement === "bottom" ? spaceBelow : spaceAbove);
+  const height = options.fitToSide ? Math.min(menu.height, maxHeight) : menu.height;
   const rawTop = placement === "bottom"
     ? anchor.bottom + offset
-    : anchor.top - offset - menu.height;
-  const maxTop = Math.max(padding, viewport.height - menu.height - padding);
+    : anchor.top - offset - height;
+  const maxTop = Math.max(padding, viewport.height - height - padding);
   const top = Math.min(Math.max(rawTop, padding), maxTop);
 
   const rawLeft = align === "end" ? anchor.right - menu.width : anchor.left;
   const maxLeft = Math.max(padding, viewport.width - menu.width - padding);
   const left = Math.min(Math.max(rawLeft, padding), maxLeft);
 
-  return { top, left, placement, shifted: left !== rawLeft };
+  return { top, left, placement, maxHeight, shifted: left !== rawLeft };
 }

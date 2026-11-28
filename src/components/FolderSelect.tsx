@@ -90,6 +90,7 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
           menu: { width: rect.width, height: menuHeight },
           viewport: { width: window.innerWidth, height: window.innerHeight },
           align: "start",
+          preferredPlacement: "bottom",
         });
         setPlacement(result.placement);
         setPosition({ top: result.top, left: result.left });

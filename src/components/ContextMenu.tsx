@@ -13,19 +13,14 @@ import {
   type MenuReveal,
   type MenuTone,
 } from "../utils/menuStyles.ts";
-import { computeMenuPosition, anchorHasMoved, isSameMenuPosition, type MenuAlign, type MenuAnchorSnapshot, type MenuPlacement } from "../utils/menuPosition.ts";
-
-/** Ancho real del panel (`w-44` = 11rem). */
-const MENU_WIDTH = 176;
-
-/** Altura estimada usada hasta poder medir el panel en pantalla. */
-const FALLBACK_MENU_HEIGHT = 200;
+import { computeMenuPosition, anchorHasMoved, isSameMenuPosition, type MenuAlign, type MenuAnchorSnapshot, type MenuPlacement, type MenuPositionResult } from "../utils/menuPosition.ts";
 
 /** Mediciones consecutivas sin movimiento tras las cuales el bucle se detiene. */
 const IDLE_FRAMES = 2;
 
 /** Cierra el menú padre al elegir una opción. */
 const MenuCloseContext = createContext<() => void>(() => undefined);
+let dismissActiveMenu: (() => void) | null = null;
 
 /**
  * Menú contextual flotante compartido por archivos y carpetas.
@@ -37,85 +32,63 @@ const MenuCloseContext = createContext<() => void>(() => undefined);
 export default function ContextMenu({ children, label, title, reveal = "always", align = "end" }: ContextMenuProps) {
   const { isDay } = themes();
   const [open, setOpen] = useState<boolean>(false);
-  const [placement, setPlacement] = useState<MenuPlacement>("bottom");
-  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
-  const [menuHeight, setMenuHeight] = useState<number>(FALLBACK_MENU_HEIGHT);
+  const [position, setPosition] = useState<MenuPositionResult | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
+  const placementRef = useRef<MenuPlacement | undefined>(undefined);
 
   const transitions = useTransition(open, {
-    from: { opacity: 0, transform: `scale(0.96) translateY(${placement === "top" ? "-4px" : "4px"})` },
-    enter: { opacity: 1, transform: "scale(1) translateY(0px)" },
-    leave: { opacity: 0, transform: `scale(0.96) translateY(${placement === "top" ? "-4px" : "4px"})` },
+    from: { opacity: 0, transform: "scale(0.96)" },
+    enter: { opacity: 1, transform: "scale(1)" },
+    leave: { opacity: 0, transform: "scale(0.96)" },
     config: { duration: 150 },
   });
 
-  const updatePosition = useCallback((preferred?: MenuPlacement, measured?: DOMRect): void => {
+  const updatePosition = useCallback((measured?: DOMRect): void => {
     const trigger = triggerRef.current;
-    if (!trigger) return;
-    const rect = measured ?? trigger.getBoundingClientRect();
     const panel = panelRef.current;
+    if (!trigger || !panel?.offsetHeight) return;
+    const rect = measured ?? trigger.getBoundingClientRect();
     const result = computeMenuPosition({
-      anchor: {
-        top: rect.top,
-        left: rect.left,
-        right: rect.right,
-        bottom: rect.bottom,
-        width: rect.width,
-        height: rect.height,
-      },
+      anchor: rect,
       menu: {
-        width: panel?.offsetWidth || MENU_WIDTH,
-        height: panel?.offsetHeight || menuHeight,
+        width: panel.offsetWidth,
+        height: panel.scrollHeight + panel.offsetHeight - panel.clientHeight,
       },
       viewport: { width: window.innerWidth, height: window.innerHeight },
       align,
-      preferredPlacement: preferred,
+      preferredPlacement: placementRef.current,
+      fitToSide: true,
     });
-    setPosition(previous =>
-      isSameMenuPosition(previous, result)
-        ? previous
-        : { top: result.top, left: result.left }
-    );
-    setPlacement(result.placement);
-  }, [align, menuHeight]);
+    placementRef.current = result.placement;
+    setPosition(previous => previous?.placement === result.placement
+      && previous.maxHeight === result.maxHeight && isSameMenuPosition(previous, result) ? previous : result);
+  }, [align]);
+
+  const dismissImmediately = useCallback((): void => {
+    setOpen(false);
+    setPosition(null);
+  }, []);
+
+  useEffect(() => () => {
+    if (dismissActiveMenu === dismissImmediately) dismissActiveMenu = null;
+  }, [dismissImmediately]);
 
   function toggle(event: SyntheticEvent): void {
     event.stopPropagation();
     if (!open) {
-      // Posición provisional: se calcula antes de abrir para que la animación
-      // de entrada arranque en la orientación correcta.
-      const trigger = triggerRef.current;
-      if (trigger) {
-        const rect = trigger.getBoundingClientRect();
-        const result = computeMenuPosition({
-          anchor: {
-            top: rect.top,
-            left: rect.left,
-            right: rect.right,
-            bottom: rect.bottom,
-            width: rect.width,
-            height: rect.height,
-          },
-          menu: { width: MENU_WIDTH, height: menuHeight },
-          viewport: { width: window.innerWidth, height: window.innerHeight },
-          align,
-        });
-        setPlacement(result.placement);
-        setPosition({ top: result.top, left: result.left });
-      }
+      if (dismissActiveMenu !== dismissImmediately) dismissActiveMenu?.();
+      dismissActiveMenu = dismissImmediately;
+      placementRef.current = undefined;
+      setPosition(null);
     }
-    setOpen(previous => !previous);
+    setOpen(!open);
   }
 
-  // Medir el panel real y reajustar la posición antes de pintar.
+  // The portal stays hidden until its first real measurement is available.
   useLayoutEffect(() => {
-    if (!open) return;
-    const panel = panelRef.current;
-    const measured = panel?.offsetHeight ?? 0;
-    if (measured && measured !== menuHeight) setMenuHeight(measured);
-    updatePosition(placement);
-  }, [open, placement, updatePosition, menuHeight]);
+    if (open) updatePosition();
+  }, [open, updatePosition]);
 
   // Seguimiento del ancla. El bucle se detiene por sí solo cuando el elemento
   // permanece inmóvil (dos mediciones consecutivas sin cambios) y se reinicia
@@ -123,12 +96,6 @@ export default function ContextMenu({ children, label, title, reveal = "always",
   const followFrameRef = useRef<number | null>(null);
   const stableFramesRef = useRef<number>(0);
   const lastAnchorRef = useRef<MenuAnchorSnapshot | null>(null);
-  const placementRef = useRef<MenuPlacement>(placement);
-
-  useEffect(() => {
-    placementRef.current = placement;
-  }, [placement]);
-
   const stopFollow = useCallback((): void => {
     if (followFrameRef.current !== null) {
       cancelAnimationFrame(followFrameRef.current);
@@ -155,7 +122,7 @@ export default function ContextMenu({ children, label, title, reveal = "always",
       };
       const moved = anchorHasMoved(lastAnchorRef.current, snapshot);
       lastAnchorRef.current = snapshot;
-      updatePosition(placementRef.current, rect);
+      updatePosition(rect);
       stableFramesRef.current = moved ? 0 : stableFramesRef.current + 1;
       if (stableFramesRef.current >= IDLE_FRAMES) {
         followFrameRef.current = null;
@@ -171,7 +138,7 @@ export default function ContextMenu({ children, label, title, reveal = "always",
   useEffect(() => {
     if (!open) return;
     const handleViewportChange = (): void => {
-      updatePosition(placement);
+      updatePosition();
       followAnchor();
     };
     followAnchor();
@@ -181,6 +148,7 @@ export default function ContextMenu({ children, label, title, reveal = "always",
     // Los contenedores de las carpetas animan su altura: al cambiar el tamaño de
     // cualquier ancestro el ancla puede desplazarse, así que se vuelve a medir.
     const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(() => followAnchor()) : null;
+    if (panelRef.current) observer?.observe(panelRef.current);
     let ancestor: HTMLElement | null = triggerRef.current;
     while (ancestor) {
       observer?.observe(ancestor);
@@ -193,7 +161,7 @@ export default function ContextMenu({ children, label, title, reveal = "always",
       window.removeEventListener("scroll", handleViewportChange, true);
       window.removeEventListener("resize", handleViewportChange);
     };
-  }, [open, placement, updatePosition, followAnchor, stopFollow]);
+  }, [open, updatePosition, followAnchor, stopFollow]);
 
   // Cerrar al hacer clic fuera, al pulsar Escape o al cambiar de contexto.
   useEffect(() => {
@@ -239,18 +207,22 @@ export default function ContextMenu({ children, label, title, reveal = "always",
             ref={panelRef}
             role="menu"
             aria-label={label}
+            aria-hidden={!open || !position}
             style={{
               opacity: styles.opacity,
               transform: styles.transform,
-              transformOrigin: placement === "top"
+              transformOrigin: position?.placement === "top"
                 ? `bottom ${originHorizontal}`
                 : `top ${originHorizontal}`,
               backgroundColor: menuBackgroundColor(isDay),
               top: position?.top ?? 0,
               left: position?.left ?? 0,
+              maxHeight: position?.maxHeight,
+              visibility: position ? "visible" : "hidden",
+              pointerEvents: open && position ? undefined : "none",
             }}
             onMouseDown={(event: SyntheticEvent) => event.stopPropagation()}
-            className={twMerge(menuPanelClass(isDay), "fixed z-[9990]")}
+            className={twMerge(menuPanelClass(isDay), "fixed z-[9990] overflow-y-auto")}
           >
             <MenuCloseContext.Provider value={() => setOpen(false)}>
               {children}

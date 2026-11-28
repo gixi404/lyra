@@ -11,7 +11,7 @@ import { buildFileOrderFromPaths, registerFileOrderCapture } from "../../src/uti
 import "../../src/styles.css";
 
 const fixture = window as unknown as {
-  fixtureSpec: { id: string; folders: string[]; sortOption?: SortOptionId; realFileRows?: boolean; archiveViews?: boolean };
+  fixtureSpec: { id: string; folders: string[]; sortOption?: SortOptionId; realFileRows?: boolean; archiveViews?: boolean; archivedFolders?: string[] };
   fixtureDisk: string[];
   fixtureDiskFolders: string[];
   fixtureRemoveFile: (path: string) => void;
@@ -22,7 +22,7 @@ fixture.fixtureRemoveFile = path => {
   fileStore.setState({ files: fixture.fixtureDisk });
 };
 fileStore.setState({ files: fixture.fixtureDisk, folders: fixture.fixtureDiskFolders,
-  statsMap: {}, archivedFolders: [], listingGeneration: 1, fileIsEdited: false, isInitialized: true,
+  statsMap: {}, archivedFolders: fixture.fixtureSpec.archivedFolders ?? [], listingGeneration: 1, fileIsEdited: false, isInitialized: true,
   selectedFile: { name: "", content: "" } });
 searchStore.setState({ sortOption: fixture.fixtureSpec.sortOption || "manual" });
 registerFileOrderCapture(() => buildFileOrderFromPaths(fileStore.getState().files));

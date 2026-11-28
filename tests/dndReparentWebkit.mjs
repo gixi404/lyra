@@ -103,6 +103,77 @@ async function scenario(name, spec, source, target, options = {}) {
     }
     const before = await snapshot();
     assert.deepEqual(before.errors, [], `${name}: fixture must load without errors`);
+    if (options.contextMenuPlacement) {
+      for (const [view, anchors] of [
+        ["active", ['[data-note-name="B/C/Activa.md"]', '[data-folder-path="B"]', '[data-folder-path="B/C"]', '[data-folder-path=""]']],
+        ["paper", ['[data-note-name="Archivada.md"]', '[data-explorer-row-kind="folder"][data-explorer-path="Archivo"]']],
+      ]) {
+        if (view === "paper") {
+          await execute(`document.querySelector('[aria-label="Archivados"]').click();`);
+          for (let i = 0; i < 30; i++) {
+            if (await execute(`return !!document.querySelector('[data-list-view="paper"] [data-note-name]');`)) break;
+            await sleep(40);
+          }
+        }
+        await sleep(250);
+        for (const selector of anchors) {
+          for (const [side, fraction] of [["bottom", 0.44], ["top", 0.56]]) {
+            const trigger = `${selector} [aria-haspopup="menu"]`;
+            assert.equal(await execute(`
+              const button = document.querySelector(${JSON.stringify(trigger)});
+              if (!button) return false;
+              button.style.translate = '';
+              const rect = button.getBoundingClientRect();
+              button.style.translate = '0 ' + (innerHeight * ${fraction} - rect.top - rect.height / 2) + 'px';
+              window.menuFrames = [];
+              window.recordMenuFrames = true;
+              function sample() {
+                const bounds = button.getBoundingClientRect();
+                const visible = [...document.querySelectorAll('[role="menu"]')].flatMap(panel => {
+                  const style = getComputedStyle(panel);
+                  if (style.visibility !== 'visible' || Number(style.opacity) <= 0.01) return [];
+                  const panelTop = parseFloat(style.top);
+                  if (panelTop >= bounds.bottom - 1) return ['bottom'];
+                  if (panelTop + panel.offsetHeight <= bounds.top + 1) return ['top'];
+                  return ['overlap'];
+                });
+                window.menuFrames.push(visible);
+                if (window.recordMenuFrames) requestAnimationFrame(sample);
+              }
+              requestAnimationFrame(sample);
+              button.click();
+              return true;
+            `), true, `${name}: ${selector} has a menu trigger`);
+            await sleep(250);
+            const frames = await execute(`
+              window.recordMenuFrames = false;
+              const button = document.querySelector(${JSON.stringify(trigger)});
+              button.click();
+              button.style.translate = '';
+              return window.menuFrames;
+            `);
+            const firstVisible = frames.findIndex(frame => frame.length > 0);
+            assert.ok(firstVisible >= 0, `${name}: ${selector} opens visibly`);
+            assert.ok(frames.slice(firstVisible).every(frame => frame.length === 1 && frame[0] === side),
+              `${name}: ${selector} opens once on the ${side} from its first visible frame (${JSON.stringify(frames)})`);
+            await sleep(180);
+          }
+        }
+        if (view === "active") {
+          await execute(`document.querySelector('[data-note-name="B/C/Activa.md"] [aria-haspopup="menu"]').click();`);
+          await sleep(200);
+          await execute(`document.querySelector('[data-folder-path="B"] [aria-haspopup="menu"]').click();`);
+          assert.equal(await execute(`
+            const previous = document.querySelector('[role="menu"][aria-label="Opciones"]');
+            return !previous || getComputedStyle(previous).visibility === "hidden";
+          `), true, `${name}: opening another menu immediately hides the previous panel`);
+          await execute(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));`);
+          await sleep(180);
+        }
+      }
+      console.log(`PASS ${name}`);
+      return;
+    }
     if (options.archiveViews) {
       await sleep(300);
       for (const [from, to, button, expected] of [
@@ -766,6 +837,10 @@ try {
   await scenario("archive views animate the outgoing and incoming panels", {
     folders: [], files: ["Activa.md", "Archivada.md"], archivedNotes: ["Archivada.md"], archiveViews: true,
   }, "Activa.md", { kind: "folder", path: "" }, { archiveViews: true });
+  await scenario("context menus open once on the side with the most space", {
+    folders: ["B", "B/C", "Archivo"], files: ["B/C/Activa.md", "Archivada.md"],
+    archivedFolders: ["Archivo"], archivedNotes: ["Archivada.md"], archiveViews: true,
+  }, "B/C/Activa.md", { kind: "folder", path: "B/C" }, { contextMenuPlacement: true });
   await scenario("create under virtual Lyra from the context menu", {
     folders: ["B"], files: ["Root.md"], folderOrder: { B: [""] }, expanded: { "root:lyra": false },
   }, "", { kind: "folder", path: "B" }, { createUnderLyra: true });

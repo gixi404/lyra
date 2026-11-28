@@ -38,6 +38,13 @@ test("menu position: the panel flips above the anchor near the bottom edge", () 
   assert.equal(result.top, low.top - MENU_OFFSET - menu.height);
 });
 
+test("menu position: the opening side has the most space even when both sides fit", () => {
+  const belowCenter = { ...anchor, top: 410, bottom: 430 };
+  const result = computeMenuPosition({ anchor: belowCenter, menu, viewport });
+  assert.equal(result.placement, "top");
+  assert.equal(result.top, belowCenter.top - MENU_OFFSET - menu.height);
+});
+
 test("menu position: the panel shifts left when there is no room on the right", () => {
   const right = { top: 100, left: 980, right: 1000, bottom: 120, width: 20, height: 20 };
   const result = computeMenuPosition({ anchor: right, menu, viewport });
@@ -60,6 +67,16 @@ test("menu position: the panel is clamped inside a short viewport", () => {
     result.top + menu.height <= short.height - MENU_PADDING,
     "the panel must not overflow the bottom"
   );
+});
+
+test("menu position: a tall panel stays on its side of the anchor in a short window", () => {
+  const centered = { ...anchor, top: 250, bottom: 274 };
+  const result = computeMenuPosition({
+    anchor: centered, menu: { ...menu, height: 280 }, viewport: { ...viewport, height: 450 }, fitToSide: true,
+  });
+  assert.equal(result.placement, "top");
+  assert.equal(result.top, MENU_PADDING);
+  assert.equal(result.top + result.maxHeight, centered.top - MENU_OFFSET);
 });
 
 test("menu position: the preferred placement is kept while the panel fits", () => {
