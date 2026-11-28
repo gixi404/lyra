@@ -1,7 +1,8 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, Calendar, FilePlus, FileText, FolderPlus, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
-import { fileStore } from "../store/fileStore.ts";
+import { fileStore, publishAfterListExit } from "../store/fileStore.ts";
+import { configStore } from "../store/configStore.ts";
 import useStorage from "../hooks/useStorage.ts";
 import { expandAncestorsForNote, expandParentPath, getVirtualFolderParent, isUnderVirtualFolder, readFolderExpandedState, readFolderOrder, ROOT_FOLDER_ID } from "../utils/folderTree.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
@@ -139,12 +140,15 @@ export default function FolderMenu({ path, archived = false, structural = false,
       }
       const selectedBefore = fileStore.getState().selectedFile.name;
       const paths = await invoke<string[]>("set_folder_archived", { relativePath: path, archived: next });
-      fileStore.setState(state => ({
+      setMode(null);
+      const publish = () => fileStore.setState(state => ({
         archivedFolders: paths,
         folderArchiveError: null,
         folderArchiveLoaded: true,
         listingGeneration: state.listingGeneration + 1,
       }));
+      if (configStore.getState().paperIsOpen !== next) await publishAfterListExit(path, publish);
+      else publish();
 
       if (next && selectedBefore && (selectedBefore === path || selectedBefore.startsWith(`${path}/`))) {
         fileStore.getState().setSelectedFile({ name: "", content: "" });
@@ -168,7 +172,6 @@ export default function FolderMenu({ path, archived = false, structural = false,
         }
       }
 
-      setMode(null);
     } catch (error) {
       notification("error", error instanceof Error ? error.message : String(error));
       setMode(null);

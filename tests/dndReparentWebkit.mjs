@@ -136,20 +136,37 @@ async function scenario(name, spec, source, target, options = {}) {
       const subtree = path => path === source || path.startsWith(`${source}/`);
       const previouslyArchived = path => spec.archivedFolders.some(folder => path === folder || path.startsWith(`${folder}/`));
       const expected = predicate => ({ folders: spec.folders.filter(predicate).sort(), notes: spec.files.filter(predicate).sort() });
+      const watchSubtreeExit = () => execute(`
+        window.fixtureSubtreeExit = false;
+        const source = ${JSON.stringify(source)};
+        const find = () => [...document.querySelectorAll('[data-explorer-row-kind="folder"]')]
+          .find(row => row.dataset.explorerPath === source);
+        function sample() {
+          const heading = find()?.querySelector('[data-folder-drag-handle]')?.parentElement;
+          const note = [...document.querySelectorAll('[data-note-name]')].find(row => row.dataset.noteName.startsWith(source + '/'));
+          if (heading?.classList.contains('opacity-0') && note?.classList.contains('opacity-0')) window.fixtureSubtreeExit = true;
+          if (heading && !window.fixtureSubtreeExit) requestAnimationFrame(sample);
+        }
+        requestAnimationFrame(sample);
+      `);
       await openFolderAction(source, "Archivar");
+      await watchSubtreeExit();
       await confirm("¿Quieres archivar esta carpeta?", "Confirmar");
       await waitFor(`return window.fixtureArchivedFolders.includes(${JSON.stringify(source)})
         && ![...document.querySelectorAll('[data-explorer-row-kind="folder"]')].some(row => row.dataset.explorerPath === ${JSON.stringify(source)});`,
       "archiving removes the subtree from the active view");
+      assert.ok(await execute("return window.fixtureSubtreeExit;"), `${name}: folder and notes animate before leaving Documentos`);
       assert.deepEqual(await projection(), expected(path => !subtree(path) && !previouslyArchived(path)));
       await openView("Archivados", "paper");
       assert.deepEqual(await projection(), expected(path => subtree(path) || previouslyArchived(path)),
         `${name}: archived trees contain all descendants and no active ancestor shells`);
       await openFolderAction(source, "Recuperar");
+      await watchSubtreeExit();
       await confirm("Recuperar Proyecto en Trabajo", "Recuperar");
       await waitFor(`return !window.fixtureArchivedFolders.includes(${JSON.stringify(source)})
         && ![...document.querySelectorAll('[data-explorer-row-kind="folder"]')].some(row => row.dataset.explorerPath === ${JSON.stringify(source)});`,
       "recovering returns the subtree to its original location");
+      assert.ok(await execute("return window.fixtureSubtreeExit;"), `${name}: folder and notes animate before leaving Archivados`);
       assert.deepEqual(await projection(), expected(previouslyArchived));
       await openView("Ver documentos", "active");
       assert.deepEqual(await projection(), expected(path => !previouslyArchived(path)));

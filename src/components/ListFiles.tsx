@@ -14,7 +14,7 @@ import { searchStore, type SortOptionId } from "../store/searchStore.ts";
 import { fileStore } from "../store/fileStore.ts";
 import type { Component } from "../utils/types.ts";
 import { AlertCircle } from "lucide-react";
-import { includeRetainedExits } from "../utils/listExit.ts";
+import { includeRetainedExits, isListPathExiting } from "../utils/listExit.ts";
 import { deleteArchivedBatch } from "../utils/archiveDeletion.ts";
 import { displayNoteLabel, displayNoteSuccessMessage } from "../utils/visibleNames.ts";
 import { getNecessaryFolderPaths } from "../utils/searchProjection.ts";
@@ -195,7 +195,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
             files={files}
             manualOrder={sortOption === "manual"}
             searchActive={isSearching}
-            renderFile={(name, depth) => <ItemFile fileName={name} key={name} folderDepth={depth} isExiting={exitingFiles.includes(name)} />}
+            renderFile={(name, depth) => <ItemFile fileName={name} key={name} folderDepth={depth} isExiting={isListPathExiting(name, exitingFiles)} />}
           />
         </>
       );
@@ -222,7 +222,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
             showRoot={false}
             archivedPaths={archivedFolders}
             searchActive={isSearching}
-            renderFile={(name, depth) => <ItemFile fileName={name} key={name} folderDepth={depth} isExiting={exitingFiles.includes(name)} />}
+            renderFile={(name, depth) => <ItemFile fileName={name} key={name} folderDepth={depth} isExiting={isListPathExiting(name, exitingFiles)} />}
           />
         )}
         {separateFiles.map((n: string) => (

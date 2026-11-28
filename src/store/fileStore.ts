@@ -235,3 +235,16 @@ export const fileStore = create<FileStoreState>(set => ({
   editedFile: () =>
     set(state => ({ fileIsEdited: !state.fileIsEdited, listingGeneration: state.listingGeneration + 1 })),
 }));
+
+export function publishAfterListExit(path: string, publish: () => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    fileStore.getState().scheduleExitAnimation(path, () => {
+      try {
+        publish();
+        resolve();
+      } catch (error) {
+        reject(error);
+      }
+    });
+  });
+}

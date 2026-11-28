@@ -6,7 +6,7 @@ import { BASE_DIRECTORY, MAIN_FOLDER } from "./consts.ts";
 import { draftIdFor } from "./draftStore.ts";
 import { flushActiveEditors, flushEditorDrafts, moveDetachedSaveFailure } from "./editorPersistence.ts";
 import { getCompatibleStorageKeys } from "./helpers.ts";
-import { fileStore } from "../store/fileStore.ts";
+import { fileStore, publishAfterListExit } from "../store/fileStore.ts";
 import { configStore } from "../store/configStore.ts";
 import { savePersistentPreferencesNow } from "./persistentPreferences.ts";
 import { isUnderVirtualFolder, remapPath, relocateEntry, ROOT_FOLDER_ID } from "./folderTree.ts";
@@ -345,8 +345,8 @@ export async function moveLocalPath(
   return runPathOperation(() => moveLocalPathLocked(kind, sourcePath, destinationPath, false, destinationFileOrder));
 }
 
-export async function recoverArchivedPathTo(kind: "file" | "folder", sourcePath: string, destinationPath: string): Promise<string[]> {
-  return runPathOperation(() => moveLocalPathLocked(kind, sourcePath, destinationPath, true));
+export async function recoverArchivedPathTo(kind: "file" | "folder", sourcePath: string, destinationPath: string, onConfirmed: () => void): Promise<string[]> {
+  return runPathOperation(() => moveLocalPathLocked(kind, sourcePath, destinationPath, true, undefined, onConfirmed));
 }
 
 async function moveLocalPathLocked(
@@ -355,6 +355,7 @@ async function moveLocalPathLocked(
   destinationPath: string,
   recovery: boolean,
   destinationFileOrder?: readonly string[],
+  onRecoveryConfirmed?: () => void,
 ): Promise<string[]> {
   if (!(await flushActiveEditors())) throw new Error("An open note could not be saved; move cancelled");
   await flushEditorDrafts();
@@ -386,10 +387,16 @@ async function moveLocalPathLocked(
   remapOpenedNoteIdentities(changes);
   // Claves estables del explorador: deben remapearse junto al movimiento físico confirmado
   // para evitar remontajes/parpadeos por cambios de ruta (especialmente en renombrado de carpetas).
-  remapExplorerKeys(changes, kind === "folder" ? { oldPath: sourcePath, newPath: destinationPath } : undefined);
+  const moveExplorerKeys = () => remapExplorerKeys(changes, kind === "folder" ? { oldPath: sourcePath, newPath: destinationPath } : undefined);
+  if (!recovery) moveExplorerKeys();
+  // Migrating the legacy archive projection changes the path before the list
+  // publishes the move. Keep the original note available for its exit.
+  const retainNote = recovery && kind === "file" && configStore.getState().paperIsOpen;
+  if (retainNote) fileStore.getState().retainForExit(sourcePath, "paper");
   try {
     await migratePreferences(changes, kind === "folder" ? { oldPath: sourcePath, newPath: destinationPath } : undefined, destinationFileOrder);
   } catch {
+    if (retainNote) fileStore.getState().releaseRetainedExit(sourcePath);
     throw new Error("Visual preferences could not be updated after the move; the move journal was kept for recovery");
   }
   const selected = fileStore.getState().selectedFile;
@@ -403,40 +410,51 @@ async function moveLocalPathLocked(
   // Actualización localizada de referencias de rutas reales confirmadas en store
   // (demostrada necesaria para reflejo inmediato; no remapea estados transitorios/derivados).
   // La generación se incrementa junto al estado publicado para invalidar lecturas obsoletas.
-  if (kind === "folder") {
-    const remap = (path: string) => remapPath(path, sourcePath, destinationPath);
-    fileStore.setState(state => {
-      const nextStats: Record<string, (typeof state.statsMap)[string]> = {};
-      for (const [path, stat] of Object.entries(state.statsMap)) nextStats[remap(path)] = stat;
-      return {
-        files: state.files.map(remap),
-        folders: state.folders.map(remap),
-        statsMap: nextStats,
-        archivedFolders: state.archivedFolders.map(remap),
-        listingGeneration: state.listingGeneration + 1,
-        fileIsEdited: !state.fileIsEdited,
-      };
-    });
-  } else {
-    const change = changes[0];
-    if (change) {
+  const publish = () => {
+    if (recovery) moveExplorerKeys();
+    if (kind === "folder") {
+      const remap = (path: string) => remapPath(path, sourcePath, destinationPath);
       fileStore.setState(state => {
-        const nextStats = { ...state.statsMap };
-        if (Object.prototype.hasOwnProperty.call(nextStats, change.oldPath)) {
-          nextStats[change.newPath] = nextStats[change.oldPath];
-          delete nextStats[change.oldPath];
-        }
+        const nextStats: Record<string, (typeof state.statsMap)[string]> = {};
+        for (const [path, stat] of Object.entries(state.statsMap)) nextStats[remap(path)] = stat;
         return {
-          files: state.files.map(path => (path === change.oldPath ? change.newPath : path)),
+          files: state.files.map(remap),
+          folders: state.folders.map(remap),
           statsMap: nextStats,
+          archivedFolders: state.archivedFolders.map(remap),
           listingGeneration: state.listingGeneration + 1,
           fileIsEdited: !state.fileIsEdited,
         };
       });
     } else {
-      fileStore.setState(state => ({ listingGeneration: state.listingGeneration + 1, fileIsEdited: !state.fileIsEdited }));
+      const change = changes[0];
+      if (change) {
+        fileStore.setState(state => {
+          const nextStats = { ...state.statsMap };
+          if (Object.prototype.hasOwnProperty.call(nextStats, change.oldPath)) {
+            nextStats[change.newPath] = nextStats[change.oldPath];
+            delete nextStats[change.oldPath];
+          }
+          return {
+            files: state.files.map(path => (path === change.oldPath ? change.newPath : path)),
+            statsMap: nextStats,
+            listingGeneration: state.listingGeneration + 1,
+            fileIsEdited: !state.fileIsEdited,
+          };
+        });
+      } else {
+        fileStore.setState(state => ({ listingGeneration: state.listingGeneration + 1, fileIsEdited: !state.fileIsEdited }));
+      }
     }
-  }
+  };
+  if (recovery) {
+    onRecoveryConfirmed?.();
+    if (configStore.getState().paperIsOpen) await publishAfterListExit(sourcePath, publish);
+    else {
+      publish();
+      if (retainNote) fileStore.getState().releaseRetainedExit(sourcePath);
+    }
+  } else publish();
   await invoke("acknowledge_local_move", { sourcePath, destinationPath });
   return warnings;
 }

@@ -162,7 +162,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
         }
       } else {
         const warnings = recovery
-          ? await recoverArchivedPathTo(kind, itemName, target)
+          ? await recoverArchivedPathTo(kind, itemName, target, onClose)
           : await moveLocalPath(kind, itemName, target);
         warnings.forEach(warning => notification("error", warning));
       }
@@ -191,7 +191,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
         }
       }
       onCompleted?.(target);
-      onClose();
+      if (!recovery) onClose();
     } catch (error) {
       notification("error", error instanceof Error ? error.message : String(error));
     } finally {

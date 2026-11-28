@@ -29,6 +29,7 @@ import { applyFolderPlacement, placeFolder, type FolderPlacement } from "../dnd-
 import type { DragItem, DropTarget } from "../dnd-explorer/types.ts";
 import { bindMetadataWithFeedback, metadataOrderValid, prepareMetadataWrite } from "../utils/metadataIdentity.ts";
 import { explorerRowHoverClass } from "../utils/explorerRowStyles.ts";
+import { isListPathExiting, listExitCollapsed, listExitTransition, listExitVisible } from "../utils/listExit.ts";
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -183,6 +184,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const [folderHover, setFolderHover] = useState<FolderPlacement | null>(null);
   const [folderEdgePreview, setFolderEdgePreview] = useState<FolderPlacement | null>(null);
   const [optimisticMove, setOptimisticMove] = useState<OptimisticMove | null>(null);
+  const exitingPaths = fileStore(state => state.exitingFiles);
   // La proyección permanece pendiente hasta que el estado definitivo (props + orden)
   // reproduce exactamente el mismo árbol. `definitiveOrder` es el mapa que se ha
   // escrito en localStorage y que debe estar activo antes de retirar la proyección.
@@ -933,9 +935,10 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     const folderLabel = displayPath === row.path
       ? displayFolderName(row.path)
       : getVisibleSegment(displayPath, "folder") ?? displayFolderName(row.path);
+    const exiting = isListPathExiting(displayPath, exitingPaths);
     return (
-      <div className="flex items-center">
-        <button type="button" data-folder-drag-handle="" onClick={() => toggle(displayPath)} aria-expanded={selfOpen}
+      <div className={`flex items-center ${listExitTransition} ${exiting ? listExitCollapsed : listExitVisible}`}>
+        <button type="button" data-folder-drag-handle="" onClick={() => toggle(displayPath)} aria-expanded={selfOpen} disabled={exiting}
           className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-sm font-medium outline-none focus:outline-none focus-visible:outline-none"
           style={{ paddingLeft: depth * 20, transition: folderDrag && !noAnim ? "padding-left 190ms cubic-bezier(0.2, 0.8, 0.2, 1)" : undefined }}>
           <motion.span initial={false} animate={{ rotate: selfOpen ? 90 : 0 }} transition={heightTransition}

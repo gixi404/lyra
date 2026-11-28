@@ -16,6 +16,7 @@ import { searchStore } from "../store/searchStore.ts";
 import { getHighlightSegments, hasNormalizedMatch } from "../utils/searchHighlight.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
 import { explorerRowHoverClass } from "../utils/explorerRowStyles.ts";
+import { listExitCollapsed, listExitTransition, listExitVisible } from "../utils/listExit.ts";
 
 function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, onDragEnd }: Props): Component {
   const { goTo } = navigation(),
@@ -73,10 +74,8 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
       onClick={isExiting ? undefined : openFile}
       className={twMerge(
         "group relative flex items-center justify-between w-full px-1 border-b cursor-pointer select-none",
-        "transition-[opacity,transform,max-height,padding,border-color,background-color] duration-200 ease-out motion-reduce:transition-none",
-        isExiting
-          ? "opacity-0 -translate-y-1.5 scale-[0.98] max-h-0 py-0 border-transparent overflow-hidden pointer-events-none"
-          : "opacity-100 transform-none max-h-16 py-3.5",
+        listExitTransition,
+        isExiting ? listExitCollapsed : `${listExitVisible} py-3.5`,
         explorerRowHoverClass(isDay),
         isDay ? "border-neutral-200/80 text-neutral-800" : "border-zinc-800/60 text-zinc-200"
       )}
