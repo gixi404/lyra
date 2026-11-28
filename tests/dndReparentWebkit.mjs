@@ -164,7 +164,8 @@ async function scenario(name, spec, source, target, options = {}) {
       for (let i = 0; i < 30 && !await execute(`return !!document.querySelector('[data-list-view="paper"]');`); i++) await sleep(40);
       for (const [selector, title, expectedOptions] of [
         ['[data-note-name="Recuperable.md"]', "Recuperar Recuperable en Lyra", ["Lyra", "Destino"]],
-        ['[data-explorer-row-kind="folder"][data-explorer-path="Guardada"]', "Recuperar Guardada en Primer nivel", ["Primer nivel", "Destino"]],
+        ['[data-explorer-row-kind="folder"][data-explorer-path="Guardada"]', "Recuperar Guardada en Lyra", ["Lyra", "Destino"]],
+        ['[data-explorer-row-kind="folder"][data-explorer-path="Guardada/Subcarpeta"]', "Recuperar Subcarpeta en Lyra", ["Lyra", "Destino"]],
       ]) {
         await execute(`document.querySelector(${JSON.stringify(`${selector} [aria-haspopup="menu"]`)}).click();`);
         let clicked = false;
@@ -937,7 +938,7 @@ try {
     archivedFolders: ["Trabajo/Proyecto/Anterior", "Otros/Archivada"], archivedNotes: [], archiveViews: true,
   }, "Trabajo/Proyecto", { kind: "folder", path: "Trabajo" }, { archiveSubtree: true });
   await scenario("recovery always asks for a destination", {
-    folders: ["Destino", "Guardada"], files: ["Recuperable.md", "Destino/Activa.md", "Guardada/Interna.md"],
+    folders: ["Destino", "Guardada", "Guardada/Subcarpeta"], files: ["Recuperable.md", "Destino/Activa.md", "Guardada/Subcarpeta/Interna.md"],
     archivedFolders: ["Guardada"], archivedNotes: ["Recuperable.md"], archiveViews: true,
   }, "Recuperable.md", { kind: "folder", path: "Destino" }, { recoveryPicker: true });
   await scenario("context menus open once on the side with the most space", {

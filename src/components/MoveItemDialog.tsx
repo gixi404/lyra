@@ -58,7 +58,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
   const canRecoverInPlace = recovery && !!onRecoverInPlace && !isPathInArchivedFolder(currentDir, archivedFolders);
   const allowRoot = currentDir !== "" || canRecoverInPlace;
   const displayName = isFolder ? displayFolderName(itemName) : displayNoteName(itemName);
-  const topLevelLabel = isFolder ? "Primer nivel" : undefined;
+  const topLevelLabel = isFolder && !recovery ? "Primer nivel" : undefined;
   const destinationDisplayName = destination === "" && topLevelLabel ? topLevelLabel : displayFolderName(destination);
   const title = recovery
     ? `Recuperar ${displayName} en ${destinationDisplayName}`
