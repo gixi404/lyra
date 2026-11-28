@@ -1,10 +1,13 @@
-import { ROOT_FOLDER_ID, type FolderNode } from "./folderTree.ts";
+import { folderOrderKey } from "./folderOrderKey.ts";
+import { flattenFolderPaths, getVirtualFolderParent, isUnderVirtualFolder, ROOT_FOLDER_ID, type FolderNode } from "./folderTree.ts";
 
 export interface FlatRow {
   /** Clave estable para React/DnD (no cambia al renombrar rutas). */
   id: string;
   kind: "file" | "folder";
   path: string;
+  /** Parent path in the explorer. The virtual folder can have a parent without changing its path. */
+  parent: string;
   depth: number;
   isRoot: boolean;
   /** false cuando algún ancestro está cerrado (la fila se colapsa a altura 0). */
@@ -26,8 +29,7 @@ function defaultRowKey(kind: "file" | "folder", path: string): string {
  * (animación Motion de altura auto ↔ 0 por fila), conservando la expansión y
  * contracción animada de carpetas sin contenedores entre hermanos.
  *
- * - showRoot=true: la fila «Lyra» va primera; sus archivos como hijos (depth 1);
- *   las carpetas de primer nivel van como filas hermanas de nivel superior.
+ * - showRoot=true: la fila virtual «Lyra» agrupa las notas sin carpeta y usa la posición guardada en folderOrder.
  * - showRoot=false (archivados): todo el árbol va plano desde depth 0.
  *
  * Las carpetas de primer nivel se ordenan con `order["$top"]`, igual que hace el
@@ -40,46 +42,35 @@ export function flattenVisible(
   folderOrder: Record<string, string[]> = {},
   keyFor: RowKeyResolver = defaultRowKey,
 ): FlatRow[] {
-  const topFolders = [...tree.folders].sort((a, b) => {
-    const positions = new Map((folderOrder["$top"] ?? []).map((path, index) => [path, index]));
-    return (positions.get(a.path) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.path) ?? Number.MAX_SAFE_INTEGER)
-      || (a.path && b.path ? a.name.localeCompare(b.name) : a.path ? 1 : -1);
-  });
+  const virtual = showRoot ? { path: "", name: tree.name,
+    folders: tree.folders.filter(folder => isUnderVirtualFolder(folderOrder, folder.path)), files: tree.files } : null;
+  const storedVirtualParent = virtual ? getVirtualFolderParent(folderOrder) : "";
+  const virtualParent = storedVirtualParent && flattenFolderPaths(tree).includes(storedVirtualParent)
+    ? storedVirtualParent : "";
   const rows: FlatRow[] = [];
-  // Cada nivel emite carpetas primero y luego archivos (comportamiento vigente).
+
   const walk = (node: FolderNode, depth: number, open: boolean) => {
-    for (const child of node.folders) {
-      rows.push({ id: keyFor("folder", child.path), kind: "folder", path: child.path, depth, isRoot: false, open });
-      walk(child, depth + 1, open && (expanded[child.path] ?? true));
+    const includeVirtual = virtual && node !== virtual && node.path === virtualParent;
+    let children = node === tree && virtual ? node.folders.filter(child => !virtual.folders.includes(child)) : node.folders;
+    const parent = node === virtual ? ROOT_FOLDER_ID : node.path;
+    if (node === tree || node === virtual || includeVirtual) {
+      const entries = folderOrder[folderOrderKey(parent)];
+      const positions = new Map((entries ?? []).map((path, index) => [path, index]));
+      const position = (path: string) => positions.get(path) ?? (path === "" ? -1 : Number.MAX_SAFE_INTEGER);
+      children = (includeVirtual ? [...children, virtual] : [...children])
+        .sort((a, b) => position(a.path) - position(b.path) || a.name.localeCompare(b.name));
     }
-    for (const file of node.files) {
-      rows.push({ id: keyFor("file", file), kind: "file", path: file, depth, isRoot: false, open });
+    for (const child of children) {
+      const isRoot = child === virtual;
+      rows.push({ id: keyFor("folder", child.path), kind: "folder", parent, path: child.path, depth, isRoot, open });
+      walk(child, depth + 1, open && (expanded[isRoot ? ROOT_FOLDER_ID : child.path] ?? true));
+    }
+    if (node !== tree || !showRoot) {
+      for (const file of node.files) {
+        rows.push({ id: keyFor("file", file), kind: "file", parent: node.path, path: file, depth, isRoot: false, open });
+      }
     }
   };
-  if (showRoot) {
-    const rootOpen = expanded[ROOT_FOLDER_ID] ?? true;
-    // Fila «Lyra» (nunca arrastrable; solo recibe «Mover a la raíz»).
-    rows.push({ id: keyFor("folder", ""), kind: "folder", path: "", depth: 0, isRoot: true, open: true });
-    for (const file of tree.files) {
-      rows.push({ id: keyFor("file", file), kind: "file", path: file, depth: 1, isRoot: false, open: rootOpen });
-    }
-    // Las carpetas de primer nivel son hermanas de la fila Lyra y siempre visibles;
-    // solo los archivos directos de Lyra se colapsan con ella (comportamiento previo).
-    for (const folder of topFolders) {
-      const open = expanded[folder.path] ?? true;
-      rows.push({ id: keyFor("folder", folder.path), kind: "folder", path: folder.path, depth: 0, isRoot: false, open: true });
-      walk(folder, 1, open);
-    }
-  } else {
-    // Archivados: carpetas y archivos planos; carpetas de primer nivel según $top.
-    for (const folder of topFolders) {
-      const open = expanded[folder.path] ?? true;
-      rows.push({ id: keyFor("folder", folder.path), kind: "folder", path: folder.path, depth: 0, isRoot: false, open: true });
-      walk(folder, 1, open);
-    }
-    for (const file of tree.files) {
-      rows.push({ id: keyFor("file", file), kind: "file", path: file, depth: 0, isRoot: false, open: true });
-    }
-  }
+  walk(tree, 0, true);
   return rows;
 }

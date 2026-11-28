@@ -19,6 +19,17 @@ import {
   Flame,
   Lightbulb,
   Rocket,
+  CalendarDays,
+  Camera,
+  CircleCheck,
+  Cloud,
+  Compass,
+  GraduationCap,
+  Headphones,
+  Home,
+  MapPin,
+  Palette,
+  Sprout,
   type LucideIcon,
 } from "lucide-react";
 import { bindMetadataWithFeedback, metadataMatches, prepareMetadataWrite } from "./metadataIdentity.ts";
@@ -43,7 +54,17 @@ export type FolderColorKey =
   | "sky"
   | "yellow"
   | "stone"
-  | "brown";
+  | "brown"
+  | "burgundy"
+  | "coral"
+  | "terracotta"
+  | "mustard"
+  | "olive"
+  | "forest"
+  | "mint"
+  | "navy"
+  | "lavender"
+  | "plum";
 
 export interface FolderColorDef {
   key: FolderColorKey;
@@ -77,6 +98,16 @@ export const FOLDER_COLORS: FolderColorDef[] = [
   { key: "yellow", label: "Amarillo", light: "#ca8a04", dark: "#facc15", swatch: "#eab308" },
   { key: "stone", label: "Piedra", light: "#78716c", dark: "#a8a29e", swatch: "#78716c" },
   { key: "brown", label: "Marrón", light: "#92400e", dark: "#d97706", swatch: "#b45309" },
+  { key: "burgundy", label: "Burdeos", light: "#881337", dark: "#f08099", swatch: "#9f1239" },
+  { key: "coral", label: "Coral", light: "#b83d39", dark: "#ff8a80", swatch: "#f47174" },
+  { key: "terracotta", label: "Terracota", light: "#9b4935", dark: "#e7a08b", swatch: "#bb6952" },
+  { key: "mustard", label: "Mostaza", light: "#806000", dark: "#dec25a", swatch: "#bd951e" },
+  { key: "olive", label: "Oliva", light: "#586323", dark: "#bbc880", swatch: "#829147" },
+  { key: "forest", label: "Verde bosque", light: "#18563c", dark: "#7ed0a0", swatch: "#277955" },
+  { key: "mint", label: "Menta", light: "#0f7663", dark: "#88e5c7", swatch: "#59c8a8" },
+  { key: "navy", label: "Azul marino", light: "#25446e", dark: "#8ba9db", swatch: "#36588c" },
+  { key: "lavender", label: "Lavanda", light: "#6552a2", dark: "#c4b5fd", swatch: "#a796d8" },
+  { key: "plum", label: "Ciruela", light: "#703863", dark: "#d9a2ca", swatch: "#995685" },
 ];
 
 export const FOLDER_COLOR_MAP = new Map(FOLDER_COLORS.map(c => [c.key, c]));
@@ -86,6 +117,15 @@ export function resolveFolderColor(key: string | undefined, isDay: boolean): str
   const def = FOLDER_COLOR_MAP.get(key as FolderColorKey);
   if (!def) return undefined;
   return isDay ? def.light : def.dark;
+}
+
+/** Opacidad muy baja para que las líneas divisoras apenas se insinúen sobre el tema. */
+const DIVIDER_ALPHA_HEX = "33"; // 20%
+
+/** Color del divisor: el mismo tono que la carpeta, pero suave y translúcido. */
+export function resolveDividerColor(key: string | undefined, isDay: boolean): string | undefined {
+  const color = resolveFolderColor(key, isDay);
+  return color && /^#[0-9a-f]{6}$/i.test(color) ? `${color}${DIVIDER_ALPHA_HEX}` : color;
 }
 
 export type FolderIconKey =
@@ -103,12 +143,22 @@ export type FolderIconKey =
   | "music"
   | "image"
   | "file-text"
-  | "archive"
   | "tag"
   | "bookmark"
   | "flame"
   | "lightbulb"
-  | "rocket";
+  | "rocket"
+  | "calendar"
+  | "camera"
+  | "check"
+  | "cloud"
+  | "compass"
+  | "graduation"
+  | "headphones"
+  | "home"
+  | "map-pin"
+  | "palette"
+  | "sprout";
 
 export interface FolderIconDef {
   key: FolderIconKey;
@@ -131,24 +181,35 @@ export const FOLDER_ICONS: FolderIconDef[] = [
   { key: "music", label: "Música", Icon: Music },
   { key: "image", label: "Imágenes", Icon: Image },
   { key: "file-text", label: "Notas", Icon: FileText },
-  { key: "archive", label: "Archivo", Icon: Archive },
   { key: "tag", label: "Etiqueta", Icon: Tag },
   { key: "bookmark", label: "Marcador", Icon: Bookmark },
   { key: "flame", label: "Importante", Icon: Flame },
   { key: "lightbulb", label: "Ideas", Icon: Lightbulb },
   { key: "rocket", label: "Lanzamiento", Icon: Rocket },
+  { key: "calendar", label: "Calendario", Icon: CalendarDays },
+  { key: "camera", label: "Fotografía", Icon: Camera },
+  { key: "check", label: "Completado", Icon: CircleCheck },
+  { key: "cloud", label: "Nube", Icon: Cloud },
+  { key: "compass", label: "Exploración", Icon: Compass },
+  { key: "graduation", label: "Estudios", Icon: GraduationCap },
+  { key: "headphones", label: "Audio", Icon: Headphones },
+  { key: "home", label: "Hogar", Icon: Home },
+  { key: "map-pin", label: "Lugares", Icon: MapPin },
+  { key: "palette", label: "Arte", Icon: Palette },
+  { key: "sprout", label: "Naturaleza", Icon: Sprout },
 ];
 
 export const FOLDER_ICON_MAP = new Map(FOLDER_ICONS.map(i => [i.key, i]));
 
 export function resolveFolderIcon(key: string | undefined): LucideIcon {
   if (!key || key === "default") return Folder;
+  if (key === "archive") return Archive;
   return FOLDER_ICON_MAP.get(key as FolderIconKey)?.Icon ?? Folder;
 }
 
 export type FolderAppearanceMap = Record<string, string>;
 
-type AppearanceKey = "folderTextColors" | "folderIconColors" | "folderIcons" | "folderColors";
+type AppearanceKey = "folderTextColors" | "folderIconColors" | "folderDividerColors" | "folderIcons" | "folderColors";
 
 function readRawMap(key: AppearanceKey): FolderAppearanceMap {
   try {
@@ -200,6 +261,10 @@ export function getFolderIconColors(): FolderAppearanceMap {
   return Object.fromEntries(Object.entries(readRawMap("folderIconColors")).filter(([path]) => metadataMatches("folder", path)));
 }
 
+export function getFolderDividerColors(): FolderAppearanceMap {
+  return Object.fromEntries(Object.entries(readRawMap("folderDividerColors")).filter(([path]) => metadataMatches("folder", path)));
+}
+
 /** @deprecated compat: devuelve el mapa de colores de texto (antes color único). */
 export function getFolderColors(): FolderAppearanceMap {
   return getFolderTextColors();
@@ -215,6 +280,10 @@ export function getFolderTextColor(path: string): string | undefined {
 
 export function getFolderIconColor(path: string): string | undefined {
   return getFolderIconColors()[path];
+}
+
+export function getFolderDividerColor(path: string): string | undefined {
+  return getFolderDividerColors()[path];
 }
 
 /** @deprecated compat: antes devolvía el color único; ahora el de texto. */
@@ -243,6 +312,15 @@ export function setFolderIconColor(path: string, colorKey: string | undefined): 
   if (!colorKey || colorKey === "default") delete map[path];
   else map[path] = colorKey;
   writeMap("folderIconColors", map);
+  if (colorKey && colorKey !== "default") bindMetadataWithFeedback("folder", path);
+}
+
+export function setFolderDividerColor(path: string, colorKey: string | undefined): void {
+  if (colorKey && colorKey !== "default") prepareMetadataWrite("folder", path);
+  const map = readRawMap("folderDividerColors");
+  if (!colorKey || colorKey === "default") delete map[path];
+  else map[path] = colorKey;
+  writeMap("folderDividerColors", map);
   if (colorKey && colorKey !== "default") bindMetadataWithFeedback("folder", path);
 }
 
@@ -278,7 +356,7 @@ function remapSingleMap(key: AppearanceKey, oldPath: string, newPath: string): b
 
 export function remapFolderAppearance(oldPath: string, newPath: string): void {
   migrateLegacyFolderColors();
-  for (const key of ["folderTextColors", "folderIconColors", "folderIcons", "folderColors"] as const) {
+  for (const key of ["folderTextColors", "folderIconColors", "folderDividerColors", "folderIcons", "folderColors"] as const) {
     try { remapSingleMap(key, oldPath, newPath); } catch { /* ignorar */ }
   }
 }

@@ -36,10 +36,12 @@ export const PERSISTENT_KEYS = [
   "sortOption",
   "folderOrder",
   "fileOrder",
+  "noteSortNames",
   "folderExpanded",
   "folderColors",
   "folderTextColors",
   "folderIconColors",
+  "folderDividerColors",
   "folderIcons",
   "noteVisibleNames",
   "folderVisibleNames",
@@ -68,10 +70,12 @@ export interface PreferencesData {
   sortOption?: string;
   folderOrder?: string;
   fileOrder?: string;
+  noteSortNames?: string;
   folderExpanded?: string;
   folderColors?: string;
   folderTextColors?: string;
   folderIconColors?: string;
+  folderDividerColors?: string;
   folderIcons?: string;
   noteVisibleNames?: string;
   folderVisibleNames?: string;

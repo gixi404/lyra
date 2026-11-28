@@ -1,7 +1,8 @@
-import { ROOT_FOLDER_ID } from "./folderTree.ts";
+import { isUnderVirtualFolder, ROOT_FOLDER_ID, type FolderOrder } from "./folderTree.ts";
 import { normalize } from "./helpers.ts";
 import { getFileDirectory } from "./noteName.ts";
 import { displayNoteName } from "./visibleNames.ts";
+import { ancestorsOf } from "./dndExpansion.ts";
 
 /**
  * Filtro compartido del explorador. Recibe la búsqueda ya normalizada para
@@ -56,13 +57,15 @@ export function getNecessaryFolderPaths(matchingFiles: readonly string[]): Set<s
 export function getForcedExpandedForSearch(
   matchingFiles: readonly string[],
   showRoot: boolean,
+  virtualParent = "",
+  order: FolderOrder = {},
 ): Record<string, boolean> {
   const forced: Record<string, boolean> = {};
   for (const file of matchingFiles) {
     const dir = getFileDirectory(file);
-    if (!dir) {
-      if (showRoot) forced[ROOT_FOLDER_ID] = true;
-      continue;
+    if (showRoot && (!dir || isUnderVirtualFolder(order, dir))) {
+      forced[ROOT_FOLDER_ID] = true;
+      for (const ancestor of ancestorsOf(virtualParent)) forced[ancestor] = true;
     }
     for (const ancestor of getNoteAncestorFolders(file)) {
       forced[ancestor] = true;

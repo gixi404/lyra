@@ -196,7 +196,7 @@ body.is-typing .auto-hide-ui {
 @keyframes listSwitchFade {
   0% {
     opacity: 0;
-    transform: translateY(4px);
+    transform: translateY(6px);
   }
   100% {
     opacity: 1;
@@ -215,23 +215,8 @@ body.is-typing .auto-hide-ui {
   }
 }
 
-@keyframes listSwitchHeaderFade {
-  0% {
-    opacity: 0;
-  }
-  100% {
-    opacity: 1;
-  }
-}
-
 .animate-list-switch {
-  animation: listSwitchFade 200ms cubic-bezier(0.16, 1, 0.3, 1) both;
-  will-change: opacity, transform;
-}
-
-.animate-list-header {
-  animation: listSwitchHeaderFade 180ms ease-out both;
-  will-change: opacity;
+  animation: listSwitchFade 240ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .animate-editor-enter {
@@ -241,7 +226,6 @@ body.is-typing .auto-hide-ui {
 
 @media (prefers-reduced-motion: reduce) {
   .animate-list-switch,
-  .animate-list-header,
   .animate-editor-enter {
     animation: none !important;
   }

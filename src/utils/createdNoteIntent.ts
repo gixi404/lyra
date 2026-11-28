@@ -1,5 +1,5 @@
 import type { ListViewMode } from "./listScroll.ts";
-import { expandAncestorsForNote, parseFolderExpandedState } from "./folderTree.ts";
+import { expandAncestorsForNote, getVirtualFolderParent, isUnderVirtualFolder, parseFolderExpandedState, readFolderOrder } from "./folderTree.ts";
 import { getFileDirectory } from "./noteName.ts";
 
 export interface CreatedNoteIntent {
@@ -23,7 +23,9 @@ export function expandCreatedNoteOnReturn(
 ): boolean {
   if (!pendingIntent || pendingIntent.view !== "active") return false;
   const current = parseFolderExpandedState(storage.getItem("folderExpanded"));
-  const next = expandAncestorsForNote(current, getFileDirectory(pendingIntent.fileName));
+  const parent = getFileDirectory(pendingIntent.fileName);
+  const order = readFolderOrder(storage);
+  const next = expandAncestorsForNote(current, parent, getVirtualFolderParent(order), isUnderVirtualFolder(order, parent));
   if (JSON.stringify(next) === JSON.stringify(current)) return false;
   persist(JSON.stringify(next));
   return true;

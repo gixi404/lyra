@@ -54,3 +54,19 @@ test("la creación consecutiva reemplaza la intención pendiente hasta que se co
   assert.deepEqual(consumeCreatedNoteIntent("Segunda.txt"), { fileName: "Segunda.txt", view: "active" });
   assert.equal(getCreatedNoteIntent(), null);
 });
+
+
+test("returning from an unfiled note reveals a nested virtual Lyra and its ancestors", () => {
+  clearCreatedNoteIntent();
+  setCreatedNoteIntent("Nueva.md", "active");
+  const stored = { "root:lyra": false, A: false, "A/B": false, Otra: false };
+  const storage = { getItem: (key: string) => {
+    if (key === "folderOrder") return JSON.stringify({ "A/B": [""] });
+    if (key === "folderExpanded") return JSON.stringify(stored);
+    return null;
+  } };
+  let persisted: string | null = null;
+  assert.equal(expandCreatedNoteOnReturn(storage, value => { persisted = value; }), true);
+  assert.deepEqual(JSON.parse(persisted!), { "root:lyra": true, A: true, "A/B": true, Otra: false });
+  clearCreatedNoteIntent();
+});

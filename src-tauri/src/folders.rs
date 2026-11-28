@@ -459,7 +459,7 @@ fn reconcile_disk_drafts(base: &Path, notes: &[PathChange], finalize: bool) -> R
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub(crate) fn rename_folder_no_replace(source: &Path, destination: &Path) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     use std::ffi::CString;
@@ -467,7 +467,10 @@ pub(crate) fn rename_folder_no_replace(source: &Path, destination: &Path) -> Res
     let target_parent = std::fs::File::open(destination.parent().ok_or("Invalid destination parent")?).map_err(|e| e.to_string())?;
     let old = CString::new(source.file_name().ok_or("Invalid source")?.as_encoded_bytes()).map_err(|e| e.to_string())?;
     let new = CString::new(destination.file_name().ok_or("Invalid destination")?.as_encoded_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
     let result = unsafe { libc::renameat2(parent.as_raw_fd(), old.as_ptr(), target_parent.as_raw_fd(), new.as_ptr(), libc::RENAME_NOREPLACE) };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renameatx_np(parent.as_raw_fd(), old.as_ptr(), target_parent.as_raw_fd(), new.as_ptr(), libc::RENAME_EXCL) };
     if result != 0 { return Err(std::io::Error::last_os_error().to_string()); }
     Ok(())
 }
@@ -484,7 +487,7 @@ pub(crate) fn rename_folder_no_replace(source: &Path, destination: &Path) -> Res
     Ok(())
 }
 
-#[cfg(not(any(target_os = "linux", windows)))]
+#[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 pub(crate) fn rename_folder_no_replace(_source: &Path, _destination: &Path) -> Result<(), String> {
     Err("No-replace folder move is unavailable on this platform".into())
 }
@@ -1658,6 +1661,36 @@ mod tests {
         assert_eq!(std::fs::read_to_string(base.join("A/one.md")).unwrap(), "one");
         assert!(set_folder_archived_at(&base, "A", false).unwrap().is_empty());
         std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[test]
+    fn exclusive_rename_preserves_occupied_note_and_folder_destinations() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let source = base.join("source.md");
+        let occupied = base.join("occupied.md");
+        std::fs::write(&source, b"source note").unwrap();
+        std::fs::write(&occupied, b"existing note").unwrap();
+        assert!(rename_folder_no_replace(&source, &occupied).is_err());
+        assert_eq!(std::fs::read(&source).unwrap(), b"source note");
+        assert_eq!(std::fs::read(&occupied).unwrap(), b"existing note");
+        let moved_note = base.join("moved.md");
+        rename_folder_no_replace(&source, &moved_note).unwrap();
+        assert!(!source.exists());
+        assert_eq!(std::fs::read(&moved_note).unwrap(), b"source note");
+
+        let source_dir = base.join("source/subfolder");
+        let occupied_dir = base.join("occupied");
+        std::fs::create_dir_all(&source_dir).unwrap();
+        std::fs::create_dir(&occupied_dir).unwrap();
+        std::fs::write(source_dir.join("note.md"), b"nested note").unwrap();
+        assert!(rename_folder_no_replace(&base.join("source"), &occupied_dir).is_err());
+        assert_eq!(std::fs::read_dir(&occupied_dir).unwrap().count(), 0);
+        assert_eq!(std::fs::read(source_dir.join("note.md")).unwrap(), b"nested note");
+        let moved_dir = base.join("moved");
+        rename_folder_no_replace(&base.join("source"), &moved_dir).unwrap();
+        assert!(!base.join("source").exists());
+        assert_eq!(std::fs::read(moved_dir.join("subfolder/note.md")).unwrap(), b"nested note");
     }
 
     #[test]

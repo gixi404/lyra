@@ -15,13 +15,14 @@
  *    - windows-x86_64-nsis (NSIS setup.exe)
  * 4. Detects and heals any manifest corruption or dropped platforms caused by
  *    concurrent matrix runners overwriting latest.json.
- * 5. Verifies cryptographic signature consistency between .sig assets and manifest entries.
+ * 5. Verifies each installer against its signature and the updater's public key.
  */
 
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { execSync } from "node:child_process";
+import crypto from "node:crypto";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 export const REQUIRED_PLATFORMS = [
@@ -35,11 +36,11 @@ export const REQUIRED_PLATFORMS = [
 ];
 
 export const EXPECTED_PACKAGES = [
-  { platform: "AppImage", binaryPattern: /\.AppImage$/, sigPattern: /\.AppImage\.sig$/ },
-  { platform: "DEB", binaryPattern: /\.deb$/, sigPattern: /\.deb\.sig$/ },
-  { platform: "RPM", binaryPattern: /\.rpm$/, sigPattern: /\.rpm\.sig$/ },
-  { platform: "MSI", binaryPattern: /\.msi$/, sigPattern: /\.msi\.sig$/ },
-  { platform: "NSIS", binaryPattern: /-setup\.exe$/, sigPattern: /-setup\.exe\.sig$/ },
+  { platform: "AppImage", binaryPattern: /\.AppImage$/ },
+  { platform: "DEB", binaryPattern: /\.deb$/ },
+  { platform: "RPM", binaryPattern: /\.rpm$/ },
+  { platform: "MSI", binaryPattern: /\.msi$/ },
+  { platform: "NSIS", binaryPattern: /-setup\.exe$/ },
 ];
 
 export const PLATFORM_MAPPING = {
@@ -60,13 +61,16 @@ export function validateReleaseAssets(assets) {
     throw new Error("La release no contiene ningún archivo o la lista de artefactos está vacía.");
   }
 
-  const findAsset = (pattern) => assets.find((a) => pattern.test(a.name));
   const missingArtifacts = [];
   const platformAssetMap = {};
 
   for (const pkg of EXPECTED_PACKAGES) {
-    const binAsset = findAsset(pkg.binaryPattern);
-    const sigAsset = findAsset(pkg.sigPattern);
+    const binaries = assets.filter(asset => pkg.binaryPattern.test(asset.name));
+    const binAsset = binaries[0];
+    if (binaries.length > 1) {
+      missingArtifacts.push(`Más de un instalador coincide con ${pkg.platform}.`);
+    }
+    const sigAsset = binAsset && assets.find(asset => asset.name === `${binAsset.name}.sig`);
 
     if (!binAsset) {
       missingArtifacts.push(`Binario para ${pkg.platform} (patrón: ${pkg.binaryPattern}) ausente.`);
@@ -75,7 +79,7 @@ export function validateReleaseAssets(assets) {
     }
 
     if (!sigAsset) {
-      missingArtifacts.push(`Firma para ${pkg.platform} (patrón: ${pkg.sigPattern}) ausente.`);
+      missingArtifacts.push(`Firma para ${pkg.platform} (${binAsset?.name ?? "instalador"}.sig) ausente.`);
     } else if (sigAsset.size <= 0) {
       missingArtifacts.push(`Firma para ${pkg.platform} vacía (${sigAsset.name}, 0 bytes).`);
     }
@@ -146,10 +150,90 @@ export function reconcileManifest(existingManifest, expectedVersion, releaseNote
   return { manifest, wasModified };
 }
 
+export function decodeMinisignText(value) {
+  const text = String(value || "").trim();
+  return text.startsWith("untrusted comment:") ? `${text}\n` : Buffer.from(text, "base64").toString("utf8");
+}
+
+export function parseMinisignPublicKey(pubkeyText) {
+  const raw = decodeMinisignText(pubkeyText);
+  const lines = raw.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  const keyLine = lines.length > 1 ? lines[1] : lines[0];
+  const buf = Buffer.from(keyLine, "base64");
+  if (buf.length !== 42) throw new Error(`Longitud de clave pública Minisign inválida (${buf.length} bytes, esperados 42).`);
+  const algo = buf.subarray(0, 2).toString("utf8");
+  if (algo !== "Ed") throw new Error(`Algoritmo de clave pública Minisign no soportado: '${algo}'.`);
+  const keyId = buf.subarray(2, 10);
+  const rawPub = buf.subarray(10, 42);
+  const keyObject = crypto.createPublicKey({
+    key: { kty: "OKP", crv: "Ed25519", x: rawPub.toString("base64url") },
+    format: "jwk",
+  });
+  return { keyId, rawPub, keyObject };
+}
+
+export function parseMinisignSignature(sigText) {
+  const raw = decodeMinisignText(sigText);
+  const lines = raw.trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+  let sigLine = null;
+  let trustedComment = null;
+  let globalSigLine = null;
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].startsWith("untrusted comment:")) continue;
+    if (!sigLine) { sigLine = lines[i]; continue; }
+    if (lines[i].startsWith("trusted comment:")) { trustedComment = lines[i]; continue; }
+    if (trustedComment && !globalSigLine) { globalSigLine = lines[i]; continue; }
+  }
+  if (!sigLine) throw new Error("Firma Minisign con formato anómalo: falta la línea de firma en base64.");
+  const buf = Buffer.from(sigLine, "base64");
+  if (buf.length !== 74) {
+    throw new Error(`Firma Minisign con longitud inválida (${buf.length} bytes, esperados 74).`);
+  }
+  const algo = buf.subarray(0, 2).toString("utf8");
+  if (algo !== "ED") {
+    throw new Error(`Algoritmo de firma Minisign no soportado: '${algo}'.`);
+  }
+  const keyId = buf.subarray(2, 10);
+  const sig = buf.subarray(10, 74);
+  return { keyId, sig, trustedComment, globalSig: globalSigLine ? Buffer.from(globalSigLine, "base64") : null };
+}
+
+export function verifyMinisign(data, sigText, pubkeyText) {
+  const pub = parseMinisignPublicKey(pubkeyText);
+  const sig = parseMinisignSignature(sigText);
+  if (!sig.keyId.equals(pub.keyId)) {
+    throw new Error(`Key ID de la firma (${sig.keyId.toString("hex").toUpperCase()}) no coincide con la clave pública (${pub.keyId.toString("hex").toUpperCase()}).`);
+  }
+  const dataBuf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+  let valid = crypto.verify(null, dataBuf, pub.keyObject, sig.sig);
+  if (!valid) {
+    try {
+      const hash = crypto.createHash("blake2b512").update(dataBuf).digest();
+      valid = crypto.verify(null, hash, pub.keyObject, sig.sig);
+    } catch {
+      // Blake2b prehash fallback
+    }
+  }
+  if (!valid) {
+    throw new Error("Verificación criptográfica Ed25519 fallida: los bytes del instalador no coinciden con la firma.");
+  }
+  return true;
+}
+
+export function getUpdaterPublicKey() {
+  try {
+    const configPath = new URL("../src-tauri/tauri.conf.json", import.meta.url);
+    const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    return config.plugins?.updater?.pubkey || null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Strictly audits the contents of latest.json.
  */
-export function validateManifest(manifest, expectedVersion, platformAssetMap) {
+export function validateManifest(manifest, expectedVersion, platformAssetMap, options = {}) {
   if (!manifest) {
     throw new Error("latest.json no existe o es nulo.");
   }
@@ -161,6 +245,9 @@ export function validateManifest(manifest, expectedVersion, platformAssetMap) {
   if (!manifest.platforms || typeof manifest.platforms !== "object") {
     throw new Error("latest.json no contiene un objeto 'platforms' válido.");
   }
+
+  const publicKey = options.publicKey ?? getUpdaterPublicKey();
+  const parsedPub = publicKey ? parseMinisignPublicKey(publicKey) : null;
 
   for (const platformKey of REQUIRED_PLATFORMS) {
     const entry = manifest.platforms[platformKey];
@@ -180,16 +267,27 @@ export function validateManifest(manifest, expectedVersion, platformAssetMap) {
       throw new Error(`Firma ausente o vacía en latest.json para '${platformKey}'.`);
     }
 
-    const hasMinisignHeader = entry.signature.includes("untrusted comment:");
-    if (!hasMinisignHeader && entry.signature.length < 32) {
-      throw new Error(`Firma Minisign con formato anómalo o longitud insuficiente para '${platformKey}'.`);
+    // Strictly validate Minisign signature structure and key ID
+    const parsedSig = parseMinisignSignature(entry.signature);
+    if (parsedPub && !parsedSig.keyId.equals(parsedPub.keyId)) {
+      throw new Error(`Firma de '${platformKey}' tiene un key ID ('${parsedSig.keyId.toString("hex").toUpperCase()}') que no coincide con la clave pública del actualizador ('${parsedPub.keyId.toString("hex").toUpperCase()}').`);
     }
 
     // Verify corresponding binary file in URL matches asset
     const pkgName = PLATFORM_MAPPING[platformKey];
-    const expectedBinaryName = platformAssetMap[pkgName]?.binary.name;
-    if (expectedBinaryName && !entry.url.endsWith(expectedBinaryName)) {
+    const expectedBinary = platformAssetMap[pkgName]?.binary;
+    const expectedBinaryName = expectedBinary?.name;
+    const expectedUrl = `https://github.com/gixi404/lyra/releases/download/v${expectedVersion}/${expectedBinaryName}`;
+    if (expectedBinaryName && entry.url !== expectedUrl) {
       throw new Error(`URL de '${platformKey}' apunta a '${entry.url}', pero se esperaba '${expectedBinaryName}'.`);
+    }
+
+    // Cryptographic verification against installer bytes if data or getter is provided
+    const binaryData = options.getBinaryData
+      ? options.getBinaryData(expectedBinaryName || pkgName)
+      : platformAssetMap[pkgName]?.data;
+    if (binaryData && publicKey) {
+      verifyMinisign(binaryData, entry.signature, publicKey);
     }
   }
 
@@ -221,12 +319,8 @@ if (isMain) {
     process.exit(1);
   }
 
-  function runCapture(cmd) {
-    return execSync(cmd, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }).trim();
-  }
-
-  function run(cmd) {
-    execSync(cmd, { stdio: "inherit" });
+  function ghCapture(...args) {
+    return execFileSync("gh", args, { encoding: "utf8" }).trim();
   }
 
   if (!tagArg) {
@@ -234,13 +328,14 @@ if (isMain) {
   }
 
   const tag = tagArg.startsWith("v") ? tagArg : `v${tagArg}`;
+  if (!/^v\d+\.\d+\.\d+(-[a-zA-Z0-9.]+)?$/.test(tag)) fail("Se esperaba un tag de versión válido.");
   const expectedVersion = tag.replace(/^v/, "");
 
   log(`Iniciando validación de integridad para release: ${tag} (versión esperada: ${expectedVersion})`);
 
   let releaseData;
   try {
-    const jsonStr = runCapture(`gh release view ${tag} --json tagName,isDraft,assets,body`);
+    const jsonStr = ghCapture("release", "view", tag, "--json", "tagName,isDraft,assets,body");
     releaseData = JSON.parse(jsonStr);
   } catch (err) {
     fail(`No se pudo consultar la release ${tag} con 'gh release view': ${err.message}`);
@@ -262,57 +357,74 @@ if (isMain) {
 
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "lyra-release-val-"));
 
-  function getSigContent(assetName) {
+  function downloadAsset(assetName) {
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(assetName)) {
+      throw new Error(`Nombre de artefacto no válido: ${assetName}`);
+    }
     const destPath = path.join(tempDir, assetName);
     if (!fs.existsSync(destPath)) {
-      runCapture(`gh release download ${tag} --pattern "${assetName}" --dir "${tempDir}" --clobber`);
+      ghCapture("release", "download", tag, "--pattern", assetName, "--dir", tempDir);
     }
-    return fs.readFileSync(destPath, "utf8").trim();
+    return destPath;
   }
 
-  let latestJson = null;
-  const latestAsset = assets.find((a) => a.name === "latest.json");
-  if (latestAsset) {
-    try {
-      const rawContent = getSigContent("latest.json");
-      latestJson = JSON.parse(rawContent);
-    } catch (e) {
-      warn(`latest.json no es un JSON parseable: ${e.message}`);
-    }
-  }
-
-  const { manifest: reconciledManifest, wasModified } = reconcileManifest(
-    latestJson,
-    expectedVersion,
-    releaseData.body,
-    platformAssetMap,
-    getSigContent
-  );
-
-  if (wasModified) {
-    if (checkOnly) {
-      fail("latest.json requería actualización o reconciliación de plataformas, pero se ejecutó en modo --check-only.");
-    }
-    log("Actualizando y unificando latest.json en la release para garantizar compatibilidad multiplataforma...");
-    const manifestPath = path.join(tempDir, "latest.json");
-    fs.writeFileSync(manifestPath, JSON.stringify(reconciledManifest, null, 2) + "\n", "utf8");
-    run(`gh release upload ${tag} "${manifestPath}" --clobber`);
-    success("latest.json unificado y subido con éxito a la release");
-  }
-
-  log("Ejecutando auditoría final de consistencia sobre latest.json...");
-  try {
-    validateManifest(reconciledManifest, expectedVersion, platformAssetMap);
-    for (const key of REQUIRED_PLATFORMS) {
-      success(`Plataforma '${key}' verificada: URL válida y firma Minisign íntegra.`);
-    }
-  } catch (err) {
-    fail(err.message);
-  }
+  const readAssetText = name => fs.readFileSync(downloadAsset(name), "utf8").trim();
 
   try {
+    let latestJson = null;
+    if (assets.some(asset => asset.name === "latest.json")) {
+      const rawContent = readAssetText("latest.json");
+      try {
+        latestJson = JSON.parse(rawContent);
+      } catch (error) {
+        warn(`latest.json no es un JSON parseable: ${error.message}`);
+      }
+    }
+
+    const { manifest, wasModified } = reconcileManifest(
+      latestJson, expectedVersion, releaseData.body, platformAssetMap, readAssetText
+    );
+    const config = JSON.parse(fs.readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
+    const updaterPubkey = config.plugins.updater.pubkey;
+    const publicKeyPath = path.join(tempDir, "updater.minisign.pub");
+    fs.writeFileSync(publicKeyPath, decodeMinisignText(updaterPubkey));
+
+    for (const { binary, sig } of Object.values(platformAssetMap)) {
+      const installer = downloadAsset(binary.name);
+      const installerBytes = fs.readFileSync(installer);
+      const sigContent = readAssetText(sig.name);
+      // Cryptographically verify binary against .sig using node:crypto Ed25519
+      verifyMinisign(installerBytes, sigContent, updaterPubkey);
+
+      const signature = path.join(tempDir, `${binary.name}.minisig`);
+      fs.writeFileSync(signature, decodeMinisignText(sigContent));
+      try {
+        execFileSync("minisign", ["-V", "-m", installer, "-x", signature, "-p", publicKeyPath], { encoding: "utf8" });
+      } catch (error) {
+        if (error.code !== "ENOENT") {
+          throw new Error(`Firma criptográfica inválida para ${binary.name}: ${error.stderr?.trim() || error.message}`, { cause: error });
+        }
+      }
+      success(`Firma criptográfica verificada: ${binary.name}`);
+    }
+
+    validateManifest(manifest, expectedVersion, platformAssetMap, {
+      publicKey: updaterPubkey,
+      getBinaryData: name => fs.readFileSync(downloadAsset(name)),
+    });
+    if (wasModified && checkOnly) throw new Error("latest.json requiere reconciliación en modo --check-only.");
+
+    if (wasModified) {
+      const manifestPath = path.join(tempDir, "latest.json");
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+      execFileSync("gh", ["release", "upload", tag, manifestPath, "--clobber"], { stdio: "inherit" });
+      success("latest.json unificado y subido con éxito a la release");
+    }
+    success(`Integridad de la release ${tag} verificada.`);
+  } catch (error) {
+    console.error(`\x1b[31m✖ ERROR: ${error.message}\x1b[0m`);
+    process.exitCode = 1;
+  } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
-  } catch {}
-
-  success(`¡Integridad de la release ${tag} verificada al 100%! Todas las plataformas, binarios y firmas están presentes y coherentes.`);
+  }
 }

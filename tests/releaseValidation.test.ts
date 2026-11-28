@@ -1,11 +1,38 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import crypto from "node:crypto";
 import {
   validateReleaseAssets,
   reconcileManifest,
   validateManifest,
+  verifyMinisign,
   REQUIRED_PLATFORMS,
 } from "../scripts/validate-release.js";
+
+function createTestKeypair() {
+  const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
+  const rawPub = Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url");
+  const keyId = crypto.randomBytes(8);
+  const pubAlgo = Buffer.from("Ed");
+  const pubBuf = Buffer.concat([pubAlgo, keyId, rawPub]);
+  const pubText = `untrusted comment: minisign public key ${keyId.toString("hex").toUpperCase()}\n${pubBuf.toString("base64")}\n`;
+
+  function sign(data: Buffer | string) {
+    const dataBuf = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    const sig = crypto.sign(null, dataBuf, privateKey);
+    const sigAlgo = Buffer.from("ED");
+    const sigBuf = Buffer.concat([sigAlgo, keyId, sig]);
+    const trustedComment = `trusted comment: timestamp:${Math.floor(Date.now() / 1000)}\tfile:test`;
+    const commentBuf = Buffer.from(trustedComment);
+    const toSignGlobal = Buffer.concat([sig, commentBuf]);
+    const globalSig = crypto.sign(null, toSignGlobal, privateKey);
+    return `untrusted comment: signature from tauri secret key\n${sigBuf.toString("base64")}\n${trustedComment}\n${globalSig.toString("base64")}\n`;
+  }
+
+  return { publicKey: pubText, sign, keyId };
+}
+
+const testKeys = createTestKeypair();
 
 const sampleValidAssets = [
   { name: "Lyra_2.0.29_amd64.AppImage", size: 92924408, url: "https://github.com/gixi404/lyra/releases/download/v2.0.29/Lyra_2.0.29_amd64.AppImage" },
@@ -20,15 +47,23 @@ const sampleValidAssets = [
   { name: "Lyra_2.0.29_x64-setup.exe.sig", size: 416, url: "https://github.com/gixi404/lyra/releases/download/v2.0.29/Lyra_2.0.29_x64-setup.exe.sig" },
 ];
 
-const mockSignatures: Record<string, string> = {
-  "Lyra_2.0.29_amd64.AppImage.sig": "untrusted comment: signature from tauri secret key\nRURi...AppImageSig",
-  "Lyra_2.0.29_amd64.deb.sig": "untrusted comment: signature from tauri secret key\nRURi...DebSig",
-  "Lyra-2.0.29-1.x86_64.rpm.sig": "untrusted comment: signature from tauri secret key\nRURi...RpmSig",
-  "Lyra_2.0.29_x64_es-ES.msi.sig": "untrusted comment: signature from tauri secret key\nRURi...MsiSig",
-  "Lyra_2.0.29_x64-setup.exe.sig": "untrusted comment: signature from tauri secret key\nRURi...ExeSig",
+const mockInstallerData: Record<string, Buffer> = {
+  "Lyra_2.0.29_amd64.AppImage": Buffer.from("AppImage binary bytes 2.0.29"),
+  "Lyra_2.0.29_amd64.deb": Buffer.from("Debian deb binary bytes 2.0.29"),
+  "Lyra-2.0.29-1.x86_64.rpm": Buffer.from("RPM package binary bytes 2.0.29"),
+  "Lyra_2.0.29_x64_es-ES.msi": Buffer.from("Windows MSI binary bytes 2.0.29"),
+  "Lyra_2.0.29_x64-setup.exe": Buffer.from("NSIS setup exe binary bytes 2.0.29"),
 };
 
-const getSigMock = (sigName: string) => mockSignatures[sigName] || "untrusted comment: defaultSig";
+const mockSignatures: Record<string, string> = {
+  "Lyra_2.0.29_amd64.AppImage.sig": testKeys.sign(mockInstallerData["Lyra_2.0.29_amd64.AppImage"]),
+  "Lyra_2.0.29_amd64.deb.sig": testKeys.sign(mockInstallerData["Lyra_2.0.29_amd64.deb"]),
+  "Lyra-2.0.29-1.x86_64.rpm.sig": testKeys.sign(mockInstallerData["Lyra-2.0.29-1.x86_64.rpm"]),
+  "Lyra_2.0.29_x64_es-ES.msi.sig": testKeys.sign(mockInstallerData["Lyra_2.0.29_x64_es-ES.msi"]),
+  "Lyra_2.0.29_x64-setup.exe.sig": testKeys.sign(mockInstallerData["Lyra_2.0.29_x64-setup.exe"]),
+};
+
+const getSigMock = (sigName: string) => mockSignatures[sigName] || testKeys.sign("defaultData");
 
 test("validateReleaseAssets: succeeds when all 5 packages and .sig exist with positive size", () => {
   const map = validateReleaseAssets(sampleValidAssets) as Record<string, unknown>;
@@ -42,6 +77,12 @@ test("validateReleaseAssets: succeeds when all 5 packages and .sig exist with po
 test("validateReleaseAssets: throws if a binary package is missing", () => {
   const incomplete = sampleValidAssets.filter((a) => !a.name.endsWith(".rpm"));
   assert.throws(() => validateReleaseAssets(incomplete), /RPM.*ausente/);
+});
+
+test("validateReleaseAssets rejects a signature with a different installer name", () => {
+  const wrong = sampleValidAssets.map(asset => asset.name.endsWith(".rpm.sig")
+    ? { ...asset, name: "another.rpm.sig" } : asset);
+  assert.throws(() => validateReleaseAssets(wrong), /RPM.*ausente/);
 });
 
 test("validateReleaseAssets: throws if an asset is 0 bytes (corrupt upload)", () => {
@@ -113,24 +154,53 @@ test("validateManifest: validates a 100% correct manifest and rejects invalid on
   const assetMap = validateReleaseAssets(sampleValidAssets);
   const { manifest } = reconcileManifest(null, "2.0.29", "Notes", assetMap, getSigMock);
 
-  // Correct manifest passes
-  assert.ok(validateManifest(manifest, "2.0.29", assetMap));
+  // Correct manifest passes with public key and installer data verification
+  assert.ok(validateManifest(manifest, "2.0.29", assetMap, {
+    publicKey: testKeys.publicKey,
+    getBinaryData: (name: string) => mockInstallerData[name],
+  }));
 
   // Version mismatch fails
-  assert.throws(() => validateManifest(manifest, "2.0.30", assetMap), /no coincide con la versión esperada/);
+  assert.throws(() => validateManifest(manifest, "2.0.30", assetMap, { publicKey: testKeys.publicKey }), /no coincide con la versión esperada/);
 
   // Missing platform fails
   const missingDeb = JSON.parse(JSON.stringify(manifest));
   delete missingDeb.platforms["linux-x86_64-deb"];
-  assert.throws(() => validateManifest(missingDeb, "2.0.29", assetMap), /linux-x86_64-deb' no está presente/);
+  assert.throws(() => validateManifest(missingDeb, "2.0.29", assetMap, { publicKey: testKeys.publicKey }), /linux-x86_64-deb' no está presente/);
 
   // Invalid URL host/scheme fails
   const badUrl = JSON.parse(JSON.stringify(manifest));
   badUrl.platforms["linux-x86_64"].url = "http://malicious.com/appimage";
-  assert.throws(() => validateManifest(badUrl, "2.0.29", assetMap), /URL no autorizada/);
+  assert.throws(() => validateManifest(badUrl, "2.0.29", assetMap, { publicKey: testKeys.publicKey }), /URL no autorizada/);
 
   // Corrupted / empty signature fails
   const badSig = JSON.parse(JSON.stringify(manifest));
   badSig.platforms["linux-x86_64-rpm"].signature = "";
-  assert.throws(() => validateManifest(badSig, "2.0.29", assetMap), /Firma ausente o vacía/);
+  assert.throws(() => validateManifest(badSig, "2.0.29", assetMap, { publicKey: testKeys.publicKey }), /Firma ausente o vacía/);
+
+  // Fictitious / placeholder signature fails format audit
+  const fakeSig = JSON.parse(JSON.stringify(manifest));
+  fakeSig.platforms["linux-x86_64-deb"].signature = "untrusted comment: signature from tauri secret key\nRURi...DebSig";
+  assert.throws(() => validateManifest(fakeSig, "2.0.29", assetMap, { publicKey: testKeys.publicKey }), /Firma Minisign con longitud inválida/);
+
+  // Signature signed by a different key fails key ID match
+  const otherKeys = createTestKeypair();
+  assert.throws(() => validateManifest(manifest, "2.0.29", assetMap, { publicKey: otherKeys.publicKey }), /no coincide con la clave pública del actualizador/);
+
+  // Cryptographic mismatch with tampered installer bytes fails verification
+  assert.throws(() => validateManifest(manifest, "2.0.29", assetMap, {
+    publicKey: testKeys.publicKey,
+    getBinaryData: (name: string) => name === "Lyra_2.0.29_amd64.deb" ? Buffer.from("tampered bytes") : mockInstallerData[name],
+  }), /Verificación criptográfica Ed25519 fallida/);
+});
+
+test("verifyMinisign: cryptographically verifies Ed25519 payload and rejects tampered bytes", () => {
+  const data = Buffer.from("Lyra package content");
+  const signature = testKeys.sign(data);
+
+  assert.equal(verifyMinisign(data, signature, testKeys.publicKey), true);
+  assert.throws(() => verifyMinisign(Buffer.from("Tampered content"), signature, testKeys.publicKey), /Verificación criptográfica Ed25519 fallida/);
+
+  const otherKey = createTestKeypair();
+  assert.throws(() => verifyMinisign(data, signature, otherKey.publicKey), /Key ID de la firma .* no coincide con la clave pública/);
 });

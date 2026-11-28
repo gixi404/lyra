@@ -1,3 +1,4 @@
+import { folderOrderKey } from "./folderOrderKey.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { configStore } from "../store/configStore.ts";
 import { scheduleSavePersistentPreferences } from "./persistentPreferences.ts";
@@ -31,8 +32,8 @@ function writeBindings(value: Bindings): void {
 }
 
 function archiveAmbiguousMetadata(kind: MetadataKind, path: string, oldId: string): void {
-  const keys = kind === "file" ? ["noteVisibleNames"]
-    : ["folderVisibleNames", "folderColors", "folderTextColors", "folderIconColors", "folderIcons"];
+  const keys = kind === "file" ? ["noteVisibleNames", "noteSortNames"]
+    : ["folderVisibleNames", "folderColors", "folderTextColors", "folderIconColors", "folderDividerColors", "folderIcons"];
   let history: Record<string, Record<string, string>> = {};
   try {
     const parsed: unknown = JSON.parse(window.localStorage.getItem(HISTORY_KEY) ?? "{}");
@@ -55,11 +56,12 @@ function archiveAmbiguousMetadata(kind: MetadataKind, path: string, oldId: strin
     } catch { /* retain corrupt raw data */ }
   }
   const orderKey = kind === "file" ? "fileOrder" : "folderOrder";
+  const orderParent = kind === "folder" && path ? folderOrderKey(path) : path;
   try {
     const order = JSON.parse(window.localStorage.getItem(orderKey) ?? "{}") as Record<string, unknown>;
     const affected: Record<string, unknown> = {};
     for (const [parent, entries] of Object.entries(order)) {
-      if (parent === path || (Array.isArray(entries) && entries.includes(path))) affected[parent] = entries;
+      if (parent === orderParent || (Array.isArray(entries) && entries.includes(path))) affected[parent] = entries;
     }
     if (Object.keys(affected).length > 0) archived[orderKey] = JSON.stringify(affected);
   } catch { /* retain corrupt raw data */ }
@@ -75,7 +77,7 @@ function archiveAmbiguousMetadata(kind: MetadataKind, path: string, oldId: strin
     }
     if (key === "fileOrder" || key === "folderOrder") {
       const map = JSON.parse(window.localStorage.getItem(key) ?? "{}") as Record<string, string[]>;
-      delete map[path];
+      delete map[orderParent];
       for (const [parent, entries] of Object.entries(map)) {
         if (Array.isArray(entries)) map[parent] = entries.filter(entry => entry !== path);
       }
@@ -172,7 +174,7 @@ export async function refreshMetadataIdentities(files: readonly string[], folder
     } catch { return {}; }
   };
   for (const path of Object.keys(readRaw("noteVisibleNames"))) addLegacy("file", path);
-  for (const key of ["folderVisibleNames", "folderColors", "folderTextColors", "folderIconColors", "folderIcons", "folderExpanded"]) {
+  for (const key of ["folderVisibleNames", "folderColors", "folderTextColors", "folderIconColors", "folderDividerColors", "folderIcons", "folderExpanded"]) {
     for (const path of Object.keys(readRaw(key))) if (path !== "root:lyra") addLegacy("folder", path);
   }
   for (const [kind, storageKey] of [["file", "fileOrder"], ["folder", "folderOrder"]] as const) {

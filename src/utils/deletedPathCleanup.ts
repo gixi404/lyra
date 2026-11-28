@@ -1,3 +1,4 @@
+import { folderOrderParent } from "./folderOrderKey.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { configStore } from "../store/configStore.ts";
 import { fileStore } from "../store/fileStore.ts";
@@ -86,14 +87,14 @@ function cleanupInMemoryAndPrefs(deletedFolders: readonly string[], deletedFiles
     try { removeVisibleNamesForPath(file, "file", false); } catch { /* ignore */ }
   }
 
-  for (const key of ["folderExpanded", "folderOrder", "fileOrder", "folderColors", "folderTextColors", "folderIconColors", "folderIcons", "noteVisibleNames", "folderVisibleNames"]) {
+  for (const key of ["folderExpanded", "folderOrder", "fileOrder", "folderColors", "folderTextColors", "folderIconColors", "folderDividerColors", "folderIcons", "noteVisibleNames", "folderVisibleNames"]) {
     const rec = readJsonRecord(key);
     if (!rec) continue;
     let next: Record<string, unknown>;
     if (key === "folderOrder" || key === "fileOrder") {
       next = {};
       for (const [parent, entries] of Object.entries(rec)) {
-        if (isUnder(parent, folderRoots)) continue;
+        if (isUnder(key === "folderOrder" ? folderOrderParent(parent) : parent, folderRoots)) continue;
         if (Array.isArray(entries)) {
           next[parent] = entries.filter((entry): entry is string => typeof entry === "string" && !isUnder(entry, folderRoots) && !fileRoots.includes(entry));
         } else {

@@ -1,3 +1,4 @@
+import { folderOrderKey, folderOrderParent } from "./folderOrderKey.ts";
 import { getFileDirectory } from "./noteName.ts";
 import { displayFolderName } from "./visibleNames.ts";
 import { metadataMatches } from "./metadataIdentity.ts";
@@ -32,7 +33,8 @@ export function buildFolderTree(
   }
   for (const file of files) nodes.get(getFileDirectory(file))?.files.push(file);
   for (const node of nodes.values()) {
-    const positions = new Map((order[node.path] ?? []).map((path, index) => [path, index]));
+    const entries = node.path ? order[folderOrderKey(node.path)] ?? order[node.path] : order[""];
+    const positions = new Map((entries ?? []).map((path, index) => [path, index]));
     node.folders.sort((a, b) => (positions.get(a.path) ?? Number.MAX_SAFE_INTEGER) - (positions.get(b.path) ?? Number.MAX_SAFE_INTEGER) || a.name.localeCompare(b.name));
     if (fileOrder) {
       const filePositions = new Map((fileOrder[node.path] ?? []).map((path, index) => [path, index]));
@@ -43,14 +45,38 @@ export function buildFolderTree(
   return root;
 }
 
-export function readFolderOrder(): FolderOrder {
+export function readFolderOrder(storage?: Pick<Storage, "getItem">): FolderOrder {
   try {
-    const raw = window.localStorage.getItem("folderOrder");
+    const raw = (storage ?? window.localStorage).getItem("folderOrder");
     const parsed = raw ? (JSON.parse(raw) as unknown) : {};
     return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? (parsed as FolderOrder) : {};
   } catch {
     return {};
   }
+}
+
+export function isUnderVirtualFolder(order: FolderOrder, path: string): boolean {
+  const children = order[ROOT_FOLDER_ID];
+  return Boolean(path && Array.isArray(children) && children.includes(path.split("/", 1)[0]));
+}
+
+/** The empty entry in folderOrder represents the virtual collection of unfiled notes. */
+export function getVirtualFolderParent(order: FolderOrder, folders?: readonly string[]): string {
+  for (const [key, entries] of Object.entries(order)) {
+    const parent = folderOrderParent(key);
+    if (parent && parent !== ROOT_FOLDER_ID && !isUnderVirtualFolder(order, parent)
+      && Array.isArray(entries) && entries.includes("")
+      && (!folders || folders.includes(parent))) return parent;
+  }
+  return "";
+}
+
+export function placeVirtualFolderInOrder(order: FolderOrder, parent: string, siblings: string[]): FolderOrder {
+  const next = Object.fromEntries(Object.entries(order)
+    .filter(([, entries]) => Array.isArray(entries))
+    .map(([key, entries]) => [key, entries.filter(path => path !== "")]));
+  next[folderOrderKey(parent)] = siblings;
+  return next;
 }
 
 export function flattenFolderPaths(node: FolderNode): string[] {
@@ -105,7 +131,8 @@ export function relocateEntry(order: FolderOrder, change: { oldPath: string; new
   if (index !== -1) {
     if (newParent === oldParent) {
       // Renombrado en el mismo padre: conservar el índice; si no estaba en la lista, no se inserta.
-      dest.splice(Math.min(index, dest.length), 0, change.newPath);
+      const preceding = (order[oldParent] ?? []).slice(0, index).filter(path => path !== change.newPath);
+      dest.splice(preceding.length, 0, change.newPath);
     } else {
       // Cruce de carpeta: va al final del destino; la posición exacta la fija quien orquesta el movimiento.
       dest.push(change.newPath);
@@ -142,9 +169,10 @@ export function expandParentPath(current: Record<string, boolean>, parentPath: s
  * - Nota en raíz: despliega "Lyra".
  * - Nota en carpeta/subcarpeta: despliega esa carpeta y sus ancestros sin forzar Lyra.
  */
-export function expandAncestorsForNote(current: Record<string, boolean>, folderPath: string): Record<string, boolean> {
-  if (!folderPath) return { ...current, [ROOT_FOLDER_ID]: true };
-  return expandParentPath(current, folderPath);
+export function expandAncestorsForNote(current: Record<string, boolean>, folderPath: string, virtualParent = "", underVirtual = false): Record<string, boolean> {
+  const physical = expandParentPath(current, folderPath);
+  if (!folderPath || underVirtual) return { ...expandParentPath(physical, virtualParent), [ROOT_FOLDER_ID]: true };
+  return physical;
 }
 
 export function remapPath(path: string, oldPath: string, newPath: string): string {

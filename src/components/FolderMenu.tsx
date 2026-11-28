@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { Archive, Calendar, FilePlus, FileText, FolderPlus, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { fileStore } from "../store/fileStore.ts";
 import useStorage from "../hooks/useStorage.ts";
-import { expandParentPath, readFolderExpandedState } from "../utils/folderTree.ts";
+import { expandAncestorsForNote, expandParentPath, getVirtualFolderParent, isUnderVirtualFolder, readFolderExpandedState, readFolderOrder, ROOT_FOLDER_ID } from "../utils/folderTree.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
 import { displayFolderName } from "../utils/visibleNames.ts";
 import { formatDisplayDateTime } from "../utils/formatDate.ts";
@@ -64,7 +64,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
   const needsRecoveryDestination = isArchivedItem && hasArchivedAncestor(path, archivedFolders);
   const canRename = !archived && !structural;
   const canPersonalize = !archived && !structural;
-  const canMove = !isRoot && !archived && !structural;
+  const canMove = !archived && !structural;
   const canArchive = !isRoot && !archived && !structural;
   const canCreate = !archived && !structural;
 
@@ -75,14 +75,20 @@ export default function FolderMenu({ path, archived = false, structural = false,
     await invoke("create_folder", { relativePath: physicalPath });
     fileStore.getState().setFolders([...fileStore.getState().folders, physicalPath]);
     commitVisibleName(physicalPath, "folder", visibleSegment);
-    if (parent) {
-      const nextExpanded = expandParentPath(readFolderExpandedState(window.localStorage), parent);
-      setItem("folderExpanded", JSON.stringify(nextExpanded));
+    const order = readFolderOrder();
+    const virtualParent = getVirtualFolderParent(order, fileStore.getState().folders);
+    if (!parent) {
+      const currentChildren = order[ROOT_FOLDER_ID];
+      const children = Array.isArray(currentChildren) ? currentChildren.filter(path => path !== physicalPath) : [];
+      setItem("folderOrder", JSON.stringify({ ...order, [ROOT_FOLDER_ID]: [...children, physicalPath] }));
     }
+    const nextExpanded = expandAncestorsForNote(readFolderExpandedState(window.localStorage), parent, virtualParent, isUnderVirtualFolder(order, parent));
+    setItem("folderExpanded", JSON.stringify(nextExpanded));
     return physicalPath;
   }
 
   function handleCreateConfirm(value?: string): void {
+    if (busy) return;
     const requested = value ?? "";
     const validation = validateVisibleEntryName(requested, "folder");
     if (!validation.ok) {
@@ -272,7 +278,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
         <MenuSeparator />
         <MenuItem
           icon={FolderPlus}
-          label={isRoot ? "Nueva carpeta" : "Nueva subcarpeta"}
+          label="Nueva subcarpeta"
           onSelect={() => { setMode("create"); }}
         />
         <MenuSeparator />
@@ -290,7 +296,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
 
       {canMove && <>
         <MenuItem icon={MoveIcon} label="Mover a…" onSelect={() => { setMode("move"); }} />
-        <MenuSeparator />
+        {canArchive && <MenuSeparator />}
       </>}
 
       {canArchive && <>
@@ -320,7 +326,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
       isOpen={mode === "create"}
       onClose={() => { if (!busy) setMode(null); }}
       onConfirm={handleCreateConfirm}
-      title={isRoot ? `Nueva carpeta en ${folderName}` : `Nueva subcarpeta en ${folderName}`}
+      title={`Nueva subcarpeta en ${folderName}`}
       hasInput
       initialValue=""
       confirmText={d.Create}

@@ -155,9 +155,9 @@ test("ListFiles does not apply an automatic order while Manual is selected", () 
 test("the explorer switches to Manual only after the drag actually starts", () => {
   const source = read("src/components/FolderExplorer.tsx");
   const dragStart = source.slice(source.indexOf("onDragStart={"), source.indexOf("onDragOver={"));
-  const rowLookup = dragStart.indexOf("dragRowRef.current = row?.kind === \"file\" ? row : null");
+  const rowLookup = dragStart.indexOf("dragRowRef.current = row ?? null");
   const switchIndex = dragStart.indexOf('setSortOption("manual")');
-  assert.ok(rowLookup > -1, "the drag start must identify the dragged file row");
+  assert.ok(rowLookup > -1, "the drag start must identify the dragged row (file or folder)");
   assert.ok(switchIndex > rowLookup, "Manual must be selected during onDragStart, not on pointer down");
   assert.ok(dragStart.includes('searchStore.getState().sortOption !== "manual"'), "already-manual drags must not capture again");
   assert.ok(source.includes("searchStore.getState().sortOption === \"manual\""), "drop handling must use the live sort criterion");

@@ -1,30 +1,34 @@
+import { folderOrderKey } from "../utils/folderOrderKey.ts";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { flushSync } from "react-dom";
-import { DragDropProvider, DragOverlay as DndDragOverlay, useDroppable } from "@dnd-kit/react";
+import { DragDropProvider, DragOverlay as DndDragOverlay } from "@dnd-kit/react";
 import { isSortable, useSortable } from "@dnd-kit/react/sortable";
-import { AutoScroller, PointerActivationConstraints, PointerSensor } from "@dnd-kit/dom";
+import { AutoScroller, PointerActivationConstraints, PointerSensor, StyleInjector } from "@dnd-kit/dom";
 import { motion } from "motion/react";
 import { ChevronRight } from "lucide-react";
 import useStorage from "../hooks/useStorage.ts";
-import { buildFolderTree, readFolderExpandedState, ROOT_FOLDER_ID, type FolderOrder } from "../utils/folderTree.ts";
+import { buildFolderTree, getVirtualFolderParent, isUnderVirtualFolder, readFolderExpandedState, remapPath, ROOT_FOLDER_ID, type FolderOrder } from "../utils/folderTree.ts";
 import { flattenVisible, type FlatRow } from "../utils/flattenExplorer.ts";
 import { getExplorerRowKey } from "../utils/explorerKeys.ts";
 import FolderMenu from "./FolderMenu.tsx";
-import { classifyArchivedViewFolder } from "../utils/archivePathState.ts";
+import { classifyArchivedViewFolder, isPathInArchivedFolder } from "../utils/archivePathState.ts";
 import { moveLocalPath } from "../utils/pathOperations.ts";
 import { persistOrderAfterPhysicalMove } from "../utils/persistAfterPhysicalMove.ts";
 import { getFileBaseName, getFileDirectory } from "../utils/noteName.ts";
 import { notification } from "../utils/helpers.ts";
+import { fileStore } from "../store/fileStore.ts";
 import { configStore } from "../store/configStore.ts";
 import { searchStore } from "../store/searchStore.ts";
 import { ancestorsOf } from "../utils/dndExpansion.ts";
 import { EXPLORER_DND_ENABLED } from "../dnd-explorer/config.ts";
 import { getFolderIconColors, getFolderIcons, getFolderTextColors, resolveFolderColor, resolveFolderIcon } from "../utils/folderAppearance.ts";
-import { displayFolderName } from "../utils/visibleNames.ts";
+import { displayFolderName, getVisibleSegment } from "../utils/visibleNames.ts";
 import { themes } from "../utils/helpers.ts";
 import { getForcedExpandedForSearch } from "../utils/searchProjection.ts";
+import { applyFolderPlacement, placeFolder, type FolderPlacement } from "../dnd-explorer/folderPlacement.ts";
 import type { DragItem, DropTarget } from "../dnd-explorer/types.ts";
 import { bindMetadataWithFeedback, metadataOrderValid, prepareMetadataWrite } from "../utils/metadataIdentity.ts";
+import { explorerRowHoverClass } from "../utils/explorerRowStyles.ts";
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -38,9 +42,34 @@ const ITEM_DURATION = 0.32;
 const FOLD_DURATION = 0.3;
 const CLOSED_Y = -36;
 const STAGGER_SPREAD = 0.18;
+const FOLDER_SLOT_MARGIN = 12;
 
 function fileContainerKeyForPath(path: string): string {
   return getFileDirectory(path);
+}
+
+function rowIdFromDndId(id: string | number | undefined): string | number | undefined {
+  return typeof id === "string" && id.startsWith("drop-folder:")
+    ? id.slice("drop-folder:".length)
+    : id;
+}
+
+/** Evita iniciar un arrastre desde controles, pero permite hacerlo desde el encabezado de carpeta. */
+function blocksDragActivation(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target.closest("[data-no-drag]")) return true;
+  if (target.closest("[data-folder-drag-handle]")) return false;
+  return target.closest("button, a, input, select, textarea, [role='button']") !== null;
+}
+
+function explorerRowAt(list: HTMLElement | null, x: number, y: number): HTMLElement | null {
+  const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-explorer-row-id]");
+  return row && list?.contains(row) ? row : null;
+}
+
+function folderDropZone(bounds: DOMRect | undefined, y: number): FolderPlacement["zone"] {
+  const ratio = bounds?.height ? (y - bounds.top) / bounds.height : 0.5;
+  return ratio < 1 / 3 ? "before" : ratio > 2 / 3 ? "after" : "inside";
 }
 
 function readVisibleFilePlacement(list: HTMLElement, rowId: string, containerKey: string): string[] | undefined {
@@ -68,6 +97,8 @@ const folderDropId = (id: string) => `drop-folder:${id}`;
 
 interface OptimisticMove {
   kind: "file" | "folder";
+  placement?: FolderPlacement;
+  subtreeKeys?: Map<string, string>;
   rowId: string;
   oldPath: string;
   newPath: string;
@@ -87,8 +118,8 @@ function sameOrderPaths(left: readonly string[] | undefined, right: readonly str
   return a.length === b.length && a.every((path, index) => path === b[index]);
 }
 
-function SortableFileRow({ row, group, index, children, enabled, reducedMotion }: {
-  row: FlatRow; group: string; index: number; children: ReactNode; enabled: boolean; reducedMotion: boolean;
+function SortableFileRow({ row, group, index, children, enabled, reducedMotion, folderLayout }: {
+  row: FlatRow; group: string; index: number; children: ReactNode; enabled: boolean; reducedMotion: boolean; folderLayout: boolean;
 }) {
   const { ref, isDragging } = useSortable({
     id: row.id,
@@ -100,26 +131,39 @@ function SortableFileRow({ row, group, index, children, enabled, reducedMotion }
     transition: reducedMotion ? null : { duration: 190, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
   });
   return (
-    <div ref={ref} data-explorer-row-id={row.id} data-explorer-row-kind="file" data-explorer-path={row.path}
+    <motion.div ref={ref} layout={folderLayout && !reducedMotion ? "position" : false}
+      transition={{ layout: { duration: 0.19, ease: EASING } }} data-explorer-row-id={row.id} data-explorer-row-kind="file" data-explorer-path={row.path}
       data-open={row.open ? "1" : "0"} role="listitem"
       className={`relative outline-none focus:outline-none focus-visible:outline-none ${enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
       style={{ opacity: isDragging ? 0.28 : 1, touchAction: enabled ? "none" : undefined }}>
       {children}
-    </div>
+    </motion.div>
   );
 }
 
-function DroppableFolderRow({ row, children }: { row: FlatRow; children: ReactNode }) {
-  const { ref, isDropTarget } = useDroppable({
-    id: folderDropId(row.id), type: "folder", accept: "file", collisionPriority: 1,
-    disabled: !row.open,
+function SortableFolderRow({ row, group, index, children, enabled, reducedMotion, folderLayout, dropZone, isDay }: {
+  row: FlatRow; group: string; index: number; children: ReactNode; enabled: boolean; reducedMotion: boolean; folderLayout: boolean;
+  dropZone?: FolderPlacement["zone"]; isDay: boolean;
+}) {
+  const { ref, isDragging, isDropTarget } = useSortable({
+    id: folderDropId(row.id),
+    index,
+    group,
+    type: "folder",
+    accept: ["file", "folder"],
+    collisionPriority: 1,
+    disabled: { draggable: !enabled, droppable: !row.open },
+    transition: reducedMotion ? null : { duration: 190, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" },
   });
   return (
-    <div ref={ref} data-explorer-row-id={row.id} data-explorer-row-kind="folder"
-      data-explorer-path={row.path} data-folder-path={row.path} data-open={row.open ? "1" : "0"}
-      role="listitem" className={`relative outline-none ${isDropTarget ? "rounded-md bg-sky-500/10" : ""}`}>
+    <motion.div ref={ref} layout={folderLayout && !reducedMotion ? "position" : false}
+      transition={{ layout: { duration: 0.19, ease: EASING } }} data-explorer-row-id={row.id} data-explorer-row-kind="folder"
+      data-explorer-path={row.path} data-folder-path={row.path} data-folder-drop-zone={dropZone} data-open={row.open ? "1" : "0"}
+      role="listitem"
+      className={`relative outline-none transition-colors duration-200 motion-reduce:transition-none ${dropZone === "inside" || (isDropTarget && !folderLayout) ? "rounded-md bg-sky-500/10" : explorerRowHoverClass(isDay)} ${enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
+      style={{ opacity: isDragging ? 0.28 : 1, touchAction: enabled ? "none" : undefined }}>
       {children}
-    </div>
+    </motion.div>
   );
 }
 
@@ -135,6 +179,9 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const { setItem } = useStorage();
   const { isDay } = themes();
   const [tempExpanded, setTempExpanded] = useState<Record<string, boolean>>({});
+  const [folderDrag, setFolderDrag] = useState(false);
+  const [folderHover, setFolderHover] = useState<FolderPlacement | null>(null);
+  const [folderEdgePreview, setFolderEdgePreview] = useState<FolderPlacement | null>(null);
   const [optimisticMove, setOptimisticMove] = useState<OptimisticMove | null>(null);
   // La proyección permanece pendiente hasta que el estado definitivo (props + orden)
   // reproduce exactamente el mismo árbol. `definitiveOrder` es el mapa que se ha
@@ -180,57 +227,39 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
 
   const listRef = useRef<HTMLDivElement | null>(null);
 
-  const projectedFiles = useMemo(() => {
-    if (!optimisticMove) return files;
-    if (optimisticMove.kind === "file") {
-      if (!files.includes(optimisticMove.oldPath)) return files;
-      return files.map(f => (f === optimisticMove.oldPath ? optimisticMove.newPath : f));
-    }
-    const { oldPath, newPath } = optimisticMove;
-    const prefix = `${oldPath}/`;
-    return files.map(f => (f === oldPath ? newPath : f.startsWith(prefix) ? `${newPath}/${f.slice(prefix.length)}` : f));
-  }, [files, optimisticMove]);
+  const activePlacement = optimisticMove?.placement ?? folderEdgePreview;
+  const projectPath = (path: string) => activePlacement
+    ? remapPath(path, activePlacement.oldPath, activePlacement.newPath) : path;
+  const effectiveExpanded = useMemo(() => ({ ...expanded, ...tempExpanded }), [expanded, tempExpanded]);
+  const forcedExpanded = searchActive ? getForcedExpandedForSearch(files, showRoot, getVirtualFolderParent(order, folders), order) : {};
+  const baseExpanded = searchActive
+    ? { ...(searchSnapshotRef.current ?? expanded), ...forcedExpanded } : effectiveExpanded;
+  const baseTree = buildFolderTree(folders, files, order, manualOrder ? fileOrder : undefined);
+  const baseRows = flattenVisible(baseTree, baseExpanded, showRoot, order, getExplorerRowKey);
 
-  const forcedExpanded = useMemo(
-    () => (searchActive ? getForcedExpandedForSearch(projectedFiles, showRoot) : {}),
-    [searchActive, projectedFiles, showRoot],
-  );
-
-  const effectiveExpanded = useMemo(() => {
-    if (searchActive) {
-      return { ...(searchSnapshotRef.current ?? expanded), ...forcedExpanded };
+  let flatRows = baseRows;
+  let effectiveForRender = baseExpanded;
+  if (activePlacement) {
+    const projectedOrder = applyFolderPlacement(order, activePlacement);
+    const projectedFileOrder = Object.fromEntries(Object.entries(fileOrder).map(([parent, paths]) =>
+      [projectPath(parent), paths.map(projectPath)]));
+    const projectedExpanded = Object.fromEntries(Object.entries(baseExpanded).map(([path, open]) => [projectPath(path), open]));
+    effectiveForRender = projectedExpanded;
+    const originalKeys = optimisticMove?.subtreeKeys;
+    const baseKeys = new Map(baseRows.map(row => [`${row.kind}:${projectPath(row.path)}`, row.id]));
+    const tree = buildFolderTree(folders.map(projectPath), files.map(projectPath), projectedOrder,
+      manualOrder ? projectedFileOrder : undefined);
+    flatRows = flattenVisible(tree, projectedExpanded, showRoot, projectedOrder, (kind, path) =>
+      originalKeys?.get(`${kind}:${path}`) ?? baseKeys.get(`${kind}:${path}`) ?? getExplorerRowKey(kind, path));
+  } else if (optimisticMove?.kind === "file") {
+    const { oldPath, newPath, rowId } = optimisticMove;
+    // A refresh can discover an occupied destination after the drag was released.
+    if (!files.includes(oldPath) || !files.includes(newPath)) {
+      const tree = buildFolderTree(folders, files.map(path => path === oldPath ? newPath : path), order, fileOrder);
+      flatRows = flattenVisible(tree, baseExpanded, showRoot, order, (kind, path) =>
+        kind === "file" && path === newPath ? rowId : getExplorerRowKey(kind, path));
     }
-    return { ...expanded, ...tempExpanded };
-  }, [searchActive, expanded, tempExpanded, forcedExpanded]);
-  const projectedFolders = useMemo(() => {
-    if (!optimisticMove || optimisticMove.kind !== "folder") return folders;
-    const { oldPath, newPath } = optimisticMove;
-    const prefix = `${oldPath}/`;
-    return folders.map(f => (f === oldPath ? newPath : f.startsWith(prefix) ? `${newPath}/${f.slice(prefix.length)}` : f));
-  }, [folders, optimisticMove]);
-  const projectedOrder = useMemo(() => {
-    if (!optimisticMove || optimisticMove.kind !== "folder") return order;
-    const { oldPath, newPath } = optimisticMove;
-    const prefix = `${oldPath}/`;
-    const rename = (p: string) => (p === oldPath ? newPath : p.startsWith(prefix) ? `${newPath}/${p.slice(prefix.length)}` : p);
-    const next: FolderOrder = {};
-    for (const [k, list] of Object.entries(order)) {
-      if (!Array.isArray(list)) continue;
-      next[rename(k)] = list.map(rename);
-    }
-    return next;
-  }, [order, optimisticMove]);
-
-  const tree = useMemo(() => buildFolderTree(projectedFolders, projectedFiles, projectedOrder,
-    manualOrder || optimisticMove?.kind === "file" ? fileOrder : undefined),
-  [projectedFolders, projectedFiles, projectedOrder, manualOrder, fileOrder, optimisticMove]);
-  const flatRows = useMemo(() => flattenVisible(tree, effectiveExpanded, showRoot, order, (kind, path) => {
-    if (kind === "file" && optimisticMove?.kind === "file" && path === optimisticMove.newPath) {
-      // The key registry can remap the old path while the overlay still uses this row.
-      return optimisticMove.rowId;
-    }
-    return getExplorerRowKey(kind, path);
-  }), [tree, effectiveExpanded, showRoot, order, optimisticMove]);
+  }
   // Test seam for the WebKitGTK regression suite: only in Vite DEV and only
   // when the fixture explicitly opts in. It exposes the lifecycle of the
   // optimistic projection without affecting the production bundle.
@@ -246,19 +275,27 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const orderRef = useRef(order);
   const fileOrderRef = useRef(fileOrder);
   const flatRowsRef = useRef(flatRows);
-  const tempExpandedRef = useRef(tempExpanded);
+  const baseRowsRef = useRef(baseRows);
+  const fileFolderRectsRef = useRef(new Map<string, DOMRect>());
+  const folderPlacementRef = useRef<FolderPlacement | null>(null);
   // Props vigentes para decidir cuándo la proyección optimista ya puede retirarse
   // sin reintroducir la ruta de origen (lo que movería las filas de carpeta).
   const filesPropRef = useRef(files);
   const foldersPropRef = useRef(folders);
   filesPropRef.current = files;
   foldersPropRef.current = folders;
+  expandedRef.current = expanded;
+  effectiveExpandedRef.current = effectiveExpanded;
+  orderRef.current = order;
+  fileOrderRef.current = fileOrder;
+  flatRowsRef.current = flatRows;
+  baseRowsRef.current = baseRows;
   useEffect(() => { expandedRef.current = expanded; }, [expanded]);
   useEffect(() => { effectiveExpandedRef.current = effectiveExpanded; }, [effectiveExpanded]);
   useEffect(() => { orderRef.current = order; }, [order]);
   useEffect(() => { fileOrderRef.current = fileOrder; }, [fileOrder]);
   useEffect(() => { flatRowsRef.current = flatRows; }, [flatRows]);
-  useEffect(() => { tempExpandedRef.current = tempExpanded; }, [tempExpanded]);
+  useEffect(() => { baseRowsRef.current = baseRows; }, [baseRows]);
 
   const settleOptimisticMove = useCallback((move: OptimisticMove) => {
     const pending = pendingOptimisticMoveRef.current;
@@ -339,14 +376,11 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     setFileOrderOverride(nextMap); setItemRef.current("fileOrder", JSON.stringify(nextMap));
   }, [files]);
 
-  const moveEntry = useCallback(async (kind: "file" | "folder", sourcePath: string, destinationPath: string): Promise<boolean> => {
-    try {
-      await moveLocalPath(kind, sourcePath, destinationPath);
-      return true;
-    } catch (error) {
-      notification("error", error instanceof Error ? error.message : String(error));
-      return false;
-    }
+  const destinationExpansion = useCallback((path: string): string[] => {
+    const physical = path === ROOT_FOLDER_ID ? "" : path;
+    if (physical && !isUnderVirtualFolder(orderRef.current, physical)) return ancestorsOf(physical);
+    const virtual = flatRowsRef.current.find(row => row.isRoot);
+    return [...ancestorsOf(virtual?.parent ?? ""), ROOT_FOLDER_ID, ...ancestorsOf(physical)];
   }, []);
 
   // --- Drop execution (reuses existing move/persist/optimistic logic) ---
@@ -397,7 +431,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         } finally {
           if (!keepVisualAtDestination) settleOptimisticMove(move);
         }
-        return success ? (containerKey === "" ? [ROOT_FOLDER_ID] : ancestorsOf(containerKey)) : null;
+        return success ? destinationExpansion(containerKey) : null;
       }
 
       if (target.type === "file-insert") {
@@ -415,7 +449,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           const map = freshFileOrder();
           const list = insertFileAtVisibleIndex(containerFiles, insertAt, draggedPath, []);
           applyFileOrder({ ...map, [containerKey]: list });
-          return containerKey === "" ? [ROOT_FOLDER_ID] : ancestorsOf(containerKey);
+          return destinationExpansion(containerKey);
         }
 
         const destinationPath = containerKey ? `${containerKey}/${getFileBaseName(draggedPath)}` : getFileBaseName(draggedPath);
@@ -453,83 +487,71 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         } finally {
           if (!keepVisualAtDestination) settleOptimisticMove(move);
         }
-        return success ? (containerKey === "" ? [ROOT_FOLDER_ID] : ancestorsOf(containerKey)) : null;
+        return success ? destinationExpansion(containerKey) : null;
       }
       return null;
     }
 
-    // folder drag
-    if (item.isRoot) return null;
-    if (target.type === "folder-reorder") {
-      const draggedPath = item.path;
-      const sourceDir = getFileDirectory(draggedPath);
-      const sourceKey = sourceDir === "" ? "$top" : sourceDir;
-      if (sourceKey !== target.parentKey) return null;
-      const siblings = flatRowsRef.current.filter(r => r.open && r.kind === "folder" && !r.isRoot && (getFileDirectory(r.path) || "$top") === target.parentKey).map(r => r.path);
-      const map = freshOrder();
-      const list = [...(map[target.parentKey] ?? siblings)].filter(p => p !== draggedPath);
-      const idx = Math.max(0, Math.min(target.index, list.length));
-      list.splice(idx, 0, draggedPath);
-      applyFolderOrder({ ...map, [target.parentKey]: list });
-      const parentDir = target.parentKey === "$top" ? "" : target.parentKey;
-      return parentDir === "" ? [ROOT_FOLDER_ID] : ancestorsOf(parentDir);
-    }
-    if (target.type === "folder-into") {
-      const targetDir = target.targetFolderPath;
-      const draggedPath = item.path;
-      if (targetDir === draggedPath || (targetDir !== "" && targetDir.startsWith(`${draggedPath}/`))) return null;
-
-      const sourceDir = getFileDirectory(draggedPath);
-      const sourceKey = sourceDir === "" ? "$top" : sourceDir;
-      const targetKey = targetDir === "" ? "$top" : targetDir;
-      const baseName = getFileBaseName(draggedPath);
-      const destinationPath = targetDir ? `${targetDir}/${baseName}` : baseName;
-
-      if (sourceKey === targetKey) {
-        const siblings = flatRowsRef.current.filter(r => r.open && r.kind === "folder" && !r.isRoot && (getFileDirectory(r.path) || "$top") === targetKey).map(r => r.path);
-        const map = freshOrder();
-        const list = [...(map[targetKey] ?? siblings)].filter(p => p !== draggedPath);
-        list.push(draggedPath);
-        applyFolderOrder({ ...map, [targetKey]: list });
-        return targetDir === "" ? [ROOT_FOLDER_ID] : ancestorsOf(targetDir);
-      }
-
-      if (destinationPath === draggedPath) return null;
-      const optimistic: OptimisticMove = { kind: "folder", rowId: item.id, oldPath: draggedPath, newPath: destinationPath };
-      pendingOptimisticMoveRef.current = { ...optimistic, orderKey: "folderOrder", parentKey: targetKey, definitiveOrder: null };
-      setOptimisticMove(optimistic);
-      try {
-        if (!(await moveEntry("folder", draggedPath, destinationPath))) {
-          pendingOptimisticMoveRef.current = null;
-          setOptimisticMove(null);
-          return null;
-        }
-        const map = readJson<FolderOrder>("folderOrder", {});
-        const list = [...(map[targetKey] ?? [])].filter(p => p !== destinationPath);
-        list.push(destinationPath);
-        const nextMap = { ...map, [targetKey]: list };
-        setOrderOverride(nextMap);
-        await persistOrderAfterPhysicalMove("folderOrder", nextMap);
-        const pending = pendingOptimisticMoveRef.current;
-        if (pending && pending.oldPath === optimistic.oldPath && pending.newPath === optimistic.newPath) {
-          pendingOptimisticMoveRef.current = { ...pending, definitiveOrder: nextMap };
-        }
-        return targetDir === "" ? [ROOT_FOLDER_ID] : ancestorsOf(targetDir);
-      } finally {
-        // Igual que en los archivos: retirar la proyección solo cuando la
-        // carpeta destino ya está en las props evita un salto intermedio.
-        settleOptimisticMove(optimistic);
-      }
-    }
     return null;
-  }, [applyFileOrder, applyFolderOrder, freshFileOrder, freshOrder, manualOrder, moveEntry, settleOptimisticMove]);
+  }, [applyFileOrder, destinationExpansion, freshFileOrder, manualOrder, settleOptimisticMove]);
+
+  const commitFolderPlacement = async (row: FlatRow, placement: FolderPlacement) => {
+    const { oldPath, newPath, parent } = placement;
+    const expandedPaths = parent ? destinationExpansion(parent) : [];
+    if (expandedPaths.length) {
+      setTempExpanded(current => ({ ...current, ...Object.fromEntries(expandedPaths.map(path => [path, true])) }));
+    }
+    if (oldPath === newPath) {
+      applyFolderOrder(applyFolderPlacement(freshOrder(), placement));
+      return expandedPaths;
+    }
+    // Preference migration remaps the key registry before the listing is published.
+    const subtreeKeys = new Map(baseRowsRef.current
+      .filter(candidate => candidate.path === oldPath || candidate.path.startsWith(`${oldPath}/`))
+      .map(candidate => [`${candidate.kind}:${remapPath(candidate.path, oldPath, newPath)}`, candidate.id]));
+    const optimistic: OptimisticMove = { kind: "folder", rowId: row.id, oldPath, newPath, placement, subtreeKeys };
+    pendingOptimisticMoveRef.current = {
+      ...optimistic, orderKey: "folderOrder", parentKey: folderOrderKey(parent), definitiveOrder: null,
+    };
+    setOptimisticMove(optimistic);
+    try {
+      await moveLocalPath("folder", oldPath, newPath);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      notification("error", message);
+      const listing = fileStore.getState();
+      const physicallyMoved = listing.folders.includes(newPath) && !listing.folders.includes(oldPath);
+      const needsRecovery = message.includes("move journal was kept for recovery");
+      if (!physicallyMoved && !needsRecovery) {
+        dropPlacementRef.current = oldPath;
+        pendingOptimisticMoveRef.current = null;
+        setOptimisticMove(null);
+        return null;
+      }
+      if (needsRecovery) listing.editedFile();
+    }
+
+    // Migration has bound the moved paths to their original identities.
+    const definitiveOrder = applyFolderPlacement(freshOrder(), placement);
+    for (const path of placement.siblings) {
+      if (path) bindMetadataWithFeedback("folder", path);
+    }
+    setOrderOverride(definitiveOrder);
+    await persistOrderAfterPhysicalMove("folderOrder", definitiveOrder);
+    const pending = pendingOptimisticMoveRef.current;
+    if (pending?.placement === placement) {
+      pending.definitiveOrder = definitiveOrder;
+      settleOptimisticMove(optimistic);
+    }
+    return expandedPaths;
+  };
 
   const handleDragEndCleanup = useCallback((keepExpandedPaths: string[] | null, _cancelled: boolean) => {
     if (keepExpandedPaths && keepExpandedPaths.length > 0) {
       if (!searchActive) {
         const toKeep = new Set(keepExpandedPaths.filter(Boolean));
         const baseExpanded = readFolderExpandedState(window.localStorage);
-        const nextExpanded = { ...baseExpanded, ...expandedRef.current };
+        const nextExpanded = dragRowRef.current?.kind === "folder" ? baseExpanded : { ...baseExpanded, ...expandedRef.current };
         let changed = false;
         for (const p of toKeep) {
           if (!nextExpanded[p]) { nextExpanded[p] = true; changed = true; }
@@ -544,56 +566,117 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     }
   }, [setItem, searchActive]);
 
+  const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const folderAnchorRef = useRef<{ id: string; bounds: DOMRect } | null>(null);
   const dragRowRef = useRef<FlatRow | null>(null);
   const dropPlacementRef = useRef<string | null>(null);
   const dropOverlayRectRef = useRef<{ x: number; y: number; width: number; height: number } | null>(null);
   const dropReadyRef = useRef<Promise<void> | null>(null);
   const releaseDropRef = useRef<(() => void) | null>(null);
   const dropAnimationRef = useRef<Promise<void> | null>(null);
+  const stopWaitingForDropRowRef = useRef<(() => void) | null>(null);
   const captureFrameRef = useRef<number | null>(null);
   const animateDrop = useCallback(({ element, feedbackElement }: { element: Element; feedbackElement: Element }) => {
     if (dropAnimationRef.current) return dropAnimationRef.current;
     const run = async () => {
-      await dropReadyRef.current;
-      const path = dropPlacementRef.current ?? dragRowRef.current?.path;
-      const findRow = () => [...(listRef.current?.querySelectorAll<HTMLElement>('[data-explorer-row-kind="file"]') ?? [])]
-        .find(row => row.dataset.explorerPath === path);
-      let target = findRow();
-      if (!target && path && listRef.current) {
-        target = await new Promise<HTMLElement>(resolve => {
-          const observer = new MutationObserver(() => {
-            const row = findRow();
-            if (row) { observer.disconnect(); resolve(row); }
+      try {
+        await dropReadyRef.current;
+        const list = listRef.current;
+        const source = dragRowRef.current;
+        if (!list?.isConnected || !source) {
+          if (feedbackElement instanceof HTMLElement && feedbackElement.matches(":popover-open")) {
+            feedbackElement.hidePopover();
+          }
+          return;
+        }
+        const findRow = () => [...list.querySelectorAll<HTMLElement>("[data-explorer-row-kind]")]
+          .find(row => source.kind === "folder"
+            ? row.dataset.explorerRowId === source.id
+            : row.dataset.explorerPath === (dropPlacementRef.current ?? source.path));
+        let target = findRow();
+        // Allow a cross-folder projection to render without holding the drag open
+        // indefinitely if the destination disappears or cannot be rendered.
+        if (!target && !noAnim && source.kind === "file" && dropPlacementRef.current !== source.path) {
+          target = await new Promise<HTMLElement | undefined>(resolve => {
+            const finish = (row?: HTMLElement) => {
+              observer.disconnect();
+              clearTimeout(timeout);
+              stopWaitingForDropRowRef.current = null;
+              resolve(row);
+            };
+            const observer = new MutationObserver(() => {
+              const row = findRow();
+              if (row) finish(row);
+            });
+            const timeout = setTimeout(() => finish(findRow()), 160);
+            stopWaitingForDropRowRef.current = () => finish();
+            observer.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-explorer-path"] });
           });
-          observer.observe(listRef.current!, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-explorer-path"] });
-        });
+        }
+        if (!list.isConnected || !feedbackElement.isConnected) {
+          if (feedbackElement instanceof HTMLElement && feedbackElement.matches(":popover-open")) {
+            feedbackElement.hidePopover();
+          }
+          return;
+        }
+        const finalElement = target ?? (element.isConnected ? element : null);
+        if (!finalElement) {
+          if (feedbackElement instanceof HTMLElement && feedbackElement.matches(":popover-open")) {
+            feedbackElement.hidePopover();
+          }
+          return;
+        }
+        const current = feedbackElement.getBoundingClientRect();
+        const release = dropOverlayRectRef.current ?? current;
+        const final = finalElement.getBoundingClientRect();
+        if (source.kind === "folder") {
+          const transform = getComputedStyle(finalElement).transform;
+          if (transform !== "none") {
+            // Motion may still be translating the row into its final layout slot.
+            const matrix = new DOMMatrixReadOnly(transform);
+            final.x -= matrix.m41;
+            final.y -= matrix.m42;
+          }
+        }
+        // dnd-kit can restore its inline translate before invoking dropAnimation.
+        const translate = getComputedStyle(feedbackElement).translate;
+        const [translateX, translateY] = translate === "none" ? [0, 0] : translate.split(/\s+/).map(Number.parseFloat);
+        const baseX = current.x - (translateX || 0);
+        const baseY = current.y - (translateY || 0);
+        if (feedbackElement instanceof HTMLElement && feedbackElement.hasAttribute("popover") && !feedbackElement.matches(":popover-open")) {
+          feedbackElement.showPopover();
+        }
+        feedbackElement.setAttribute("data-dnd-dropping", "");
+        const animation = feedbackElement.animate([
+          { translate: `${release.x - baseX}px ${release.y - baseY}px 0`, minWidth: `${release.width}px`, maxWidth: `${release.width}px`, minHeight: `${release.height}px`, maxHeight: `${release.height}px` },
+          { translate: `${final.x - baseX}px ${final.y - baseY}px 0`, minWidth: `${final.width}px`, maxWidth: `${final.width}px`, minHeight: `${final.height}px`, maxHeight: `${final.height}px` },
+        ], { duration: noAnim ? 0 : 190, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
+        try {
+          await animation.finished;
+        } finally {
+          feedbackElement.removeAttribute("data-dnd-dropping");
+          if (feedbackElement instanceof HTMLElement && feedbackElement.matches(":popover-open")) {
+            feedbackElement.hidePopover();
+          }
+        }
+      } finally {
+        dropAnimationRef.current = null;
+        dragRowRef.current = null;
       }
-      const finalElement = target ?? (element.isConnected ? element : null);
-      if (!finalElement) return;
-      const current = feedbackElement.getBoundingClientRect();
-      const release = dropOverlayRectRef.current ?? current;
-      const final = finalElement.getBoundingClientRect();
-      // dnd-kit can restore its inline translate before invoking dropAnimation.
-      const translate = getComputedStyle(feedbackElement).translate;
-      const [translateX, translateY] = translate === "none" ? [0, 0] : translate.split(/\s+/).map(Number.parseFloat);
-      const baseX = current.x - (translateX || 0);
-      const baseY = current.y - (translateY || 0);
-      if (feedbackElement instanceof HTMLElement && feedbackElement.hasAttribute("popover") && !feedbackElement.matches(":popover-open")) {
-        feedbackElement.showPopover();
-      }
-      feedbackElement.setAttribute("data-dnd-dropping", "");
-      const animation = feedbackElement.animate([
-        { translate: `${release.x - baseX}px ${release.y - baseY}px 0`, minWidth: `${release.width}px`, maxWidth: `${release.width}px`, minHeight: `${release.height}px`, maxHeight: `${release.height}px` },
-        { translate: `${final.x - baseX}px ${final.y - baseY}px 0`, minWidth: `${final.width}px`, maxWidth: `${final.width}px`, minHeight: `${final.height}px`, maxHeight: `${final.height}px` },
-      ], { duration: noAnim ? 0 : 190, easing: "cubic-bezier(0.2, 0.8, 0.2, 1)" });
-      try { await animation.finished; } finally { feedbackElement.removeAttribute("data-dnd-dropping"); }
     };
     dropAnimationRef.current = run();
     return dropAnimationRef.current;
   }, [noAnim]);
   useEffect(() => () => {
     if (captureFrameRef.current !== null) cancelAnimationFrame(captureFrameRef.current);
+    stopWaitingForDropRowRef.current?.();
     releaseDropRef.current?.();
+    const overlay = document.querySelector<HTMLElement>("[data-dnd-overlay]");
+    if (overlay?.matches(":popover-open")) {
+      overlay.hidePopover();
+    }
+    dragRowRef.current = null;
+    dropAnimationRef.current = null;
   }, []);
   const folderTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hoverFolderRef = useRef<string | null>(null);
@@ -633,7 +716,32 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   }, []);
   useEffect(() => clearFolderTimer, [clearFolderTimer]);
 
-  const onModernDragOver = useCallback((targetId: string | number | undefined) => {
+  const updateDragExpansion = useCallback((row: HTMLElement | null, targetId?: string) => {
+    if (!row) {
+      const listRect = listRef.current?.getBoundingClientRect();
+      const pointer = dragPointerRef.current;
+      const isOutsideList = pointer && listRect
+        ? (pointer.x < listRect.left || pointer.x > listRect.right || pointer.y < listRect.top || pointer.y > listRect.bottom)
+        : false;
+      if (!isOutsideList) return;
+    }
+    const path = row?.dataset.explorerPath;
+    const kind = row?.dataset.explorerRowKind;
+    const virtual = flatRowsRef.current.find(candidate => candidate.isRoot);
+    const inVirtualFolder = path === "" || (kind === "file" && path !== undefined && getFileDirectory(path) === "")
+      || (path !== undefined && isUnderVirtualFolder(orderRef.current, path));
+    // The heading and its visible descendants are one hover area.
+    if (path !== undefined) {
+      setTempExpanded(current => {
+        const leaving = Object.keys(current).filter(key => key === ROOT_FOLDER_ID
+          ? !inVirtualFolder : path !== key && !path?.startsWith(`${key}/`)
+            && !(inVirtualFolder && (virtual?.parent === key || virtual?.parent.startsWith(`${key}/`))));
+        if (!leaving.length) return current;
+        const next = { ...current };
+        for (const key of leaving) delete next[key];
+        return next;
+      });
+    }
     const id = typeof targetId === "string" && targetId.startsWith("drop-folder:")
       ? targetId.slice("drop-folder:".length) : null;
     if (id === hoverFolderRef.current) return;
@@ -650,8 +758,100 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     }, 500);
   }, [clearFolderTimer]);
 
-  // Estado de expansión efectivo para renderizado (proyección temporal durante búsqueda).
-  const effectiveForRender = effectiveExpanded;
+  function folderCenterTarget(hit: HTMLElement | null, y: number): string | undefined {
+    if (hit?.dataset.explorerRowKind === "folder" && hit.dataset.open === "1" && hit.dataset.explorerRowId
+      && folderDropZone(hit.getBoundingClientRect(), y) === "inside") {
+      return folderDropId(hit.dataset.explorerRowId);
+    }
+  }
+
+  function updateFolderPointer(x: number, y: number, scrolled = false) {
+    const source = dragRowRef.current;
+    const previous = dragPointerRef.current;
+    if (source?.kind !== "folder" || (!scrolled && previous?.x === x && previous.y === y)) return;
+    dragPointerRef.current = { x, y };
+    const list = listRef.current;
+    const pointerRow = explorerRowAt(list, x, y);
+    let hit = pointerRow;
+    // The seam immediately above a heading belongs to that heading's insertion slot,
+    // even when the pixel under the pointer is still part of the preceding row.
+    const next = explorerRowAt(list, x, y + FOLDER_SLOT_MARGIN);
+    const nextTop = next?.dataset.explorerRowKind === "folder" ? next.getBoundingClientRect().top : undefined;
+    if (nextTop !== undefined && nextTop > y && nextTop <= y + FOLDER_SLOT_MARGIN) hit = next;
+    const previousAnchor = folderAnchorRef.current;
+    const previousPlacement = folderPlacementRef.current;
+    const originalHit = baseRowsRef.current.find(row => row.id === hit?.dataset.explorerRowId);
+    const inVirtualFolder = originalHit?.isRoot || (originalHit?.kind === "file" && getFileDirectory(originalHit.path) === "");
+    const originalLocation = inVirtualFolder ? baseRowsRef.current.find(row => row.isRoot)?.parent : originalHit?.path;
+    // An edge preview can put the dragged subtree under the pointer. Match by
+    // the original row identity so the projected path cannot become a target.
+    if (!scrolled && hit && originalHit && previousAnchor && previousPlacement
+      && (source.isRoot ? inVirtualFolder
+        : originalLocation === source.path || originalLocation?.startsWith(`${source.path}/`))
+      && x >= previousAnchor.bounds.left && x <= previousAnchor.bounds.right
+      && y >= previousAnchor.bounds.top - FOLDER_SLOT_MARGIN && y <= previousAnchor.bounds.bottom) {
+      hit = [...list!.children].find(node => (node as HTMLElement).dataset.explorerRowId === previousAnchor.id) as HTMLElement ?? null;
+    }
+    const anchor = baseRowsRef.current.find(row => row.id === hit?.dataset.explorerRowId);
+    const liveBounds = hit?.getBoundingClientRect();
+    // Keep edge insertion stable when a row translates, but remeasure a
+    // subfolder whose height was still growing as its parent opened.
+    const bounds = !scrolled && previousAnchor && previousAnchor.id === anchor?.id && liveBounds
+      && Math.abs(previousAnchor.bounds.height - liveBounds.height) < 1
+      && y >= previousAnchor.bounds.top - FOLDER_SLOT_MARGIN && y <= previousAnchor.bounds.bottom
+      ? previousAnchor.bounds : liveBounds;
+    const zone = folderDropZone(bounds, y);
+    const placement = anchor ? placeFolder(baseRowsRef.current, source, anchor, zone) : null;
+    folderAnchorRef.current = placement && bounds ? { id: placement.anchorId, bounds } : null;
+    // A direct drop can be occupied while a subfolder is still a valid destination.
+    const anchorPath = anchor?.isRoot ? anchor.parent : anchor?.path;
+    const canExplore = anchor?.kind === "folder" && anchor.open && anchor.id !== source.id
+      && (source.isRoot || (anchorPath !== source.path && !anchorPath?.startsWith(`${source.path}/`)));
+    const centerTarget = zone === "inside" && canExplore ? folderDropId(anchor.id) : undefined;
+    updateDragExpansion(centerTarget ? hit : pointerRow, centerTarget);
+    if (placement?.anchorId === previousPlacement?.anchorId && placement?.zone === previousPlacement?.zone) return;
+    folderPlacementRef.current = placement;
+    setFolderHover(placement);
+    // Holding the center opens the target in place. Any preceding edge
+    // preview stays put until another slot is selected or the drop completes.
+    if (placement?.zone !== "inside") setFolderEdgePreview(placement);
+  }
+
+  function finishFolderDrag(row: FlatRow, cancelled: boolean, nativeEvent?: Event) {
+    if (!cancelled && nativeEvent instanceof MouseEvent) updateFolderPointer(nativeEvent.clientX, nativeEvent.clientY);
+    const selected = folderPlacementRef.current;
+    const anchor = baseRowsRef.current.find(candidate => candidate.id === selected?.anchorId);
+    const source = baseRowsRef.current.find(candidate => candidate.id === row.id && candidate.path === row.path);
+    const listing = fileStore.getState();
+    const candidate = !cancelled && selected && source?.open && anchor
+      ? placeFolder(baseRowsRef.current, source, anchor, selected.zone) : null;
+    const placement = candidate
+      && !isPathInArchivedFolder(candidate.oldPath, listing.archivedFolders)
+      && !isPathInArchivedFolder(candidate.newPath, listing.archivedFolders)
+      && !isPathInArchivedFolder(candidate.parent, listing.archivedFolders)
+      && (candidate.oldPath === candidate.newPath
+        || (!listing.folders.includes(candidate.newPath) && !listing.files.includes(candidate.newPath)))
+      ? candidate : null;
+    folderPlacementRef.current = null;
+    dragPointerRef.current = null;
+    folderAnchorRef.current = null;
+    clearFolderTimer();
+    hoverFolderRef.current = null;
+    dropPlacementRef.current = placement?.newPath ?? row.path;
+    const result = flushSync(() => {
+      setFolderHover(null);
+      setFolderEdgePreview(null);
+      if (placement) return commitFolderPlacement(row, placement);
+      return Promise.resolve(null);
+    });
+    void result.then(keep => handleDragEndCleanup(keep, cancelled)).catch(error => {
+      notification("error", error instanceof Error ? error.message : String(error));
+      handleDragEndCleanup(null, true);
+    }).finally(() => {
+      // Keep layout transitions through rollback or the handoff to the confirmed listing.
+      requestAnimationFrame(() => setFolderDrag(false));
+    });
+  }
 
   // --- render helpers ---
   const stagger = useMemo(() => {
@@ -686,47 +886,58 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   }
   const heightTransition = noAnim ? { duration: 0 } : { duration: FOLD_DURATION, ease: EASING };
 
+  const baseRowById = new Map(baseRows.map(row => [row.id, row]));
+  const showingSourceListing = activePlacement && folders.includes(activePlacement.oldPath);
+  const renderPath = (path: string) => showingSourceListing && activePlacement
+    ? remapPath(path, activePlacement.newPath, activePlacement.oldPath) : path;
+
+  function renderFolderHeading(row: FlatRow): ReactNode {
+    const displayPath = renderPath(row.path);
+    const isRoot = row.isRoot;
+    const depth = row.depth;
+    const selfKey = isRoot ? ROOT_FOLDER_ID : row.path;
+    const selfOpen = effectiveForRender[selfKey] ?? (expanded[isRoot ? ROOT_FOLDER_ID : displayPath] ?? true);
+    const textColor = resolveFolderColor(folderTextColors[displayPath] ?? folderTextColors[row.path], isDay);
+    const iconColor = resolveFolderColor(folderIconColors[displayPath] ?? folderIconColors[row.path], isDay);
+    const iconKey = folderIcons[displayPath] ?? folderIcons[row.path];
+    const RowFolderIcon = resolveFolderIcon(iconKey);
+    const folderLabel = displayPath === row.path
+      ? displayFolderName(row.path)
+      : getVisibleSegment(displayPath, "folder") ?? displayFolderName(row.path);
+    return (
+      <div className="flex items-center">
+        <button type="button" data-folder-drag-handle="" onClick={() => toggle(displayPath)} aria-expanded={selfOpen}
+          className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-sm font-medium outline-none focus:outline-none focus-visible:outline-none"
+          style={{ paddingLeft: depth * 20, transition: folderDrag && !noAnim ? "padding-left 190ms cubic-bezier(0.2, 0.8, 0.2, 1)" : undefined }}>
+          <motion.span initial={false} animate={{ rotate: selfOpen ? 90 : 0 }} transition={heightTransition}
+            style={iconColor ? { color: iconColor } : undefined} className="flex items-center">
+            <ChevronRight size={16} />
+          </motion.span>
+          <RowFolderIcon size={17} style={iconColor ? { color: iconColor } : undefined} />
+          <span data-explorer-name className="truncate" style={textColor ? { color: textColor } : undefined}>{folderLabel}</span>
+        </button>
+        {(() => {
+          const inArchivedView = archivedPaths.length > 0 || !showRoot;
+          if (!inArchivedView) {
+            return <FolderMenu path={displayPath} archived={false} structural={false} folderArchiveKind="active" />;
+          }
+          const kind = classifyArchivedViewFolder(row.path, archivedPaths);
+          return <FolderMenu path={displayPath} archived={kind !== "structural"} structural={kind === "structural"} folderArchiveKind={kind} />;
+        })()}
+      </div>
+    );
+  }
+
   function renderRowInner(row: FlatRow): ReactNode {
     const open = row.open;
     const transition = rowInnerTransition(row);
     if (row.kind === "folder") {
-      const isRoot = row.isRoot;
-      const depth = row.depth;
-      const selfKey = isRoot ? ROOT_FOLDER_ID : row.path;
-      const selfOpen = effectiveForRender[selfKey] ?? (expanded[selfKey] ?? true);
-      const textColor = resolveFolderColor(folderTextColors[row.path], isDay);
-      const iconColor = resolveFolderColor(folderIconColors[row.path], isDay);
-      const iconKey = folderIcons[row.path];
-      const RowFolderIcon = resolveFolderIcon(iconKey);
-      const folderLabel = displayFolderName(row.path);
-      const folderContent = (
-        <div className="flex items-center">
-          <button type="button" onClick={() => toggle(row.path)} aria-expanded={selfOpen}
-            className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-sm font-medium hover:text-sky-400 outline-none focus:outline-none focus-visible:outline-none"
-            style={{ paddingLeft: depth * 20, ...(textColor ? { color: textColor } : {}) }}>
-            <motion.span initial={false} animate={{ rotate: selfOpen ? 90 : 0 }} transition={heightTransition}
-              style={iconColor ? { color: iconColor } : undefined} className="flex items-center">
-              <ChevronRight size={16} />
-            </motion.span>
-            <RowFolderIcon size={17} style={iconColor ? { color: iconColor } : undefined} />
-            <span data-explorer-name className="truncate" style={textColor ? { color: textColor } : undefined}>{folderLabel}</span>
-          </button>
-          {(() => {
-            const inArchivedView = archivedPaths.length > 0 || !showRoot;
-            if (!inArchivedView) {
-              return <FolderMenu path={row.path} archived={false} structural={false} folderArchiveKind="active" />;
-            }
-            const kind = classifyArchivedViewFolder(row.path, archivedPaths);
-            return <FolderMenu path={row.path} archived={kind !== "structural"} structural={kind === "structural"} folderArchiveKind={kind} />;
-          })()}
-        </div>
-      );
       return (
         <motion.div initial={false} animate={{ height: open ? "auto" : 0 }} transition={heightTransition} style={{ overflow: "hidden" }} className="motion-reduce:transition-none">
           <motion.div initial={false} aria-hidden={!open}
             animate={open ? { y: 0, opacity: 1, visibility: "visible" } : { y: CLOSED_Y, opacity: 0, visibility: "hidden" }}
             transition={transition} style={{ pointerEvents: open ? "auto" : "none" }} className="motion-reduce:transition-none">
-            {folderContent}
+            {renderFolderHeading(row)}
           </motion.div>
         </motion.div>
       );
@@ -736,7 +947,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         <motion.div initial={false} aria-hidden={!open}
           animate={open ? { y: 0, opacity: 1, visibility: "visible" } : { y: CLOSED_Y, opacity: 0, visibility: "hidden" }}
           transition={transition} style={{ pointerEvents: open ? "auto" : "none" }} className="motion-reduce:transition-none">
-          {renderFile(row.path, row.depth)}
+          {renderFile(renderPath(row.path), row.depth)}
         </motion.div>
       </motion.div>
     );
@@ -744,9 +955,10 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
 
   if (!dndEnabled || searchActive) {
     return (
-      <div ref={listRef} className="flex flex-col w-[680px] max-w-full pb-20 animate-list-switch" role="list">
+      <div ref={listRef} className={`flex flex-col w-[680px] max-w-full${showRoot ? " pb-20" : ""}`} role="list">
         {flatRows.map(row => (
-          <div key={row.id} role="listitem" data-explorer-row-id={row.id} data-explorer-row-kind={row.kind} data-explorer-path={row.path} data-open={row.open ? "1" : "0"}>
+          <div key={row.id} role="listitem" data-explorer-row-id={row.id} data-explorer-row-kind={row.kind} data-explorer-path={row.path} data-open={row.open ? "1" : "0"}
+            className={row.kind === "folder" ? `transition-colors duration-200 motion-reduce:transition-none ${explorerRowHoverClass(isDay)}` : undefined}>
             {renderRowInner(row)}
           </div>
         ))}
@@ -755,26 +967,40 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   }
 
   const fileIndices = new Map<string, number>();
-  const groupCounts = new Map<string, number>();
-  for (const row of flatRows) {
+  const fileGroupCounts = new Map<string, number>();
+  const folderIndices = new Map<string, number>();
+  const folderGroupCounts = new Map<string, number>();
+  for (const row of (folderDrag ? baseRows : flatRows)) {
     if (row.kind === "file") {
       const group = fileContainerKeyForPath(row.path);
-      const index = groupCounts.get(group) ?? 0;
+      const index = fileGroupCounts.get(group) ?? 0;
       fileIndices.set(row.id, index);
-      groupCounts.set(group, index + 1);
+      fileGroupCounts.set(group, index + 1);
+    } else {
+      const group = folderOrderKey(row.parent);
+      const index = folderGroupCounts.get(group) ?? 0;
+      folderIndices.set(row.id, index);
+      folderGroupCounts.set(group, index + 1);
     }
   }
 
   return (
     <DragDropProvider
+      // Tauri assigns a per-document CSP nonce to the bundled bootstrap style.
+      plugins={defaults => {
+        const nonce = document.querySelector<HTMLStyleElement>("#lyra-bootstrap-style")?.nonce;
+        return nonce ? [...defaults, StyleInjector.configure({ nonce })] : defaults;
+      }}
       sensors={defaults => [...defaults.filter(sensor => sensor !== PointerSensor), PointerSensor.configure({
         activationConstraints: [
           new PointerActivationConstraints.Distance({ value: 8 }),
           new PointerActivationConstraints.Delay({ value: 150, tolerance: 12 }),
         ],
-        preventActivation: event => event.target instanceof Element
-          && event.target.closest("button, a, input, select, textarea, [role='button'], [data-no-drag]") !== null,
+        preventActivation: event => blocksDragActivation(event.target),
       })]}
+      onBeforeDragStart={event => {
+        if (pendingOptimisticMoveRef.current?.kind === "folder") event.preventDefault();
+      }}
       onDragStart={(event, manager) => {
         stopDropScrollLock();
         dropPlacementRef.current = null;
@@ -782,33 +1008,82 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         dropAnimationRef.current = null;
         dropReadyRef.current = new Promise(resolve => { releaseDropRef.current = resolve; });
         if (captureFrameRef.current !== null) cancelAnimationFrame(captureFrameRef.current);
+        const scroll = listRef.current?.closest<HTMLElement>("#lyra-list-scroll-container, [data-explorer-scroll]");
+        let scrollTop = scroll?.scrollTop;
         const captureDragRect = () => {
           const overlay = document.querySelector<HTMLElement>("[data-dnd-overlay]");
           const rect = overlay?.getBoundingClientRect();
           if (rect?.width && getComputedStyle(overlay!).translate !== "none") {
             dropOverlayRectRef.current = { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
           }
+          if (scroll?.scrollTop !== scrollTop) {
+            scrollTop = scroll?.scrollTop;
+            const pointer = dragPointerRef.current;
+            if (pointer && dragRowRef.current?.kind === "folder") {
+              updateFolderPointer(pointer.x, pointer.y, true);
+            } else if (pointer && dragRowRef.current?.kind === "file") {
+              const row = explorerRowAt(listRef.current, pointer.x, pointer.y);
+              updateDragExpansion(row, folderCenterTarget(row, pointer.y));
+            }
+          }
           captureFrameRef.current = requestAnimationFrame(captureDragRect);
         };
         captureFrameRef.current = requestAnimationFrame(captureDragRect);
         manager.registry.plugins.get(AutoScroller)?.enable();
-        const row = flatRowsRef.current.find(candidate => candidate.id === event.operation.source?.id);
-        dragRowRef.current = row?.kind === "file" ? row : null;
+        const sourceRowId = rowIdFromDndId(event.operation.source?.id);
+        const row = flatRowsRef.current.find(candidate => candidate.id === sourceRowId);
+        dragRowRef.current = row ?? null;
+        dragPointerRef.current = null;
+        if (row?.kind === "folder") {
+          folderAnchorRef.current = null;
+          setFolderDrag(true);
+        }
+        if (row?.kind === "file") {
+          fileFolderRectsRef.current = new Map([...document.querySelectorAll<HTMLElement>("[data-explorer-row-kind='folder']")]
+            .map((element): [string, DOMRect] => [element.dataset.explorerRowId ?? "", element.getBoundingClientRect()])
+            .filter(([id]) => id !== ""));
+        }
         // La activación real del arrastre convierte el orden visible en orden manual.
         // Se hace antes de cualquier movimiento para que no exista un fotograma reordenado.
         if (row?.kind === "file" && searchStore.getState().sortOption !== "manual") {
           searchStore.getState().setSortOption("manual");
         }
       }}
+      onDragMove={event => {
+        const pointer = event.nativeEvent instanceof MouseEvent
+          ? { x: event.nativeEvent.clientX, y: event.nativeEvent.clientY }
+          : event.to ?? event.operation.position.current;
+        if (dragRowRef.current?.kind === "folder") {
+          updateFolderPointer(pointer.x, pointer.y);
+        } else if (dragRowRef.current?.kind === "file") {
+          dragPointerRef.current = pointer;
+          const row = explorerRowAt(listRef.current, pointer.x, pointer.y);
+          updateDragExpansion(row, folderCenterTarget(row, pointer.y));
+        }
+      }}
       onDragOver={event => {
-        onModernDragOver(event.operation.target?.id);
+        if (dragRowRef.current?.kind === "folder") {
+          // The sortable plugin moves a single DOM sibling, which would split a folder from its children.
+          event.preventDefault();
+          return;
+        }
         const row = dragRowRef.current;
         if (!row) return;
-        const targetId = event.operation.target?.id;
+        const { x, y } = event.operation.position.current;
+        const pointerRow = explorerRowAt(listRef.current, x, y);
+        const centerTarget = folderCenterTarget(pointerRow, y);
+        const collisionId = event.operation.target?.id;
+        // A folder can overlap the drag shape while the pointer is still on
+        // the source note. That collision cannot reorder the note at pickup.
+        const folderTouchesSource = pointerRow?.dataset.explorerRowId === row.id
+          && typeof collisionId === "string" && collisionId.startsWith("drop-folder:");
+        if (centerTarget || folderTouchesSource) event.preventDefault();
+        const targetId = centerTarget ?? collisionId;
         if (typeof targetId === "string" && targetId.startsWith("drop-folder:")) {
           const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === targetId);
           if (folder?.kind === "folder" && folder.open) {
-            dropPlacementRef.current = folder.path ? `${folder.path}/${getFileBaseName(row.path)}` : getFileBaseName(row.path);
+            const base = getFileBaseName(row.path);
+            dropPlacementRef.current = folder.path ? `${folder.path}/${base}` : base;
           }
         } else if (isSortable(event.operation.source)) {
           const group = event.operation.source.group;
@@ -837,15 +1112,45 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         clearFolderTimer(); hoverFolderRef.current = null;
         clickBlockUntilRef.current = Date.now() + 350;
         const row = dragRowRef.current;
-        if (event.canceled || !row || !isSortable(source)
-          || initialGroup !== getFileDirectory(row.path)) {
+        if (row?.kind === "folder") {
+          finishFolderDrag(row, event.canceled, event.nativeEvent);
+          return;
+        }
+        if (event.canceled || !row || !filesPropRef.current.includes(row.path)
+          || !isSortable(source) || initialGroup !== getFileDirectory(row.path)) {
           dropPlacementRef.current = row?.path ?? null;
           handleDragEndCleanup(null, true);
+          stopWaitingForDropRowRef.current?.();
+          const overlay = document.querySelector<HTMLElement>("[data-dnd-overlay]");
+          if (overlay?.matches(":popover-open")) {
+            overlay.hidePopover();
+          }
+          dragRowRef.current = null;
           return;
         }
         let target: DropTarget = null;
-        if (typeof targetId === "string" && targetId.startsWith("drop-folder:")) {
-          const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === targetId);
+        const pointer = event.nativeEvent instanceof MouseEvent
+          ? { x: event.nativeEvent.clientX, y: event.nativeEvent.clientY }
+          : event.operation.position.current;
+        const pointerRow = explorerRowAt(listRef.current, pointer.x, pointer.y);
+        let resolvedTargetId = folderCenterTarget(pointerRow, pointer.y) ?? targetId;
+        if (resolvedTargetId === source.id) {
+          const collisions = manager.collisionObserver.collisions
+            .map(collision => collision.id)
+            .filter(id => id !== source.id);
+          if (typeof collisions[0] === "string" && collisions[0].startsWith("drop-folder:")) {
+            const pointerY = event.nativeEvent instanceof MouseEvent ? event.nativeEvent.clientY : undefined;
+            const folderCollisions = collisions.filter(id => typeof id === "string" && id.startsWith("drop-folder:")) as string[];
+            const underPointer = folderCollisions.filter(id => {
+              const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === id);
+              const rect = folder ? fileFolderRectsRef.current.get(folder.id) : undefined;
+              return rect && typeof pointerY === "number" && pointerY >= rect.top && pointerY <= rect.bottom;
+            });
+            resolvedTargetId = underPointer.at(-1) ?? folderCollisions[0];
+          }
+        }
+        if (typeof resolvedTargetId === "string" && resolvedTargetId.startsWith("drop-folder:")) {
+          const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === resolvedTargetId);
           if (folder?.kind === "folder" && folder.open) target = { type: "file-into-folder", folderPath: folder.path };
         } else if (hasTarget && typeof sourceGroup === "string" && typeof sourceIndex === "number") {
           // A listing update can change the visible slot without updating the source's sortable index.
@@ -859,16 +1164,43 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           handleDragEndCleanup(null, true);
           return;
         }
-        if (target.type === "file-insert" && initialGroup === sourceGroup
-          && initialIndex === sourceIndex) {
+        if (target.type === "file-insert"
+          && initialGroup === sourceGroup && initialIndex === sourceIndex) {
           dropPlacementRef.current = row.path;
           handleDragEndCleanup(null, false);
           return;
         }
-        const item: DragItem = { kind: "file", id: row.id, path: row.path, isRoot: false };
+        const item: DragItem = { kind: row.kind, id: row.id, path: row.path, isRoot: row.isRoot };
+        const baseName = getFileBaseName(row.path);
         const destinationPath = target.type === "file-into-folder"
-          ? target.folderPath ? `${target.folderPath}/${getFileBaseName(row.path)}` : getFileBaseName(row.path)
-          : target.containerKey ? `${target.containerKey}/${getFileBaseName(row.path)}` : getFileBaseName(row.path);
+          ? target.folderPath ? `${target.folderPath}/${baseName}` : baseName
+          : target.containerKey ? `${target.containerKey}/${baseName}` : baseName;
+        const listing = fileStore.getState();
+        if (destinationPath !== row.path
+          && (listing.files.includes(destinationPath) || listing.folders.includes(destinationPath))) {
+          // dnd-kit may have moved the DOM node between notes before the drop.
+          // React's tree is unchanged, so restore the node and sortable positions here.
+          if (sourceGroup !== initialGroup || sourceIndex !== initialIndex) {
+            const list = listRef.current;
+            const rows = flatRowsRef.current;
+            const index = rows.findIndex(candidate => candidate.id === row.id);
+            if (list && source.element?.parentElement === list && index >= 0) {
+              const nextId = rows[index + 1]?.id;
+              const next = Array.from(list.children).find(node => (node as HTMLElement).dataset.explorerRowId === nextId);
+              list.insertBefore(source.element, next ?? null);
+            }
+            for (const draggable of manager.registry.draggables) {
+              if (isSortable(draggable)) {
+                draggable.sortable.group = draggable.initialGroup;
+                draggable.sortable.index = draggable.initialIndex;
+              }
+            }
+          }
+          dropPlacementRef.current = row.path;
+          notification("error", "El destino ya existe");
+          handleDragEndCleanup(null, true);
+          return;
+        }
         dropPlacementRef.current = destinationPath;
         // Commit the cross-folder projection outside dnd-kit's React transition.
         // An urgent render could otherwise restore the old tree over the sorted DOM.
@@ -885,11 +1217,20 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     >
       <div ref={listRef} onClickCapture={event => {
         if (Date.now() < clickBlockUntilRef.current) { event.preventDefault(); event.stopPropagation(); }
-      }} className="flex flex-col w-[680px] max-w-full pb-20 animate-list-switch" role="list">
+      }} className="flex flex-col w-[680px] max-w-full pb-20" role="list">
         {flatRows.map(row => row.kind === "folder" ? (
-          <DroppableFolderRow key={row.id} row={row}>{renderRowInner(row)}</DroppableFolderRow>
+          <SortableFolderRow key={row.id} row={row}
+            group={folderOrderKey((folderDrag ? baseRowById.get(row.id) : row)?.parent ?? row.parent)}
+            folderLayout={folderDrag || optimisticMove?.kind === "folder"}
+            dropZone={folderHover?.anchorId === row.id ? folderHover.zone : undefined}
+            index={folderIndices.get(row.id) ?? 0}
+            enabled={row.open} reducedMotion={noAnim} isDay={isDay}>
+            {renderRowInner(row)}
+          </SortableFolderRow>
         ) : (
-          <SortableFileRow key={row.id} row={row} group={fileContainerKeyForPath(row.path)}
+          <SortableFileRow key={row.id} row={row}
+            group={fileContainerKeyForPath((folderDrag ? baseRowById.get(row.id) : row)?.path ?? row.path)}
+            folderLayout={folderDrag || optimisticMove?.kind === "folder"}
             index={fileIndices.get(row.id)!} enabled={row.open} reducedMotion={noAnim}>
             {renderRowInner(row)}
           </SortableFileRow>
@@ -897,11 +1238,18 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
       </div>
       <DndDragOverlay dropAnimation={animateDrop}>
         {source => {
-          const row = flatRows.find(candidate => candidate.id === source.id && candidate.kind === "file") ?? dragRowRef.current;
-          return row ? <div className="w-full rounded-md bg-zinc-800/95 shadow-xl motion-reduce:transition-none"
-            style={{ paddingLeft: row.depth * 20, transition: noAnim ? "none" : "padding-left 190ms cubic-bezier(0.2, 0.8, 0.2, 1)" }}>
-            {renderFile(row.path, 0)}
-          </div> : null;
+          const sourceRowId = rowIdFromDndId(source.id);
+          const activeRow = dragRowRef.current;
+          const row = flatRows.find(candidate => candidate.id === sourceRowId)
+            ?? (activeRow && activeRow.id === sourceRowId ? activeRow : null);
+          if (!row) return null;
+          return (
+            <div className="w-full rounded-md bg-zinc-800" aria-hidden="true" ref={element => {
+              if (element) element.inert = true;
+            }}>
+              {row.kind === "folder" ? renderFolderHeading(row) : renderFile(row.path, row.depth)}
+            </div>
+          );
         }}
       </DndDragOverlay>
     </DragDropProvider>

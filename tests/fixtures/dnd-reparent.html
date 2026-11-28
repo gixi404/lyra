@@ -5,6 +5,19 @@
     <div id="root"></div>
     <script>
       const spec = JSON.parse(new URLSearchParams(location.search).get("spec") || '{"folders":["A","B","B/C"],"files":["A/Archivo.md","B/C/Existing.md"]}');
+      if (spec.productionStylePolicy) {
+        const nonce = "4811268532911034914";
+        const policy = document.createElement("meta");
+        policy.httpEquiv = "Content-Security-Policy";
+        policy.content = `style-src 'self' 'unsafe-inline' 'nonce-${nonce}'`;
+        const bootstrapStyle = document.createElement("style");
+        bootstrapStyle.id = "lyra-bootstrap-style";
+        bootstrapStyle.nonce = nonce;
+        const viteNonce = document.createElement("meta");
+        viteNonce.setAttribute("property", "csp-nonce");
+        viteNonce.nonce = nonce;
+        document.head.append(policy, bootstrapStyle, viteNonce);
+      }
       window.fixtureSpec = spec;
       window.__LYRA_DND_TEST__ = true;
       // En el app real las identidades están vinculadas; sin trackIdentity el
@@ -15,25 +28,49 @@
       window.fixtureIdentityCalls = [];
       window.fixtureOrderSaveDone = false;
       const diskKey = `fixtureDisk:${spec.id}`;
+      const diskFoldersKey = `fixtureDiskFolders:${spec.id}`;
       const preferencesKey = `fixturePreferences:${spec.id}`;
       const savedPreferences = JSON.parse(sessionStorage.getItem(preferencesKey) ?? "null");
       if (savedPreferences?.fileOrder) localStorage.setItem("fileOrder", savedPreferences.fileOrder);
       else if (spec.fileOrder) localStorage.setItem("fileOrder", JSON.stringify(spec.fileOrder));
+      if (savedPreferences?.folderOrder) localStorage.setItem("folderOrder", savedPreferences.folderOrder);
+      else if (spec.folderOrder) localStorage.setItem("folderOrder", JSON.stringify(spec.folderOrder));
+      else localStorage.removeItem("folderOrder");
+      for (const key of ["folderVisibleNames", "folderTextColors", "folderIconColors", "folderIcons"]) {
+        if (spec[key]) localStorage.setItem(key, JSON.stringify(spec[key]));
+      }
+      if (spec.theme) localStorage.setItem("theme", spec.theme);
+      if (spec.archiveViews) localStorage.setItem("paper", JSON.stringify(spec.archivedNotes));
       localStorage.setItem("sortOption", savedPreferences?.sortOption ?? spec.sortOption ?? "manual");
       window.fixtureDisk = JSON.parse(sessionStorage.getItem(diskKey) || JSON.stringify(spec.files));
-      if (spec.expanded) localStorage.setItem("folderExpanded", JSON.stringify(spec.expanded));
+      window.fixtureDiskFolders = JSON.parse(sessionStorage.getItem(diskFoldersKey) || JSON.stringify(spec.folders));
+      if (savedPreferences?.folderExpanded) localStorage.setItem("folderExpanded", savedPreferences.folderExpanded);
+      else if (spec.expanded) localStorage.setItem("folderExpanded", JSON.stringify(spec.expanded));
       else localStorage.removeItem("folderExpanded");
       window.addEventListener("error", event => window.fixtureErrors.push(event.message));
       window.addEventListener("unhandledrejection", event => window.fixtureErrors.push(String(event.reason)));
+      const reportConsoleError = console.error;
+      console.error = (...args) => {
+        if (String(args[0]).includes("Encountered two children with the same key")) {
+          window.fixtureErrors.push(args.join(" "));
+        }
+        reportConsoleError.apply(console, args);
+      };
       window.__TAURI_INTERNALS__ = {
         invoke: async (command, args) => {
           if (command === "metadata_identity" && spec.trackIdentity) {
             window.fixtureIdentityCalls.push(args);
             if (args.kind === "file" && !window.fixtureDisk.includes(args.path)) throw new Error("File does not exist");
+            if (args.kind === "folder" && !window.fixtureDiskFolders.includes(args.path)) throw new Error("Folder does not exist");
             return `identity:${args.path}`;
           }
           if (command === "plugin:path|join") return "lyra";
           if (command === "read_draft_file") return null;
+          if (command === "create_folder") {
+            window.fixtureDiskFolders.push(args.relativePath);
+            sessionStorage.setItem(diskFoldersKey, JSON.stringify(window.fixtureDiskFolders));
+            return;
+          }
           if (command === "move_note_local") {
             window.fixtureMoves.push(args);
             if (window.fixtureFailMove) throw new Error("Simulated physical move failure");
@@ -42,6 +79,21 @@
             window.fixtureDisk[index] = args.destinationPath;
             sessionStorage.setItem(diskKey, JSON.stringify(window.fixtureDisk));
             return [{ oldPath: args.sourcePath, newPath: args.destinationPath }];
+          }
+          if (command === "move_folder_local") {
+            window.fixtureMoves.push({ ...args, command });
+            if (window.fixtureFailMove) throw new Error("Simulated physical move failure");
+            const index = window.fixtureDiskFolders.indexOf(args.sourcePath);
+            if (index < 0 || window.fixtureDiskFolders.includes(args.destinationPath)) throw new Error("Invalid physical folder move");
+            if (window.fixtureDelayMoveMs) await new Promise(resolve => setTimeout(resolve, window.fixtureDelayMoveMs));
+            const prefix = `${args.sourcePath}/`;
+            const move = path => path === args.sourcePath ? args.destinationPath
+              : path.startsWith(prefix) ? `${args.destinationPath}/${path.slice(prefix.length)}` : path;
+            window.fixtureDiskFolders = window.fixtureDiskFolders.map(move);
+            window.fixtureDisk = window.fixtureDisk.map(move);
+            sessionStorage.setItem(diskFoldersKey, JSON.stringify(window.fixtureDiskFolders));
+            sessionStorage.setItem(diskKey, JSON.stringify(window.fixtureDisk));
+            return (args.expectedNotes ?? []).map(oldPath => ({ oldPath, newPath: move(oldPath) }));
           }
           if (command === "local_move_status") return "notMoved";
           if (command === "plugin:fs|write_text_file") {

@@ -10,7 +10,7 @@ import { verifyMainFolder } from "../utils/helpers.ts";
 import type { Component } from "../utils/types.ts";
 import { useShallow } from "zustand/react/shallow";
 import { clearVisibleName, pruneVisibleNameMetadata, removeVisibleNamesForPath } from "../utils/visibleNames.ts";
-import { getFolderIconColors, getFolderIcons, getFolderTextColors, setFolderIcon, setFolderIconColor, setFolderTextColor } from "../utils/folderAppearance.ts";
+import { getFolderDividerColors, getFolderIconColors, getFolderIcons, getFolderTextColors, setFolderDividerColor, setFolderIcon, setFolderIconColor, setFolderTextColor } from "../utils/folderAppearance.ts";
 import { pruneExplorerKeys } from "../utils/explorerKeys.ts";
 import {
   applyListScroll,
@@ -325,6 +325,7 @@ function List(): Component {
                   try { removeVisibleNamesForPath(path, "folder", false); } catch { /* ignorar */ }
                   try { if (getFolderTextColors()[path]) setFolderTextColor(path, undefined); } catch { /* ignorar */ }
                   try { if (getFolderIconColors()[path]) setFolderIconColor(path, undefined); } catch { /* ignorar */ }
+                  try { if (getFolderDividerColors()[path]) setFolderDividerColor(path, undefined); } catch { /* ignorar */ }
                   try { if (getFolderIcons()[path]) setFolderIcon(path, undefined); } catch { /* ignorar */ }
                 }
               }
@@ -430,6 +431,7 @@ function List(): Component {
                   try { removeVisibleNamesForPath(path, "folder", false); } catch { /* ignorar */ }
                   try { if (getFolderTextColors()[path]) setFolderTextColor(path, undefined); } catch { /* ignorar */ }
                   try { if (getFolderIconColors()[path]) setFolderIconColor(path, undefined); } catch { /* ignorar */ }
+                  try { if (getFolderDividerColors()[path]) setFolderDividerColor(path, undefined); } catch { /* ignorar */ }
                   try { if (getFolderIcons()[path]) setFolderIcon(path, undefined); } catch { /* ignorar */ }
                 }
               }

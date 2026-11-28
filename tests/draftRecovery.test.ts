@@ -429,3 +429,58 @@ test("AUD-004: writeFile en entorno Tauri no enmascara ni degrada errores de sav
   // Limpiar window mock
   delete (globalThis as unknown as { window?: unknown }).window;
 });
+
+test("readOrphanedDraft recupera borrador huérfano incluso ante conflicto de identidad", async () => {
+  const store = new Map<string, string>();
+  (globalThis as unknown as { window: unknown }).window = {
+    __TAURI_INTERNALS__: {},
+    localStorage: {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => store.set(k, String(v)),
+      removeItem: (k: string) => store.delete(k),
+    },
+  };
+
+  const { readOrphanedDraft, readDraftLS } = await import("../src/utils/draftStore.ts");
+  const { rememberNoteIdentity, canAttachDraft, takeDraftIdentityConflict } = await import("../src/utils/noteIdentity.ts");
+
+  const fileName = "test-identity-conflict.txt";
+  // Simular que el archivo en disco cambió de identidad (nuevo inode / pathReused)
+  rememberNoteIdentity(fileName, "identity-v2", false, true);
+
+  // Guardar un borrador de la sesión anterior asociado a "identity-v1"
+  store.set(
+    `lyra-draft:${fileName}`,
+    JSON.stringify({
+      content: "Modificaciones sin guardar del borrador previo",
+      updatedAt: Date.now(),
+      logicalIdentity: "identity-v1",
+    })
+  );
+
+  // 1. canAttachDraft debe rechazar el borrador
+  assert.strictEqual(canAttachDraft(fileName, "identity-v1"), false);
+  assert.strictEqual(takeDraftIdentityConflict(fileName), true);
+
+  // 2. readDraftLS debe retornar null debido al filtro de canAttachDraft
+  assert.strictEqual(readDraftLS(fileName), null);
+
+  // 3. readOrphanedDraft DEBE extraer el contenido del borrador para rescate
+  const orphaned = await readOrphanedDraft(fileName);
+  assert.ok(orphaned !== null, "readOrphanedDraft debe encontrar el borrador");
+  assert.strictEqual(orphaned.content, "Modificaciones sin guardar del borrador previo");
+
+  // 4. Rescate mediante writeUniqueRecoveryFile
+  const disk = new Map<string, string>();
+  const rescueName = await writeUniqueRecoveryFile(
+    fileName,
+    orphaned.content,
+    async (name, content) => { disk.set(name, content); },
+    async (name) => disk.has(name)
+  );
+
+  assert.ok(rescueName.includes("borrador recuperado"));
+  assert.strictEqual(disk.get(rescueName), "Modificaciones sin guardar del borrador previo");
+
+  delete (globalThis as unknown as { window?: unknown }).window;
+});

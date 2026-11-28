@@ -48,8 +48,15 @@ export function remapExplorerKeys(
     }
     if (!changed) return;
     const next = new Map<string, string>();
+    // Primero las rutas intactas y después las renombradas: si la proyección
+    // optimista ya creó una clave para la ruta destino, debe prevalecer la
+    // identidad de la fila que se ha movido.
     for (const [p, key] of entries) {
-      next.set(renamePath(p), key);
+      if (renamePath(p) === p) next.set(p, key);
+    }
+    for (const [p, key] of entries) {
+      const renamed = renamePath(p);
+      if (renamed !== p) next.set(renamed, key);
     }
     map.clear();
     for (const [p, key] of next.entries()) map.set(p, key);

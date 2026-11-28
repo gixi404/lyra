@@ -9,9 +9,11 @@ import { scheduleSavePersistentPreferences } from "../utils/persistentPreference
 import {
   FOLDER_COLORS,
   FOLDER_ICONS,
+  getFolderDividerColor,
   getFolderIcon,
   getFolderIconColor,
   getFolderTextColor,
+  setFolderDividerColor,
   setFolderIcon,
   setFolderIconColor,
   setFolderTextColor,
@@ -25,15 +27,18 @@ interface Props {
   onClose: () => void;
 }
 
+type ColorTarget = "folder" | "text" | "divider";
+
 /**
  * Diálogo unificado de personalización de carpeta.
- * Permite elegir icono y, mediante un selector, el color de carpeta o de texto.
+ * Permite elegir icono y, mediante un selector, el color de carpeta, de texto o de divisor.
  */
 export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: Props) {
   const { isDay } = themes();
-  const [colorTarget, setColorTarget] = useState<"folder" | "text">("folder");
+  const [colorTarget, setColorTarget] = useState<ColorTarget>("folder");
   const [textColor, setTextColor] = useState<string>("default");
   const [iconColor, setIconColor] = useState<string>("default");
+  const [dividerColor, setDividerColor] = useState<string>("default");
   const [icon, setIcon] = useState<string>("default");
   const onCloseRef = useRef(onClose);
   const wasOpenRef = useRef(false);
@@ -61,6 +66,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
     }
     setTextColor(getFolderTextColor(folderPath) ?? "default");
     setIconColor(getFolderIconColor(folderPath) ?? "default");
+    setDividerColor(getFolderDividerColor(folderPath) ?? "default");
     setIcon(getFolderIcon(folderPath) ?? "default");
   }, [isOpen, folderPath]);
 
@@ -91,9 +97,12 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
     if (colorTarget === "folder") {
       setIconColor(key);
       setFolderIconColor(folderPath, value);
-    } else {
+    } else if (colorTarget === "text") {
       setTextColor(key);
       setFolderTextColor(folderPath, value);
+    } else {
+      setDividerColor(key);
+      setFolderDividerColor(folderPath, value);
     }
     configStore.getState().bumpPrefTick();
     scheduleSavePersistentPreferences();
@@ -115,8 +124,8 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
     isDay ? "text-neutral-700" : "text-zinc-200"
   );
 
-  const selectedColor = colorTarget === "folder" ? iconColor : textColor;
-  const colorLabel = colorTarget === "folder" ? "Color carpeta" : "Color texto";
+  const selectedColor = colorTarget === "folder" ? iconColor : colorTarget === "text" ? textColor : dividerColor;
+  const colorLabel = "Color";
 
   return (
     <>
@@ -134,7 +143,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
             aria-modal="true"
             aria-label="Personalizar carpeta"
             className={twMerge(
-              "relative w-[700px] max-w-[94vw] p-5 pt-4 rounded-2xl shadow-2xl border select-none",
+              "relative w-[700px] max-w-[94vw] max-h-[calc(100dvh-2rem)] overflow-y-auto modal-scrollable p-5 pt-4 rounded-2xl shadow-2xl border select-none",
               isDay ? "bg-white border-neutral-200 text-neutral-900" : "bg-zinc-900 border-zinc-800 text-zinc-100"
             )}
             onMouseDown={stop}
@@ -159,7 +168,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
                 <div className="mb-3 flex h-9 items-center">
                   <p className={sectionTitleClass}>Icono</p>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5 max-h-[260px] overflow-y-auto modal-scrollable pr-1" role="radiogroup" aria-label="Icono de carpeta">
+                <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label="Icono de carpeta">
                   {FOLDER_ICONS.map(def => {
                     const selected = icon === def.key;
                     const Icon = def.Icon;
@@ -187,18 +196,20 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
               </div>
 
               <div className="min-w-0 flex-1">
-                <div className="mb-3 flex h-9 items-center">
+                <div className="mb-3 flex h-9 items-center gap-2">
+                  <p className={sectionTitleClass}>Color</p>
                   <div
                     className={twMerge(
-                      "inline-flex rounded-xl p-1 gap-1",
+                      "inline-flex flex-wrap rounded-xl p-1 gap-1",
                       isDay ? "bg-neutral-100" : "bg-zinc-800"
                     )}
                     role="tablist"
-                    aria-label="Color a personalizar"
+                    aria-label="Color [Carpeta/Titulo/Divisor]"
                   >
                     {([
-                      { key: "folder" as const, label: "Color carpeta" },
-                      { key: "text" as const, label: "Color texto" },
+                      { key: "folder" as const, label: "Carpeta" },
+                      { key: "text" as const, label: "Titulo" },
+                      { key: "divider" as const, label: "Divisor" },
                     ]).map(opt => {
                       const selected = colorTarget === opt.key;
                       return (
@@ -209,7 +220,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
                           aria-selected={selected}
                           onClick={() => setColorTarget(opt.key)}
                           className={twMerge(
-                            "px-3 py-1.5 text-xs font-medium rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
+                            "px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
                             selected
                               ? (isDay ? "bg-white text-neutral-900 shadow-sm" : "bg-zinc-700 text-zinc-100")
                               : (isDay ? "text-neutral-700 hover:text-neutral-900" : "text-zinc-300 hover:text-zinc-100")

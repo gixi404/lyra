@@ -18,20 +18,13 @@ import { includeRetainedExits } from "../utils/listExit.ts";
 import { deleteArchivedBatch } from "../utils/archiveDeletion.ts";
 import { displayNoteLabel, displayNoteSuccessMessage } from "../utils/visibleNames.ts";
 import { getNecessaryFolderPaths } from "../utils/searchProjection.ts";
+import { getVirtualFolderParent, isUnderVirtualFolder, readFolderOrder } from "../utils/folderTree.ts";
+import { getFileDirectory } from "../utils/noteName.ts";
+import { ancestorsOf } from "../utils/dndExpansion.ts";
 import { hasArchivedAncestor } from "../utils/archivePathState.ts";
 import { logger } from "../utils/logger.ts";
 import { buildFileOrderFromPaths, registerFileOrderCapture } from "../utils/manualOrder.ts";
-
-const SESSION_RANDOM_SALT = Math.floor(Math.random() * 0x7fffffff) + 1;
-
-const getHash = (str: string): number => {
-  let hash = SESSION_RANDOM_SALT;
-  for (let i = 0; i < str.length; i++) {
-    hash = (hash << 5) - hash + str.charCodeAt(i);
-    hash |= 0;
-  }
-  return hash;
-};
+import { readNoteSortNames, sortNotePaths } from "../utils/noteSort.ts";
 
 const ListFiles = memo(({ arr }: Props): Component => {
   const { myPaper } = usePreferences(),
@@ -142,24 +135,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
 
     const sorted = sortOption === "manual"
       ? filtered
-      : filtered.sort((a, b) => {
-        let res = 0;
-        if (sortOption === "mtime") {
-          res = (statsMap[b]?.mtime || 0) - (statsMap[a]?.mtime || 0);
-        } else if (sortOption === "az") {
-          res = a.localeCompare(b);
-        } else if (sortOption === "za") {
-          res = b.localeCompare(a);
-        } else if (sortOption === "recent") {
-          res = (statsMap[b]?.birthtime || 0) - (statsMap[a]?.birthtime || 0);
-        } else if (sortOption === "oldest") {
-          res = (statsMap[a]?.birthtime || 0) - (statsMap[b]?.birthtime || 0);
-        } else if (sortOption === "random") {
-          res = getHash(a) - getHash(b);
-        }
-        if (res !== 0) return res;
-        return a.localeCompare(b);
-      });
+      : sortNotePaths(filtered, sortOption, statsMap, readNoteSortNames());
     const matchingRetained = retainedExits.filter(item => normalize(item.name).includes(normalizedSearch));
     return includeRetainedExits(sorted, matchingRetained, paperIsOpen ? "paper" : "active");
   }, [arr, normalizedSearch, sortOption, paperFiles, paperIsOpen, paperSet, statsMap, retainedExits, inArchivedFolder]);
@@ -198,6 +174,13 @@ const ListFiles = memo(({ arr }: Props): Component => {
 
     if (!paperIsOpen) {
       const necessaryFolders = isSearching ? getNecessaryFolderPaths(files) : null;
+      if (necessaryFolders) {
+        const order = readFolderOrder();
+        if (files.some(path => getFileDirectory(path) === "" || isUnderVirtualFolder(order, path))) {
+          const host = getVirtualFolderParent(order, visibleFoldersBase);
+          for (const ancestor of ancestorsOf(host)) necessaryFolders.add(ancestor);
+        }
+      }
       const visibleFolders = necessaryFolders
         ? visibleFoldersBase.filter(path => necessaryFolders.has(path))
         : visibleFoldersBase;
@@ -272,6 +255,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
   return (
     <div className={`flex flex-col w-[680px] max-w-full transition-opacity duration-150 ${isReady || hasExistingExplorerData ? "opacity-100" : "opacity-0 pointer-events-none"}`}>
       {/* Cabecera DOCUMENTOS + Contador */}
+      <div key={paperIsOpen ? "paper" : "active"} data-list-view={paperIsOpen ? "paper" : "active"} className="animate-list-switch">
       <div
         className={`flex items-center justify-between w-[680px] max-w-full px-1 pb-2.5 mb-1 border-b ${
           isDay ? "border-neutral-200 text-neutral-600/85" : "border-zinc-800/80 text-zinc-400/85"
@@ -281,8 +265,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
           <>
             <div className="flex items-center gap-x-1.5">
               <span
-                key={`title-${paperIsOpen}`}
-                className="font-mono text-[11px] font-semibold tracking-widest uppercase animate-list-header"
+                className="font-mono text-[11px] font-semibold tracking-widest uppercase"
               >
                 ARCHIVADOS
               </span>
@@ -345,8 +328,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
                 </button>
               )} */}
               <span
-                key={`count-${paperIsOpen}`}
-                className="font-mono text-[11px] font-semibold tracking-widest pr-1.5 animate-list-header"
+                className="font-mono text-[11px] font-semibold tracking-widest pr-1.5"
               >
                 {visibleFilesCount}
               </span>
@@ -355,14 +337,12 @@ const ListFiles = memo(({ arr }: Props): Component => {
         ) : (
           <>
             <span
-              key={`files-${paperIsOpen}`}
-              className="font-mono text-[11px] font-semibold tracking-widest uppercase animate-list-header"
+              className="font-mono text-[11px] font-semibold tracking-widest uppercase"
             >
               ARCHIVOS {visibleFilesCount}
             </span>
             <span
-              key={`dirs-${paperIsOpen}`}
-              className="font-mono text-[11px] font-semibold tracking-widest uppercase pr-1.5 animate-list-header"
+              className="font-mono text-[11px] font-semibold tracking-widest uppercase pr-1.5"
             >
               DIRECTORIOS {visibleFoldersCount}
             </span>
@@ -371,11 +351,11 @@ const ListFiles = memo(({ arr }: Props): Component => {
       </div>
 
       <ul
-        key={paperIsOpen ? "paper" : "active"}
-        className="flex flex-col w-[680px] max-w-full pb-20 animate-list-switch"
+        className="flex flex-col w-[680px] max-w-full pb-20"
       >
         {renderFiles()}
       </ul>
+      </div>
 
       <Modal
         isOpen={isEmptyModalOpen}

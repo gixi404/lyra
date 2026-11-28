@@ -6,7 +6,7 @@ import { themes } from "../utils/helpers";
 import FolderSelect from "./FolderSelect";
 import Modal from "./Modal";
 
-export default function FolderPicker({ folders, value, onChange, onCreateFolder, excluded = [], excludedExact = [], label = "Carpeta de destino", allowRoot = true }: {
+export default function FolderPicker({ folders, value, onChange, onCreateFolder, excluded = [], excludedExact = [], label = "Carpeta de destino", allowRoot = true, rootLabel }: {
   folders: string[];
   value: string;
   onChange: (path: string) => void;
@@ -17,6 +17,7 @@ export default function FolderPicker({ folders, value, onChange, onCreateFolder,
   excludedExact?: string[];
   label?: string;
   allowRoot?: boolean;
+  rootLabel?: string;
 }): JSX.Element {
   const { isDay } = themes();
   void isDay;
@@ -86,6 +87,7 @@ export default function FolderPicker({ folders, value, onChange, onCreateFolder,
         onChange={onChange}
         onNewFolder={openCreate}
         allowRoot={allowRoot}
+        rootLabel={rootLabel}
       />
       <Modal
         isOpen={creating}

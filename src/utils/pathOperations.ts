@@ -1,3 +1,4 @@
+import { folderOrderKey, folderOrderParent } from "./folderOrderKey.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { join } from "@tauri-apps/api/path";
 import { readTextFile } from "@tauri-apps/plugin-fs";
@@ -8,12 +9,13 @@ import { getCompatibleStorageKeys } from "./helpers.ts";
 import { fileStore } from "../store/fileStore.ts";
 import { configStore } from "../store/configStore.ts";
 import { savePersistentPreferencesNow } from "./persistentPreferences.ts";
-import { remapPath, relocateEntry } from "./folderTree.ts";
+import { isUnderVirtualFolder, remapPath, relocateEntry, ROOT_FOLDER_ID } from "./folderTree.ts";
 import { remapOpenedNoteIdentities } from "./noteIdentity.ts";
 import { runPathOperation } from "./pathOperationLock.ts";
 import { remapExplorerKeys } from "./explorerKeys.ts";
 import { getFileDirectory } from "./noteName.ts";
 import { remapMetadataBindings } from "./metadataIdentity.ts";
+import { remapNoteSortNames } from "./noteSort.ts";
 
 export interface PathChange { oldPath: string; newPath: string }
 interface PendingMove {
@@ -203,7 +205,6 @@ export async function migratePreferences(
 
     // folderOrder: remap todos los descendientes y claves, pero reubicar la carpeta movida explícitamente
     // entre directorios (origen -> final del destino). Conserva posición si mismo directorio o ya migrado.
-    const orderKeyForParent = (p: string) => (p === "" ? "$top" : p);
     const findListKey = (obj: Record<string, string[]>, wanted: string): string => {
       if (wanted === "$top") {
         if (Object.prototype.hasOwnProperty.call(obj, "$top")) return "$top";
@@ -221,13 +222,15 @@ export async function migratePreferences(
     const oldParent = getFileDirectory(folderMove.oldPath);
     const newParent = getFileDirectory(folderMove.newPath);
     const sameDir = oldParent === newParent;
-    const srcKeyWanted = orderKeyForParent(oldParent);
-    const dstKeyWanted = orderKeyForParent(newParent);
+    const staysUnderVirtual = sameDir && !oldParent && isUnderVirtualFolder(folderOrder, folderMove.oldPath);
+    const srcKeyWanted = staysUnderVirtual ? ROOT_FOLDER_ID : folderOrderKey(oldParent);
+    const dstKeyWanted = staysUnderVirtual ? ROOT_FOLDER_ID : folderOrderKey(newParent);
     // 1) Remapear todos los elementos (descendientes incluidos) y todas las claves
     const remapped: Record<string, string[]> = {};
     for (const [pk, entries] of Object.entries(folderOrder)) {
       if (!Array.isArray(entries)) continue;
-      const rKey = rename(pk);
+      const parent = folderOrderParent(pk);
+      const rKey = parent ? folderOrderKey(rename(parent)) : pk;
       remapped[rKey] = entries.map((entry: string) => rename(entry));
     }
     const srcKey = findListKey(remapped, srcKeyWanted);
@@ -280,7 +283,7 @@ export async function migratePreferences(
     window.localStorage.setItem("folderOrder", JSON.stringify(remapped));
 
     // Apariencia y nombres visibles: remapear claves con el prefijo de la carpeta movida.
-    const appearanceKeys = ["folderColors", "folderTextColors", "folderIconColors", "folderIcons"] as const;
+    const appearanceKeys = ["folderColors", "folderTextColors", "folderIconColors", "folderDividerColors", "folderIcons"] as const;
     const visibleNameKeys = ["noteVisibleNames", "folderVisibleNames"] as const;
     for (const appKey of [...appearanceKeys, ...visibleNameKeys]) {
       let appMap: Record<string, string> = {};
@@ -327,6 +330,7 @@ export async function migratePreferences(
     }
   }
   window.localStorage.setItem("fileOrder", JSON.stringify(fileOrder));
+  remapNoteSortNames(changes);
   remapMetadataBindings(changes, folderMove);
   configStore.getState().bumpPrefTick();
   await savePersistentPreferencesNow();

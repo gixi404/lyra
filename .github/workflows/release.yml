@@ -161,18 +161,26 @@ jobs:
         with:
           node-version: 22
 
+      - name: Install Minisign
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y minisign
+
+      - name: Test release signature gate
+        run: node --experimental-strip-types --test tests/releaseSignatureGate.test.ts
+
       - name: Validate release integrity and platform manifest
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          node scripts/validate-release.js "${{ github.ref_name }}"
+          node scripts/validate-release.js "$RELEASE_TAG"
 
       - name: Publish draft release
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          TAG="${{ github.ref_name }}"
-          echo "Publicando de forma atómica la release $TAG tras verificar exitosamente la integridad de todas las plataformas y firmas..."
-          gh release edit "$TAG" --draft=false
+          gh release edit "$RELEASE_TAG" --draft=false

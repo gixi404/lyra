@@ -17,7 +17,7 @@ import MoveItemDialog from "./MoveItemDialog.tsx";
 import ContextMenu, { MenuItem, MenuSeparator } from "./ContextMenu.tsx";
 import { logger } from "../utils/logger.ts";
 import { displayNoteLabel, displayNoteName, editableNoteBaseName } from "../utils/visibleNames.ts";
-import { commitVisibleName, resolveRenamedNotePhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
+import { resolveRenamedNotePhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
 import { getFileBaseName } from "../utils/noteName.ts";
 
 function MenuFile({ fileName }: Props): Component {
@@ -134,23 +134,13 @@ function MenuFile({ fileName }: Props): Component {
 
     const { physicalPath: nextPhysicalPath, visibleSegment } = resolveRenamedNotePhysicalPath(visibleInput, fileName);
 
-    if (nextPhysicalPath === fileName) {
-      // Solo cambia el nombre visible (metadatos), sin operación física.
-      commitVisibleName(fileName, "file", visibleSegment);
-      setIsEditOpen(false);
-      return;
-    }
-
-    if (files.includes(nextPhysicalPath)) {
+    if (nextPhysicalPath !== fileName && files.includes(nextPhysicalPath)) {
       notification("error", `${displayNoteLabel(nextPhysicalPath)} ya existe`);
       return;
     }
 
     setIsEditOpen(false);
-    renameFile(fileName, nextPhysicalPath)
-      .then(() => {
-        commitVisibleName(nextPhysicalPath, "file", visibleSegment);
-      })
+    renameFile(fileName, nextPhysicalPath, visibleSegment)
       .catch(() => notification("error", `No se pudo renombrar ${displayNoteLabel(fileName)}`));
   }
 

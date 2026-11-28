@@ -159,3 +159,10 @@ test("archived view projection respects archived visibility rules and prunes non
   ]);
   assert.ok(!rows.some(row => row.path === "Archivo/2025/otro.txt"));
 });
+
+
+test("search expands the visible ancestors of the collection of unfiled notes", () => {
+  assert.deepEqual(getForcedExpandedForSearch(["Root.md"], true, "A/B"), {
+    [ROOT_FOLDER_ID]: true, A: true, "A/B": true,
+  });
+});

@@ -355,12 +355,12 @@ test("shared popups: the move dialog is the same component for files and folders
 // Reglas de negocio intactas
 // ---------------------------------------------------------------------------
 
-test("folder menu: the virtual root is special (rename/personalize allowed, no move/archive)", () => {
+test("folder menu: virtual Lyra can move in the explorer and stays protected from archival", () => {
   const code = read("src/components/FolderMenu.tsx");
   assert.ok(code.includes('const isRoot = path === ""'), "the virtual root must be detected");
   assert.ok(code.includes("const canRename = !archived && !structural"), "the virtual root must be renameable");
   assert.ok(code.includes("const canPersonalize = !archived && !structural"), "the virtual root must be customizable");
-  assert.ok(code.includes("const canMove = !isRoot && !archived && !structural"), "the virtual root must not be movable");
+  assert.ok(code.includes("const canMove = !archived && !structural"), "the virtual folder must expose the move menu");
   assert.ok(code.includes("const canArchive = !isRoot && !archived && !structural"), "the virtual root must not be archivable");
 
   assert.ok(code.includes('label="Renombrar"'), "the rename entry must exist");

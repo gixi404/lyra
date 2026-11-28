@@ -78,6 +78,7 @@ function Form(): Component {
     { createFile, readFile } = useFile(),
     { setItem } = useStorage(),
     searchInputRef = useRef<HTMLInputElement>(null),
+    archiveSwitchRef = useRef(false),
     { paperIsOpen, setPaperIsOpen } = configStore(
       useShallow(state => ({
         paperIsOpen: state.paperIsOpen,
@@ -343,9 +344,21 @@ function Form(): Component {
 
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
+                if (archiveSwitchRef.current) return;
+                const panel = document.querySelector<HTMLElement>("[data-list-view]");
                 setListScroll(getScrollPos(), paperIsOpen ? "paper" : "active");
-                setPaperIsOpen();
+                if (panel?.animate && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+                  archiveSwitchRef.current = true;
+                  try {
+                    const exit = panel.animate([{ opacity: 1 }, { opacity: 0, transform: "translateY(-4px)" }],
+                      { duration: 120, easing: "ease-in", fill: "forwards" });
+                    await exit.finished;
+                  } catch { /* Continue if the animation was interrupted. */ }
+                  finally { archiveSwitchRef.current = false; }
+                  if (!panel.isConnected || configStore.getState().paperIsOpen !== paperIsOpen) return;
+                }
+                setPaperIsOpen(!paperIsOpen);
               }}
               title={paperIsOpen ? "Ver documentos" : "Archivados"}
               aria-label={paperIsOpen ? "Ver documentos" : "Archivados"}

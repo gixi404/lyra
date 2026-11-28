@@ -14,7 +14,7 @@ import {
   resolveDisplayFileName,
 } from "../utils/helpers.ts";
 import { handleWelcomeFileDeleted, isWelcomeFileName } from "../utils/welcome.ts";
-import { ensureNoteExtension, getFileBaseName, hasSupportedNoteExtension } from "../utils/noteName.ts";
+import { ensureNoteExtension, hasSupportedNoteExtension } from "../utils/noteName.ts";
 import {
   DirEntry,
   exists,
@@ -27,10 +27,14 @@ import { clearDraft as clearDraftStore, migrateDraftDisk } from "../utils/draftS
 import { logger } from "../utils/logger.ts";
 import { confirmNotePhysicalHash, getOpenedNoteIdentity, getOpenedNotePhysicalHash, rememberNoteIdentity, remapOpenedNoteIdentities } from "../utils/noteIdentity.ts";
 import { runPathOperation } from "../utils/pathOperationLock.ts";
-import { clearVisibleName } from "../utils/visibleNames.ts";
-import { remapMetadataBindings, forgetMetadataBinding } from "../utils/metadataIdentity.ts";
+import { clearVisibleName, removeVisibleNamesForPath, setVisibleNameForPath } from "../utils/visibleNames.ts";
+import { bindMetadata, bindMetadataWithFeedback, forgetMetadataBinding, prepareMetadataWrite, remapMetadataBindings } from "../utils/metadataIdentity.ts";
 import { configStore } from "../store/configStore.ts";
 import { savePersistentPreferencesNow, scheduleSavePersistentPreferences } from "../utils/persistentPreferences.ts";
+import { readStoredFileOrder, remapManualFileOrder, writeStoredFileOrder } from "../utils/manualOrder.ts";
+import { searchStore } from "../store/searchStore.ts";
+import { clearNoteSortName, remapNoteSortNames } from "../utils/noteSort.ts";
+import { remapExplorerKeys } from "../utils/explorerKeys.ts";
 import {
   clearNoteEOL,
   denormalizeEOL,
@@ -54,7 +58,6 @@ function resolveFileName(fileName: string): string {
 function useFile(): Files {
   const { goTo } = navigation();
   const { getItem, removeItem, setItem } = useStorage();
-  const editedFile = fileStore(state => state.editedFile);
   const files = fileStore(state => state.files);
 
   const getFilePath = useCallback(async (fileName: string): Promise<{ pathFile: string }> => {
@@ -63,36 +66,35 @@ function useFile(): Files {
     return { pathFile };
   }, []);
 
-  async function renameFile(oldName: string, newName: string): Promise<string> {
-    return runPathOperation(() => renameFileLocked(oldName, newName));
+  async function renameFile(oldName: string, newName: string, visibleSegment: string): Promise<string> {
+    return runPathOperation(() => renameFileLocked(oldName, newName, visibleSegment));
   }
 
-  async function renameFileLocked(oldName: string, newName: string): Promise<string> {
+  async function renameFileLocked(oldName: string, newName: string, visibleSegment: string): Promise<string> {
     if (!oldName || !newName) throw new Error("Both old and new names are required");
-    // newName is expected to be the target physical path (possibly including directory).
-    const nextDisplayName: string = newName;
-
-    if (oldName !== nextDisplayName) {
-      const existsAlready = await fileExists(nextDisplayName);
-      if (existsAlready) {
-        throw new Error(`File "${nextDisplayName}" already exists`);
-      }
+    if (oldName === newName) {
+      if (!await bindMetadata("file", oldName)) throw new Error("Could not verify note identity");
+      setVisibleNameForPath(oldName, "file", visibleSegment);
+      configStore.getState().bumpPrefTick();
+      scheduleSavePersistentPreferences();
+      return newName;
     }
-    await invoke("gdrive_note_renamed", { oldName, newName: nextDisplayName });
-    await invoke("remap_note_identity", { oldName, newName: nextDisplayName });
+    if (await fileExists(newName)) throw new Error(`File "${newName}" already exists`);
+    await invoke("gdrive_note_renamed", { oldName, newName });
+    await invoke("remap_note_identity", { oldName, newName });
 
-    moveCompatibleValue(oldName, nextDisplayName, "", DRAFT_STORAGE_PREFIX);
-    moveCompatibleValue(oldName, nextDisplayName, "-modified");
-    moveCompatibleValue(oldName, nextDisplayName, "-scroll");
-    syncPaperState(oldName, nextDisplayName);
-    moveDetachedSaveFailure(oldName, nextDisplayName);
+    moveCompatibleValue(oldName, newName, "", DRAFT_STORAGE_PREFIX);
+    moveCompatibleValue(oldName, newName, "-modified");
+    moveCompatibleValue(oldName, newName, "-scroll");
+    syncPaperState(oldName, newName);
+    moveDetachedSaveFailure(oldName, newName);
     // M9: la identidad cambia con el nombre; migrar respaldo en disco.
     // Si falla, el original se conserva (migrateDraftDisk no lo borra).
     try {
       const isTauri = typeof window !== "undefined" &&
         Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
       if (isTauri) {
-        const mig = await migrateDraftDisk(oldName, nextDisplayName);
+        const mig = await migrateDraftDisk(oldName, newName);
         if (mig.error) {
           logger.warn(`Rename de ${oldName} mantuvo respaldo original: ${mig.error}`);
         }
@@ -101,30 +103,37 @@ function useFile(): Files {
       logger.warn("Could not migrate disk draft on rename:", err);
     }
 
-    // Remap visible-name metadata with the physical path change (if any).
-    remapNoteEOL(oldName, nextDisplayName, getOpenedNoteIdentity(oldName));
-    try {
-      const raw = window.localStorage.getItem("noteVisibleNames");
-      if (raw) {
-        const map = JSON.parse(raw) as Record<string, string>;
-        if (map && typeof map === "object" && Object.prototype.hasOwnProperty.call(map, oldName)) {
-          const visible = map[oldName];
-          delete map[oldName];
-          if (typeof visible === "string" && visible && visible !== getFileBaseName(nextDisplayName)) {
-            map[nextDisplayName] = visible;
-          }
-          window.localStorage.setItem("noteVisibleNames", JSON.stringify(map));
-          configStore.getState().bumpPrefTick();
-          scheduleSavePersistentPreferences();
-        }
-      }
-    } catch { /* metadatos corruptos/ausentes: se ignoran sin bloquear el renombrado */ }
+    remapNoteEOL(oldName, newName, getOpenedNoteIdentity(oldName));
+    const change = { oldPath: oldName, newPath: newName };
+    // Retire stale destination metadata before installing the renamed note's metadata.
+    prepareMetadataWrite("file", newName);
+    removeVisibleNamesForPath(oldName, "file");
+    setVisibleNameForPath(newName, "file", visibleSegment);
+    const fileOrder = readStoredFileOrder();
+    const remappedOrder = remapManualFileOrder(fileOrder, change, fileStore.getState().files,
+      searchStore.getState().sortOption === "manual");
+    if (remappedOrder !== fileOrder) writeStoredFileOrder(remappedOrder);
 
-    remapOpenedNoteIdentities([{ oldPath: oldName, newPath: nextDisplayName }]);
-    remapMetadataBindings([{ oldPath: oldName, newPath: nextDisplayName }]);
-
-    editedFile();
-    return nextDisplayName;
+    remapNoteSortNames([change], true);
+    remapOpenedNoteIdentities([change]);
+    remapMetadataBindings([change]);
+    bindMetadataWithFeedback("file", newName);
+    remapExplorerKeys([change]);
+    fileStore.setState(state => {
+      const statsMap = { ...state.statsMap };
+      const stats = statsMap[oldName];
+      delete statsMap[oldName];
+      if (stats) statsMap[newName] = stats;
+      return {
+        files: state.files.map(path => path === oldName ? newName : path),
+        statsMap,
+        listingGeneration: state.listingGeneration + 1,
+        fileIsEdited: !state.fileIsEdited,
+      };
+    });
+    configStore.getState().bumpPrefTick();
+    scheduleSavePersistentPreferences();
+    return newName;
   }
 
   async function deleteFile(name: string): Promise<void> {
@@ -141,6 +150,7 @@ function useFile(): Files {
     removeCompatibleKeys(name, "-scroll");
     clearDraftStore(name);
     forgetMetadataBinding("file", name);
+    clearNoteSortName(name);
     clearNoteEOL(name, getOpenedNoteIdentity(name));
     syncPaperState(name);
     clearDetachedSaveFailure(name);
@@ -475,7 +485,7 @@ export interface FileStats {
 }
 
 interface Files {
-  renameFile: (oldName: string, newName: string) => Promise<string>;
+  renameFile: (oldName: string, newName: string, visibleSegment: string) => Promise<string>;
   deleteFile: (name: string) => Promise<void>;
   createFile: (name: string, content?: string) => Promise<string>;
   getFiles: () => Promise<string[]>;

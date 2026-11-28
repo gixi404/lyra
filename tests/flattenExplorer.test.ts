@@ -133,3 +133,41 @@ test("closing a folder flags exactly its subtree closed", () => {
   assert.equal(byId(rows, "file:Proyectos/Frontend/estilos.css").open, false);
   assert.equal(byId(rows, "file:Proyectos/Backend/api.txt").open, true);
 });
+
+
+test("the virtual Lyra row and its direct notes move together in the saved top-level order", () => {
+  const order = { $top: ["Personal", "", "Proyectos"] };
+  const rows = flattenVisible(treeFrom(), { "root:lyra": false }, true, order);
+  assert.deepEqual(rows.slice(0, 5).map(row => row.path),
+    ["Personal", "Personal/ideas.txt", "", "README.txt", "Proyectos"]);
+  assert.equal(byId(rows, "file:README.txt").open, false);
+  assert.equal(byId(rows, "folder:Proyectos").open, true);
+  assert.equal(flattenVisible(treeFrom(), {}, false, order).some(row => row.isRoot), false);
+});
+
+test("a folder created under virtual Lyra keeps its physical path and follows Lyra's expansion", () => {
+  const order = { Proyectos: [""], "root:lyra": ["Personal"] };
+  const rows = flattenVisible(treeFrom(), { "root:lyra": false }, true, order);
+  assert.equal(rows.find(row => row.path === "Personal")?.parent, "root:lyra");
+  assert.equal(byId(rows, "file:Personal/ideas.txt").open, false);
+  assert.equal(byId(rows, "file:README.txt").open, false);
+  assert.equal(rows.filter(row => row.path === "Personal").length, 1);
+  const cyclic = flattenVisible(treeFrom(), {}, true, { Personal: [""], "root:lyra": ["Personal"] });
+  assert.equal(cyclic.find(row => row.isRoot)?.parent, "");
+  assert.equal(cyclic.find(row => row.path === "Personal")?.parent, "root:lyra");
+});
+
+
+test("the nested virtual folder follows its parent's expansion and remains accessible if that parent is absent", () => {
+  const order = { Proyectos: ["Proyectos/Backend", "", "Proyectos/Frontend"] };
+  const closed = flattenVisible(treeFrom(), { Proyectos: false }, true, order);
+  assert.equal(byId(closed, "folder:").open, false);
+  assert.equal(byId(closed, "file:README.txt").open, false);
+  const visible = flattenVisible(treeFrom(), { "root:lyra": false }, true, order);
+  assert.equal(byId(visible, "folder:").open, true);
+  assert.equal(byId(visible, "file:README.txt").open, false);
+  assert.equal(byId(visible, "folder:Proyectos/Frontend").open, true);
+
+  const missingHost = flattenVisible(buildFolderTree(["Personal"], ["README.txt"]), {}, true, order);
+  assert.deepEqual(missingHost.map(row => row.path), ["", "README.txt", "Personal"]);
+});

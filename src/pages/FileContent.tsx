@@ -13,7 +13,11 @@ import {
   EditorSyncCoordinator,
   normalizeText,
 } from "../utils/editorSyncCoordinator.ts";
-import { reconcileDraftState } from "../utils/draftRecovery.ts";
+import {
+  isContentEquivalent,
+  reconcileDraftState,
+  writeUniqueRecoveryFile,
+} from "../utils/draftRecovery.ts";
 import {
   clearDraft as clearDraftStore,
   flushDraftSync,
@@ -22,6 +26,7 @@ import {
   markDraftSaved,
   readDraftDisk,
   readDraftLS,
+  readOrphanedDraft,
   seedDraftRevision,
   subscribeDraftProtection,
   writeDraft as writeDraftStore,
@@ -126,6 +131,9 @@ function clearDraft(fileName: string): void {
   getCompatibleStorageKeys(fileName, "", DRAFT_STORAGE_PREFIX).forEach(key => {
     window.localStorage.removeItem(key);
   });
+  if (typeof window !== "undefined") {
+    window.localStorage.removeItem(`lyra-untrusted-legacy-draft:${fileName}`);
+  }
   clearDraftStore(fileName);
 }
 
@@ -394,7 +402,60 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       const diskDraft = await readDraftDisk(selectedFile.name);
       if (isCancelled) return;
       if (takeDraftIdentityConflict(selectedFile.name)) {
-        notification("error", `Un borrador de ${displayNoteLabel(selectedFile.name)} tiene una identidad no verificada. Se conservó para recuperación manual y no se aplicó a este archivo.`);
+        let orphaned = await readOrphanedDraft(selectedFile.name);
+        if (isCancelled) return;
+        if (!orphaned && typeof window !== "undefined") {
+          const draftKeys = getCompatibleStorageKeys(selectedFile.name, "", DRAFT_STORAGE_PREFIX);
+          for (const key of draftKeys) {
+            const raw = window.localStorage.getItem(key);
+            if (!raw) continue;
+            try {
+              const parsed = JSON.parse(raw) as { content?: unknown; updatedAt?: unknown };
+              if (typeof parsed.content === "string") {
+                orphaned = {
+                  content: parsed.content,
+                  updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
+                };
+                break;
+              }
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+
+        if (orphaned && !isContentEquivalent(orphaned.content, currentDiskContent)) {
+          try {
+            const rescueName = await writeUniqueRecoveryFile(
+              selectedFile.name,
+              orphaned.content,
+              async (name, newContent) => {
+                await createFile(name, newContent);
+              },
+              fileExists
+            );
+            if (isCancelled) return;
+            const readBack = await readFile(rescueName);
+            if (!isContentEquivalent(readBack, orphaned.content)) {
+              throw new Error(`Recovery copy could not be verified: ${rescueName}`);
+            }
+            clearDraft(selectedFile.name);
+            fileStore.getState().editedFile();
+            notification(
+              "info",
+              `Se recuperaron tus modificaciones pendientes en ${displayNoteLabel(rescueName)} debido a un cambio de identidad en el archivo`,
+              undefined,
+              9000
+            );
+          } catch (error) {
+            notification(
+              "error",
+              `Un borrador de ${displayNoteLabel(selectedFile.name)} tiene una identidad no verificada. No se pudo crear la copia de rescate (${String(error)}). Se conservó para recuperación manual.`
+            );
+          }
+        } else if (orphaned) {
+          clearDraft(selectedFile.name);
+        }
       }
 
       const result = await reconcileDraftState({

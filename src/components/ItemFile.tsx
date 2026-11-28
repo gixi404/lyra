@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import MenuFile from "./MenuFile.tsx";
 import MenuPaperFile from "./MenuPaperFile.tsx";
 import useFile from "../hooks/useFile.ts";
@@ -9,17 +10,27 @@ import { twMerge } from "tailwind-merge";
 import type { Component, File } from "../utils/types.ts";
 import { getScrollPos, setListScroll } from "../utils/listScroll.ts";
 import { displayNoteLabel, displayNoteName } from "../utils/visibleNames.ts";
+import { getFileDirectory } from "../utils/noteName.ts";
+import { getFolderDividerColor, resolveDividerColor } from "../utils/folderAppearance.ts";
 import { searchStore } from "../store/searchStore.ts";
 import { getHighlightSegments, hasNormalizedMatch } from "../utils/searchHighlight.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
+import { explorerRowHoverClass } from "../utils/explorerRowStyles.ts";
 
 function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, onDragEnd, archivedByFolder = false, individuallyArchived = true, needsRecoveryDestination = false }: Props): Component {
   const { goTo } = navigation(),
     { isDay } = themes(),
     paperIsOpen = configStore(state => state.paperIsOpen),
+    prefTick = configStore(state => state.prefTick),
     { readFile } = useFile(),
     setSelectedFile = fileStore(state => state.setSelectedFile),
     search = searchStore(state => state.search);
+
+  const dividerColor = useMemo(
+    () => resolveDividerColor(getFolderDividerColor(getFileDirectory(fileName)), isDay),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- re-read localStorage divider color on preference changes
+    [prefTick, fileName, isDay]
+  );
 
   const visibleName = displayNoteName(fileName);
   const shouldHighlightVisible = search.trim().length > 0 && hasNormalizedMatch(visibleName, search);
@@ -55,7 +66,10 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
       draggable={!paperIsOpen && Boolean(onDragStart)}
       onDragStart={onDragStart}
       onDragEnd={onDragEnd}
-      style={folderDepth ? { paddingLeft: folderDepth * 20 } : undefined}
+      style={{
+        ...(folderDepth ? { paddingLeft: folderDepth * 20 } : {}),
+        ...(dividerColor && !isExiting ? { borderColor: dividerColor } : {}),
+      }}
       onClick={isExiting ? undefined : openFile}
       className={twMerge(
         "group relative flex items-center justify-between w-full px-1 border-b cursor-pointer select-none",
@@ -63,9 +77,8 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
         isExiting
           ? "opacity-0 -translate-y-1.5 scale-[0.98] max-h-0 py-0 border-transparent overflow-hidden pointer-events-none"
           : "opacity-100 transform-none max-h-16 py-3.5",
-        isDay
-          ? "border-neutral-200/80 hover:bg-neutral-100/50 text-neutral-800"
-          : "border-zinc-800/60 hover:bg-zinc-900/40 text-zinc-200"
+        explorerRowHoverClass(isDay),
+        isDay ? "border-neutral-200/80 text-neutral-800" : "border-zinc-800/60 text-zinc-200"
       )}
     >
       <span

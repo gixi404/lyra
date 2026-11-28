@@ -11,13 +11,14 @@ import { getFolderIconColors, getFolderIcons, getFolderTextColors, resolveFolder
 
 const FALLBACK_LIST_HEIGHT = 240;
 
-export default function FolderSelect({ folders, value, onChange, onNewFolder, disabled = false, allowRoot = true }: {
+export default function FolderSelect({ folders, value, onChange, onNewFolder, disabled = false, allowRoot = true, rootLabel = displayFolderName("") }: {
   folders: string[];
   value: string;
   onChange: (path: string) => void;
   onNewFolder: () => void;
   disabled?: boolean;
   allowRoot?: boolean;
+  rootLabel?: string;
 }): JSX.Element {
   const { isDay } = themes();
   const prefTick = configStore(state => state.prefTick);
@@ -124,7 +125,7 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
     return () => window.removeEventListener("keydown", handler);
   }, [open]);
 
-  const label = value === "" ? displayFolderName("") : displayFolderName(value);
+  const label = value === "" ? rootLabel : displayFolderName(value);
   const selectedTextColor = resolveFolderColor(folderTextColors[value], isDay);
   const selectedIconColor = resolveFolderColor(folderIconColors[value], isDay);
   const SelectedIcon = resolveFolderIcon(folderIcons[value]);
@@ -148,9 +149,9 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
           isDay ? "bg-neutral-50 border-neutral-300 text-neutral-900" : "bg-zinc-800/80 border-zinc-700 text-zinc-100"
         } ${disabled ? "opacity-50 cursor-not-allowed" : "hover:border-sky-500"}`}
       >
-        <span className="flex items-center gap-2 truncate min-w-0" style={selectedTextColor ? { color: selectedTextColor } : undefined}>
+        <span className="flex items-center gap-2 truncate min-w-0">
           <SelectedIcon size={16} style={selectedIconColor ? { color: selectedIconColor } : undefined} />
-          <span className="truncate">{label}</span>
+          <span className="truncate" style={selectedTextColor ? { color: selectedTextColor } : undefined}>{label}</span>
         </span>
         <ChevronDown size={16} className={`transition-transform ${open ? "rotate-180" : ""}`} />
       </button>
@@ -198,10 +199,10 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
                         className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
                           value === "" ? (isDay ? "bg-neutral-100" : "bg-zinc-800") : ""
                         } ${isDay ? "hover:bg-neutral-100" : "hover:bg-zinc-800"}`}
-                        style={{ paddingLeft: 12, ...(rootTextColor ? { color: rootTextColor } : {}) }}
+                        style={{ paddingLeft: 12 }}
                       >
                         <RootIcon size={16} style={rootIconColor ? { color: rootIconColor } : undefined} />
-                        <span className="truncate">{displayFolderName("")}</span>
+                        <span className="truncate" style={rootTextColor ? { color: rootTextColor } : undefined}>{rootLabel}</span>
                       </button>
                     );
                   })()}
@@ -219,10 +220,10 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
                       className={`w-full flex items-center gap-2 px-3 py-2 text-sm text-left transition-colors ${
                         value === folder ? (isDay ? "bg-neutral-100" : "bg-zinc-800") : ""
                       } ${isDay ? "hover:bg-neutral-100" : "hover:bg-zinc-800"}`}
-                      style={{ paddingLeft: folderListDepthPx(folder), ...(textColor ? { color: textColor } : {}) }}
+                      style={{ paddingLeft: folderListDepthPx(folder) }}
                     >
                       <Icon size={16} style={iconColor ? { color: iconColor } : undefined} />
-                      <span className="truncate">{displayFolderName(folder)}</span>
+                      <span className="truncate" style={textColor ? { color: textColor } : undefined}>{displayFolderName(folder)}</span>
                     </button>
                   </li>
                 );

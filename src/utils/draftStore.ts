@@ -421,6 +421,53 @@ export function readDraftLS(noteName: string): { content: string; updatedAt: num
 }
 
 /**
+ * Recupera el contenido de un borrador huérfano sin filtrar por canAttachDraft.
+ * Se utiliza para rescate automático cuando una nota física cambió de identidad
+ * en disco pero existían cambios locales no guardados.
+ */
+export async function readOrphanedDraft(
+  noteName: string
+): Promise<{ content: string; updatedAt: number } | null> {
+  if (!noteName) return null;
+
+  // 1. Intentar leer desde disco (.drafts/) primero
+  if (isTauri()) {
+    try {
+      const draftId = draftIdFor(noteName);
+      const raw = await invoke<string | null>("read_draft_file", { draftId });
+      if (raw != null) {
+        const parsed = JSON.parse(raw) as DraftDiskPayload;
+        if (parsed?.v === 1 && typeof parsed.content === "string") {
+          return { content: parsed.content, updatedAt: parsed.updatedAt ?? 0 };
+        }
+      }
+    } catch {
+      /* fallback a localStorage */
+    }
+  }
+
+  // 2. Intentar leer desde localStorage (clave canónica)
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      const raw = window.localStorage.getItem(draftKey(noteName));
+      if (raw) {
+        const parsed = JSON.parse(raw) as { content?: unknown; updatedAt?: unknown };
+        if (typeof parsed.content === "string") {
+          return {
+            content: parsed.content,
+            updatedAt: typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0,
+          };
+        }
+      }
+    }
+  } catch {
+    /* ignore */
+  }
+
+  return null;
+}
+
+/**
  * Async: espera la cola del draft (protección confirmada) y borra.
  * Devuelve true solo si los pendientes de disco se confirmaron
  * (o no había ninguno). Nunca valida por toast.

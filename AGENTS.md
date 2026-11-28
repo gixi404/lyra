@@ -68,7 +68,7 @@ pnpm run tauri dev      # desarrollo con hot-reload
 - **Acciones**: los menús de carpeta reutilizan `Modal` (crear, renombrar, archivar, recuperar) e `InfoModal` (información). Archivar una carpeta exige confirmación previa con `variant="danger"` y un texto adaptado; la opción «Archivar» usa el mismo hover rojo que los archivos.
 - **Orden e iconos de las acciones**: todas las acciones llevan icono (incluida «Mover a…»). **«Información» es la primera opción** en los menús de archivos y carpetas activos, seguida de un separador; el resto de acciones conservan su orden relativo. En «Archivados» el menú no se modifica: mantiene Recuperar / Eliminar y no incluye «Información».
 - **Temas**: los popups compartidos (`Modal`, `InfoModal`, `MoveItemDialog`, `CreateNoteDialog`, `FolderPicker`) adaptan colores a `isDay`; el tema oscuro conserva su aspecto original y el tema claro deja de usar superficies oscuras.
-- **Reglas de negocio intactas**: la carpeta virtual «Lyra» sigue protegida (no se renombra, mueve ni archiva) y las carpetas estructurales de la vista de archivados solo ofrecen información.
+- **Reglas de negocio intactas**: la carpeta virtual «Lyra» agrupa las notas sin carpeta. Se puede reordenar y anidar en el explorador junto con esas notas, que conservan sus rutas físicas. Está protegida contra archivado y eliminación. Las carpetas estructurales de la vista de archivados solo ofrecen información.
 
 ## Editor Debugging & Diagnostics System
 
@@ -98,7 +98,7 @@ pnpm run tauri dev      # desarrollo con hot-reload
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
   pnpm run tauri build
   ```
-- **Publicación y Validación Multiplataforma**: La compilación, firma y publicación oficial de instaladores Windows y Linux se delega a GitHub Actions (`.github/workflows/release.yml`). Los runners de la matriz suben binarios y firmas `.sig` individuales con `uploadUpdaterJson: false`, y el job `publish-release` ejecuta `node scripts/validate-release.js` para compilar y validar de forma atómica y centralizada el archivo `latest.json` antes de publicar la release (evitando carreras y sobreescrituras concurrentes).
+- **Publicación y validación multiplataforma**. La matriz de GitHub Actions sube los instaladores de Windows y Linux con sus firmas `.sig`. El job `publish-release` instala Minisign y ejecuta `node scripts/validate-release.js`. El script verifica cada instalador con la clave pública del actualizador antes de subir `latest.json` y publicar. Para auditar una publicación existente en modo de solo lectura, instala `gh` y `minisign` y ejecuta `node scripts/validate-release.js vX.Y.Z --check-only`.
 
 ## Sección de Novedades (Changelog)
 

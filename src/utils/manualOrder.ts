@@ -1,5 +1,5 @@
 import { getFileDirectory } from "./noteName.ts";
-import type { FolderOrder } from "./folderTree.ts";
+import { relocateEntry, type FolderOrder } from "./folderTree.ts";
 
 export type FileOrderCapture = () => FolderOrder | null;
 
@@ -60,4 +60,22 @@ export function writeStoredFileOrder(order: FolderOrder): void {
   try {
     window.localStorage.setItem("fileOrder", JSON.stringify(order));
   } catch {}
+}
+
+export function remapManualFileOrder(
+  order: FolderOrder,
+  change: { oldPath: string; newPath: string },
+  listedFiles: readonly string[],
+  manual: boolean,
+): FolderOrder {
+  const parent = getFileDirectory(change.oldPath);
+  const stored = order[parent];
+  const siblings = Array.isArray(stored) ? stored : [];
+  if (siblings.includes(change.oldPath)) return relocateEntry(order, change);
+  if (!manual || !listedFiles.includes(change.oldPath)) return order;
+
+  // Unpositioned notes follow the listing order after all explicitly positioned notes.
+  const positioned = new Set(siblings);
+  const unpositioned = listedFiles.filter(path => getFileDirectory(path) === parent && !positioned.has(path));
+  return relocateEntry({ ...order, [parent]: [...siblings, ...unpositioned] }, change);
 }

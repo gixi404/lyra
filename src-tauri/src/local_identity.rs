@@ -213,14 +213,17 @@ fn write_journal(base: &Path, journal: &SaveJournal) -> Result<(), String> {
         .map_err(|e| format!("Cannot prepare local save: {e}"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn exchange(temp: &Path, target: &Path) -> Result<(), String> {
     use std::os::fd::AsRawFd;
     use std::ffi::CString;
     let parent = File::open(target.parent().ok_or("Invalid save parent")?).map_err(|e| e.to_string())?;
     let temp_name = CString::new(temp.file_name().ok_or("Invalid save temp")?.as_encoded_bytes()).map_err(|e| e.to_string())?;
     let target_name = CString::new(target.file_name().ok_or("Invalid save target")?.as_encoded_bytes()).map_err(|e| e.to_string())?;
+    #[cfg(target_os = "linux")]
     let result = unsafe { libc::renameat2(parent.as_raw_fd(), temp_name.as_ptr(), parent.as_raw_fd(), target_name.as_ptr(), libc::RENAME_EXCHANGE) };
+    #[cfg(target_os = "macos")]
+    let result = unsafe { libc::renameatx_np(parent.as_raw_fd(), temp_name.as_ptr(), parent.as_raw_fd(), target_name.as_ptr(), libc::RENAME_SWAP) };
     if result != 0 { return Err(format!("Atomic exchange is unavailable on this volume: {}", std::io::Error::last_os_error())); }
     Ok(())
 }
@@ -268,11 +271,11 @@ fn recover_save_inner(base: &Path) -> Result<(), String> {
             return Err("Note content changed externally during save; pending edit and physical content were retained".into());
         }
         before_exchange(&target);
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         exchange(&temp, &target)?;
         #[cfg(windows)]
         exchange(&temp, &target, &backup)?;
-        #[cfg(not(any(target_os = "linux", windows)))]
+        #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
         return Err("Atomic guarded save is unsupported on this platform".into());
     } else if !target_is_new {
         return Err("Save recovery is ambiguous; all files and drafts were retained".into());
@@ -287,7 +290,7 @@ fn recover_save_inner(base: &Path) -> Result<(), String> {
     if hash_regular(displaced)? != *expected_hash {
         // The old file changed after the pre-exchange check. Restore it to
         // the public path and keep the new editor bytes in the staging file.
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
         exchange(&temp, &target)?;
         #[cfg(windows)]
         exchange(&backup, &target, &temp)?;
