@@ -19,13 +19,14 @@ export function buildFolderTree(
   files: string[],
   order: FolderOrder = {},
   fileOrder?: FolderOrder,
+  options?: { allowDetachedRoots?: boolean },
 ): FolderNode {
   const root: FolderNode = { path: "", name: displayFolderName(""), folders: [], files: [] };
   const nodes = new Map<string, FolderNode>([["", root]]);
   for (const path of [...folderPaths].sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b))) {
     if (!path || nodes.has(path)) continue;
     const parentPath = getFileDirectory(path);
-    const parent = nodes.get(parentPath);
+    const parent = nodes.get(parentPath) ?? (options?.allowDetachedRoots ? root : undefined);
     if (!parent) continue;
     const node: FolderNode = { path, name: displayFolderName(path), folders: [], files: [] };
     nodes.set(path, node);

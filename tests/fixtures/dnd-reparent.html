@@ -44,6 +44,7 @@
       localStorage.setItem("sortOption", savedPreferences?.sortOption ?? spec.sortOption ?? "manual");
       window.fixtureDisk = JSON.parse(sessionStorage.getItem(diskKey) || JSON.stringify(spec.files));
       window.fixtureDiskFolders = JSON.parse(sessionStorage.getItem(diskFoldersKey) || JSON.stringify(spec.folders));
+      window.fixtureArchivedFolders = spec.archivedFolders ?? [];
       if (savedPreferences?.folderExpanded) localStorage.setItem("folderExpanded", savedPreferences.folderExpanded);
       else if (spec.expanded) localStorage.setItem("folderExpanded", JSON.stringify(spec.expanded));
       else localStorage.removeItem("folderExpanded");
@@ -66,6 +67,14 @@
           }
           if (command === "plugin:path|join") return "lyra";
           if (command === "read_draft_file") return null;
+          if (command === "list_archived_folders") return window.fixtureArchivedFolders;
+          if (command === "set_folder_archived") {
+            const paths = new Set(window.fixtureArchivedFolders);
+            if (args.archived) paths.add(args.relativePath);
+            else paths.delete(args.relativePath);
+            window.fixtureArchivedFolders = [...paths].sort();
+            return window.fixtureArchivedFolders;
+          }
           if (command === "create_folder") {
             window.fixtureDiskFolders.push(args.relativePath);
             sessionStorage.setItem(diskFoldersKey, JSON.stringify(window.fixtureDiskFolders));

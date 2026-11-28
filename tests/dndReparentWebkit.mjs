@@ -103,6 +103,62 @@ async function scenario(name, spec, source, target, options = {}) {
     }
     const before = await snapshot();
     assert.deepEqual(before.errors, [], `${name}: fixture must load without errors`);
+    if (options.archiveSubtree) {
+      const waitFor = async (script, description) => {
+        for (let i = 0; i < 40; i++) {
+          if (await execute(script)) return;
+          await sleep(50);
+        }
+        assert.fail(`${name}: ${description}`);
+      };
+      const openFolderAction = async (folder, action) => {
+        await execute(`[...document.querySelectorAll('[data-explorer-row-kind="folder"]')]
+          .find(row => row.dataset.explorerPath === ${JSON.stringify(folder)})
+          .querySelector('[aria-haspopup="menu"]').click();`);
+        await waitFor(`const item = [...document.querySelectorAll('[role="menu"]:not([aria-hidden="true"]) [role="menuitem"]')]
+          .find(button => button.textContent.trim() === ${JSON.stringify(action)});
+          if (!item) return false; item.click(); return true;`, `${folder} offers ${action}`);
+      };
+      const openView = async (label, view) => {
+        await execute(`document.querySelector(${JSON.stringify(`[aria-label="${label}"]`)}).click();`);
+        await waitFor(`return !!document.querySelector('[data-list-view="${view}"]');`, `${view} view opens`);
+        await sleep(160);
+      };
+      const confirm = (title, label) => waitFor(`const heading = [...document.querySelectorAll('h3')]
+        .find(node => node.textContent === ${JSON.stringify(title)});
+        const button = [...(heading?.parentElement.querySelectorAll('button') ?? [])]
+          .find(node => node.textContent.trim() === ${JSON.stringify(label)});
+        if (!button || button.disabled) return false; button.click(); return true;`, `${title} allows confirmation`);
+      const projection = () => execute(`return {
+        folders: [...document.querySelectorAll('[data-explorer-row-kind="folder"]')].map(row => row.dataset.explorerPath).filter(Boolean).sort(),
+        notes: [...document.querySelectorAll('[data-note-name]')].map(row => row.dataset.noteName).sort(),
+      };`);
+      const subtree = path => path === source || path.startsWith(`${source}/`);
+      const previouslyArchived = path => spec.archivedFolders.some(folder => path === folder || path.startsWith(`${folder}/`));
+      const expected = predicate => ({ folders: spec.folders.filter(predicate).sort(), notes: spec.files.filter(predicate).sort() });
+      await openFolderAction(source, "Archivar");
+      await confirm("¿Quieres archivar esta carpeta?", "Confirmar");
+      await waitFor(`return window.fixtureArchivedFolders.includes(${JSON.stringify(source)})
+        && ![...document.querySelectorAll('[data-explorer-row-kind="folder"]')].some(row => row.dataset.explorerPath === ${JSON.stringify(source)});`,
+      "archiving removes the subtree from the active view");
+      assert.deepEqual(await projection(), expected(path => !subtree(path) && !previouslyArchived(path)));
+      await openView("Archivados", "paper");
+      assert.deepEqual(await projection(), expected(path => subtree(path) || previouslyArchived(path)),
+        `${name}: archived trees contain all descendants and no active ancestor shells`);
+      await openFolderAction(source, "Recuperar");
+      await confirm("¿Deseas restaurar esta carpeta?", "Recuperar");
+      await waitFor(`return !window.fixtureArchivedFolders.includes(${JSON.stringify(source)})
+        && ![...document.querySelectorAll('[data-explorer-row-kind="folder"]')].some(row => row.dataset.explorerPath === ${JSON.stringify(source)});`,
+      "recovering returns the subtree to its original location");
+      assert.deepEqual(await projection(), expected(previouslyArchived));
+      await openView("Ver documentos", "active");
+      assert.deepEqual(await projection(), expected(path => !previouslyArchived(path)));
+      const after = await snapshot();
+      assert.deepEqual(after.disk, before.disk, `${name}: archiving and recovering preserve physical note paths`);
+      assert.deepEqual(after.folders, before.folders, `${name}: archiving and recovering preserve physical folder paths`);
+      console.log(`PASS ${name}`);
+      return;
+    }
     if (options.contextMenuPlacement) {
       for (const [view, anchors] of [
         ["active", ['[data-note-name="B/C/Activa.md"]', '[data-folder-path="B"]', '[data-folder-path="B/C"]', '[data-folder-path=""]']],
@@ -837,6 +893,13 @@ try {
   await scenario("archive views animate the outgoing and incoming panels", {
     folders: [], files: ["Activa.md", "Archivada.md"], archivedNotes: ["Archivada.md"], archiveViews: true,
   }, "Activa.md", { kind: "folder", path: "" }, { archiveViews: true });
+  await scenario("archiving a nested folder moves its full subtree between views", {
+    folders: ["Trabajo", "Trabajo/Proyecto", "Trabajo/Proyecto/Rama", "Trabajo/Proyecto/Rama/Profunda",
+      "Trabajo/Proyecto/Vacia", "Trabajo/Proyecto/Anterior", "Trabajo/Proyectos", "Otros", "Otros/Archivada"],
+    files: ["Trabajo/Arriba.md", "Trabajo/Proyecto/Hoja.md", "Trabajo/Proyecto/Rama/Profunda/Nota.md",
+      "Trabajo/Proyecto/Anterior/Previa.md", "Trabajo/Proyectos/Hermana.md", "Otros/Fuera.md", "Otros/Archivada/Previa.md"],
+    archivedFolders: ["Trabajo/Proyecto/Anterior", "Otros/Archivada"], archivedNotes: [], archiveViews: true,
+  }, "Trabajo/Proyecto", { kind: "folder", path: "Trabajo" }, { archiveSubtree: true });
   await scenario("context menus open once on the side with the most space", {
     folders: ["B", "B/C", "Archivo"], files: ["B/C/Activa.md", "Archivada.md"],
     archivedFolders: ["Archivo"], archivedNotes: ["Archivada.md"], archiveViews: true,

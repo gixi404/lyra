@@ -68,7 +68,7 @@ pnpm run tauri dev      # desarrollo con hot-reload
 - **Acciones**: los menús de carpeta reutilizan `Modal` (crear, renombrar, archivar, recuperar) e `InfoModal` (información). Archivar una carpeta exige confirmación previa con `variant="danger"` y un texto adaptado; la opción «Archivar» usa el mismo hover rojo que los archivos.
 - **Orden e iconos de las acciones**: todas las acciones llevan icono (incluida «Mover a…»). **«Información» es la primera opción** en los menús de archivos y carpetas activos, seguida de un separador; el resto de acciones conservan su orden relativo. En «Archivados» el menú no se modifica: mantiene Recuperar / Eliminar y no incluye «Información».
 - **Temas**: los popups compartidos (`Modal`, `InfoModal`, `MoveItemDialog`, `CreateNoteDialog`, `FolderPicker`) adaptan colores a `isDay`; el tema oscuro conserva su aspecto original y el tema claro deja de usar superficies oscuras.
-- **Reglas de negocio intactas**: la carpeta virtual «Lyra» agrupa las notas sin carpeta. Se puede reordenar y anidar en el explorador junto con esas notas, que conservan sus rutas físicas. Está protegida contra archivado y eliminación. Las carpetas estructurales de la vista de archivados solo ofrecen información.
+- **Reglas de negocio**. La carpeta virtual «Lyra» agrupa las notas sin carpeta. Se puede reordenar y anidar en el explorador junto con esas notas, que conservan sus rutas físicas. Está protegida contra archivado y eliminación. Archivados muestra cada carpeta archivada con todo su contenido. Si su padre sigue activo, la carpeta archivada se muestra como raíz visual con su ruta física original.
 
 ## Editor Debugging & Diagnostics System
 

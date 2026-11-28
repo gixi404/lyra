@@ -21,7 +21,7 @@ import { getNecessaryFolderPaths } from "../utils/searchProjection.ts";
 import { getVirtualFolderParent, isUnderVirtualFolder, readFolderOrder } from "../utils/folderTree.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
 import { ancestorsOf } from "../utils/dndExpansion.ts";
-import { hasArchivedAncestor } from "../utils/archivePathState.ts";
+import { hasArchivedAncestor, isPathInArchivedFolder } from "../utils/archivePathState.ts";
 import { logger } from "../utils/logger.ts";
 import { buildFileOrderFromPaths, registerFileOrderCapture } from "../utils/manualOrder.ts";
 import { readNoteSortNames, sortNotePaths } from "../utils/noteSort.ts";
@@ -124,7 +124,11 @@ const ListFiles = memo(({ arr }: Props): Component => {
   }
 
   const isReady = isInitialized && folderArchiveLoaded;
-  const inArchivedFolder = useCallback((path: string) => archivedFolders.some(folder => path === folder || path.startsWith(`${folder}/`)), [archivedFolders]);
+  const inArchivedFolder = useCallback((path: string) => isPathInArchivedFolder(path, archivedFolders), [archivedFolders]);
+  const visibleFoldersBase = useMemo(
+    () => folders.filter(path => inArchivedFolder(path) === paperIsOpen),
+    [folders, inArchivedFolder, paperIsOpen]
+  );
 
   const files = useMemo(() => {
     const current = paperIsOpen
@@ -168,10 +172,6 @@ const ListFiles = memo(({ arr }: Props): Component => {
     if (!folderArchiveLoaded && !isInitialized) return <li className="p-3 text-sm opacity-60">Cargando carpetas…</li>;
     if (folderArchiveError) return <li role="alert" className="p-3 text-red-400">No se pudo leer el estado de carpetas archivadas. {folderArchiveError}</li>;
     const isSearching = normalizedSearch.length > 0;
-    const visibleFoldersBase = paperIsOpen
-      ? folders.filter(path => archivedFolders.some(archived => path === archived || path.startsWith(`${archived}/`) || archived.startsWith(`${path}/`)))
-      : folders.filter(path => !inArchivedFolder(path));
-
     if (!paperIsOpen) {
       const necessaryFolders = isSearching ? getNecessaryFolderPaths(files) : null;
       if (necessaryFolders) {
@@ -242,13 +242,6 @@ const ListFiles = memo(({ arr }: Props): Component => {
     if (exitingFiles.length === 0) return files.length;
     return files.filter(f => !exitingFiles.includes(f)).length;
   }, [files, exitingFiles]);
-
-  const visibleFoldersCount = useMemo(() => {
-    if (paperIsOpen) {
-      return folders.filter(path => archivedFolders.some(archived => path === archived || path.startsWith(`${archived}/`) || archived.startsWith(`${path}/`))).length;
-    }
-    return folders.filter(path => !inArchivedFolder(path)).length;
-  }, [folders, archivedFolders, paperIsOpen, inArchivedFolder]);
 
   const hasExistingExplorerData = isInitialized;
 
@@ -344,7 +337,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
             <span
               className="font-mono text-[11px] font-semibold tracking-widest uppercase pr-1.5"
             >
-              DIRECTORIOS {visibleFoldersCount}
+              DIRECTORIOS {visibleFoldersBase.length}
             </span>
           </>
         )}

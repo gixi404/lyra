@@ -234,7 +234,9 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const forcedExpanded = searchActive ? getForcedExpandedForSearch(files, showRoot, getVirtualFolderParent(order, folders), order) : {};
   const baseExpanded = searchActive
     ? { ...(searchSnapshotRef.current ?? expanded), ...forcedExpanded } : effectiveExpanded;
-  const baseTree = buildFolderTree(folders, files, order, manualOrder ? fileOrder : undefined);
+  const baseTree = buildFolderTree(folders, files, order, manualOrder ? fileOrder : undefined, {
+    allowDetachedRoots: !showRoot,
+  });
   const baseRows = flattenVisible(baseTree, baseExpanded, showRoot, order, getExplorerRowKey);
 
   let flatRows = baseRows;
