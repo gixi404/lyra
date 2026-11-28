@@ -98,7 +98,7 @@ pnpm run tauri dev      # desarrollo con hot-reload
   export TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
   pnpm run tauri build
   ```
-- **Publicación y validación multiplataforma**. La matriz de GitHub Actions sube los instaladores de Windows y Linux con sus firmas `.sig`. El job `publish-release` instala Minisign y ejecuta `node scripts/validate-release.js`. El script verifica cada instalador con la clave pública del actualizador antes de subir `latest.json` y publicar. Para auditar una publicación existente en modo de solo lectura, instala `gh` y `minisign` y ejecuta `node scripts/validate-release.js vX.Y.Z --check-only`.
+- **Publicación y validación multiplataforma**. La matriz de GitHub Actions sube los instaladores de Windows y Linux con sus firmas `.sig` a un borrador. El job `validate-release` ejecuta `node scripts/validate-release.js`, que verifica cada instalador con la clave pública del actualizador y adjunta `latest.json`. Tras un resultado correcto y las pruebas de actualización, el responsable de la versión publica el borrador desde GitHub. Para auditar una publicación existente en modo de solo lectura, instala `gh` y `minisign` y ejecuta `node scripts/validate-release.js vX.Y.Z --check-only`.
 
 ## Sección de Novedades (Changelog)
 

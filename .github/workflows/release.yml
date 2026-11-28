@@ -147,7 +147,7 @@ jobs:
           uploadUpdaterSignatures: true
           args: ${{ matrix.args }}
 
-  publish-release:
+  validate-release:
     needs: release
     permissions:
       contents: write
@@ -176,11 +176,3 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           node scripts/validate-release.js "$RELEASE_TAG"
-
-      - name: Publish draft release
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
-        run: |
-          gh release edit "$RELEASE_TAG" --draft=false

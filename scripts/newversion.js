@@ -342,17 +342,14 @@ try {
   warn(`No se pudo hacer push automático a git. Puedes ejecutar manualmente: git push origin ${currentBranch} ${tag}`);
 }
 
-// 10. Publicar o adjuntar artefactos en GitHub Release
-// Por diseño seguro, GitHub Actions es la autoridad oficial y única para compilar,
-// firmar y publicar releases multiplataforma (Ubuntu + Windows) junto con latest.json.
-// Para evitar condiciones de carrera, releases parciales o discrepancias de firmas,
-// la publicación local se delega automáticamente a GitHub Actions.
+// 10. Preparar los artefactos del borrador de GitHub Release.
+// GitHub Actions compila, firma y valida los artefactos oficiales para Windows
+// y Linux. El responsable publica el borrador después de probar los instaladores.
 const allowLocalReleaseUpload = args.includes("--upload-local") || args.includes("--manual-release");
 
 if (!allowLocalReleaseUpload) {
-  log("Publicación delegada exclusivamente al flujo automatizado de GitHub Actions.");
-  log(`El tag ${tag} ha sido enviado. GitHub Actions compilará y publicará de forma atómica`);
-  log("todos los instaladores multiplataforma (Windows y Linux) junto con latest.json.");
+  log(`GitHub Actions preparará el borrador ${tag} con los instaladores de Windows y Linux y latest.json.`);
+  log("Revisa las validaciones y prueba la actualización antes de publicar el borrador.");
 } else {
   const hasGh = Boolean(runCapture("which gh"));
   if (hasGh) {
@@ -384,4 +381,4 @@ if (!allowLocalReleaseUpload) {
 }
 
 console.log("\n\x1b[32m🎉 ¡Proceso finalizado con éxito para Lyra v" + nextVersion + "!\x1b[0m");
-log(`GitHub Actions compila y publica automáticamente para Windows, macOS y Linux en: https://github.com/gixi404/lyra/actions\n`);
+log(`Consulta la compilación y validación en https://github.com/gixi404/lyra/actions\n`);
