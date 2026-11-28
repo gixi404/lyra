@@ -40,11 +40,15 @@ async function scenario(name, spec, source, target, options = {}) {
   const path = `/session/${session.sessionId}`;
   const execute = script => request(`${path}/execute/sync`, "POST", { script, args: [] });
   const actions = steps => request(`${path}/actions`, "POST", { actions: [{ type: "pointer", id: "mouse", parameters: { pointerType: "mouse" }, actions: steps }] });
-  const point = async (kind, value) => execute(`return (() => {
+  const point = async (kind, value, requireFullHeading = false) => execute(`return (() => {
     const element = [...document.querySelectorAll(${JSON.stringify(kind === "folder" ? "[data-folder-path]" : "[data-fixture-file]")})]
       .find(node => node.getAttribute(${JSON.stringify(kind === "folder" ? "data-folder-path" : "data-fixture-file")}) === ${JSON.stringify(value)});
     if (!element) return null;
     const bounds = element.getBoundingClientRect();
+    if (${requireFullHeading}) {
+      const heading = element.querySelector("[data-folder-drag-handle]")?.getBoundingClientRect();
+      if (!heading || Math.abs(heading.height - bounds.height) > 1 || Math.abs(heading.top - bounds.top) > 1) return null;
+    }
     return { x: Math.round(bounds.x + 130), y: Math.round(bounds.y + bounds.height / 2) };
   })()`);
   const snapshot = () => execute(`return {
@@ -327,8 +331,13 @@ async function scenario(name, spec, source, target, options = {}) {
       assert.equal(expanded, "true", `${name}: the destination must open while still hovering`);
     }
     if (options.nestedHover) {
-      const nested = await point("folder", options.nestedHover);
-      assert.ok(nested, `${name}: the parent reveals its subfolder`);
+      let nested = await point("folder", options.nestedHover, true);
+      // The clipped row's midpoint can become an edge as the heading finishes opening.
+      for (let attempt = 0; !nested && attempt < 25; attempt++) {
+        await sleep(40);
+        nested = await point("folder", options.nestedHover, true);
+      }
+      assert.ok(nested, `${name}: the parent reveals the full subfolder heading`);
       await actions([{ type: "pointerMove", duration: 160, ...nested }, { type: "pause", duration: 850 }]);
       const open = await execute(`return [...document.querySelectorAll("[data-folder-path]")]
         .find(node => node.dataset.folderPath === ${JSON.stringify(options.nestedHover)})
