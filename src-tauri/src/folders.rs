@@ -897,73 +897,30 @@ fn scope_ancestors_match(base: &Path, rel: &str, scope_entries: &[DeleteScopeEnt
     true
 }
 
-fn remove_tree_entries_in_scope(target: &Path, base: &Path, scope_entries: &[DeleteScopeEntry]) -> Result<(), String> {
-    // Remove files/subdirs that are part of confirmed scope, deepest first.
-    // Internal Lyra markers inside in-scope dirs are cleaned to allow directory removal.
-    let mut dirs: Vec<String> = scope_entries.iter().filter(|e| e.kind == "dir").map(|e| e.rel.clone()).collect();
-    dirs.sort_by(|a,b| b.len().cmp(&a.len()).then(b.cmp(a)));
-    let mut files: Vec<String> = scope_entries.iter().filter(|e| e.kind == "file").map(|e| e.rel.clone()).collect();
-    files.sort();
-
-    for rel in files {
-        let expected = scope_entry_for(scope_entries, &rel, "file").ok_or("Missing confirmed file scope")?;
-        if !scope_ancestors_match(base, &rel, scope_entries) {
-            return Err("A confirmed parent folder changed during deletion".into());
-        }
-        let pth = base.join(&rel);
-        match std::fs::symlink_metadata(&pth) {
-            Ok(m) if m.file_type().is_file() => {
-                if !scope_file_matches(expected, &pth, &m) {
-                    return Err("The confirmed file changed during deletion".into());
+fn verify_tree_entries_in_scope(base: &Path, scope_entries: &[DeleteScopeEntry]) -> Result<(), String> {
+    for expected in scope_entries {
+        let path = base.join(&expected.rel);
+        match expected.kind.as_str() {
+            "file" | "marker" => {
+                let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("Cannot inspect confirmed file: {e}"))?;
+                if !meta.file_type().is_file() || !scope_file_matches(expected, &path, &meta) {
+                    return Err("The confirmed file changed before it could be moved to the system trash".into());
                 }
-                std::fs::remove_file(&pth).map_err(|e| format!("Cannot remove confirmed file: {e}"))?;
+                if expected.kind == "file" && !scope_ancestors_match(base, &expected.rel, scope_entries) {
+                    return Err("A confirmed parent folder changed before deletion".into());
+                }
             }
-            Ok(m) if m.file_type().is_symlink() => { return Err("No se pueden eliminar carpetas que contienen enlaces simbólicos".into()); }
-            Ok(_) => return Err("The confirmed file changed type during deletion".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Err("The confirmed file disappeared during deletion".into()),
-            Err(e) => return Err(format!("Cannot inspect file during deletion: {e}")),
+            "dir" | "ancestor" => {
+                if !scope_dir_matches(expected, &path) {
+                    return Err("The confirmed folder changed before it could be moved to the system trash".into());
+                }
+                if expected.kind == "dir" && !scope_ancestors_match(base, &expected.rel, scope_entries) {
+                    return Err("A confirmed parent folder changed before deletion".into());
+                }
+            }
+            _ => return Err("Invalid confirmed deletion scope".into()),
         }
     }
-
-    for rel in dirs {
-        let pth = base.join(&rel);
-        if !scope_ancestors_match(base, &rel, scope_entries) {
-            return Err("A confirmed parent folder changed during deletion".into());
-        }
-        let expected = scope_entry_for(scope_entries, &rel, "dir").ok_or("Missing confirmed folder scope")?;
-        if !scope_dir_matches(expected, &pth) { return Err("The confirmed folder changed during deletion".into()); }
-        for entry in std::fs::read_dir(&pth).map_err(|e| format!("Cannot inspect confirmed folder: {e}"))? {
-            let entry = entry.map_err(|e| e.to_string())?;
-            if entry.file_name() != FOLDER_ID_FILE {
-                return Err("Confirmed folder contains new or changed content".into());
-            }
-        }
-        let marker = pth.join(FOLDER_ID_FILE);
-        let marker_rel = format!("{rel}/{FOLDER_ID_FILE}");
-        match std::fs::symlink_metadata(&marker) {
-            Ok(m) if m.file_type().is_file() => {
-                let expected_marker = scope_entry_for(scope_entries, &marker_rel, "marker")
-                    .ok_or("A new folder marker appeared during deletion")?;
-                if !scope_file_matches(expected_marker, &marker, &m) {
-                    return Err("The confirmed folder marker changed during deletion".into());
-                }
-                std::fs::remove_file(&marker).map_err(|e| format!("Cannot remove folder marker: {e}"))?;
-            }
-            Ok(m) if m.file_type().is_symlink() => return Err("No se pueden eliminar carpetas que contienen enlaces simbólicos".into()),
-            Ok(_) => return Err("The folder marker changed type during deletion".into()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                if scope_entry_for(scope_entries, &marker_rel, "marker").is_some() {
-                    return Err("The confirmed folder marker disappeared during deletion".into());
-                }
-            },
-            Err(e) => return Err(format!("Cannot inspect folder marker: {e}")),
-        }
-        match std::fs::remove_dir(&pth) {
-            Ok(()) => {},
-            Err(e) => return Err(format!("Cannot remove confirmed folder without deleting new content: {e}")),
-        }
-    }
-    if target.exists() { return Err("Confirmed folder still contains content".into()); }
     Ok(())
 }
 
@@ -1009,7 +966,8 @@ pub(crate) fn recover_pending_folder_delete_at(base: &Path) -> Result<(), String
     remove_delete_journal(base)
 }
 
-fn delete_archived_folder_permanently_at(base: &Path, relative_path: &str, expected: Option<DeleteFolderExpected>) -> Result<DeleteFolderResult, String> {
+fn delete_archived_folder_permanently_with<F>(base: &Path, relative_path: &str, expected: Option<DeleteFolderExpected>, send_to_trash: F) -> Result<DeleteFolderResult, String>
+where F: FnOnce(&Path) -> Result<(), String> {
     crate::gdrive::sync::ensure_safe_base_dir(base)?;
     let canonical_base = base.canonicalize().map_err(|e| format!("Cannot inspect notes directory: {e}"))?;
     let base = canonical_base.as_path();
@@ -1076,7 +1034,12 @@ fn delete_archived_folder_permanently_at(base: &Path, relative_path: &str, expec
     write_delete_journal(base, &DeleteJournal { phase: DeletePhase::Deleting, ..journal.clone() })?;
 
     delete_interference_point(&target);
-    remove_tree_entries_in_scope(&target, base, &scope_entries)?;
+    let (_, current_scope) = collect_delete_scope(base, &target, relative_path)?;
+    if delete_scope_fingerprint(&current_scope) != scope_fingerprint {
+        return Err("El contenido de la carpeta cambió antes de moverla a la papelera del sistema. Revisa la información y vuelve a intentarlo.".into());
+    }
+    verify_tree_entries_in_scope(base, &scope_entries)?;
+    send_to_trash(&target)?;
     if target.exists() {
         remove_delete_journal(base)?;
         return Err("El contenido de la carpeta cambió durante la eliminación. Revisa la información y vuelve a intentarlo.".into());
@@ -1092,6 +1055,14 @@ fn delete_archived_folder_permanently_at(base: &Path, relative_path: &str, expec
     remove_delete_journal(base)?;
 
     Ok(DeleteFolderResult { deleted_files: note_paths, deleted_folders, counts })
+}
+
+fn delete_archived_folder_permanently_at(base: &Path, relative_path: &str, expected: Option<DeleteFolderExpected>) -> Result<DeleteFolderResult, String> {
+    #[cfg(test)]
+    let send_to_trash = |path: &Path| std::fs::remove_dir_all(path).map_err(|e| e.to_string());
+    #[cfg(not(test))]
+    let send_to_trash = |path: &Path| trash::delete(path).map_err(|e| format!("Cannot move folder to the system trash: {e}"));
+    delete_archived_folder_permanently_with(base, relative_path, expected, send_to_trash)
 }
 
 #[derive(Deserialize)]
@@ -2976,6 +2947,32 @@ mod tests {
         assert!(!base.join("A/B").exists());
         assert!(base.join("A").is_dir());
         assert_eq!(archived_paths(base).unwrap(), vec!["A".to_string()]);
+    }
+
+    #[test]
+    fn permanently_deleted_archived_folder_is_sent_as_one_tree_to_system_trash() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        create_folder_at(base, "Archived").unwrap();
+        create_folder_at(base, "Archived/Sub").unwrap();
+        std::fs::write(base.join("Archived/one.md"), "one").unwrap();
+        std::fs::write(base.join("Archived/Sub/two.md"), "two").unwrap();
+        set_folder_archived_at(base, "Archived", true).unwrap();
+        let trash = base.join("system-trash");
+        std::fs::create_dir(&trash).unwrap();
+        let trashed_tree = trash.join("Archived");
+
+        let result = delete_archived_folder_permanently_with(base, "Archived", None, |path| {
+            assert_eq!(std::fs::read_to_string(path.join("one.md")).unwrap(), "one");
+            assert_eq!(std::fs::read_to_string(path.join("Sub/two.md")).unwrap(), "two");
+            std::fs::rename(path, &trashed_tree).map_err(|error| error.to_string())
+        }).unwrap();
+
+        assert!(!base.join("Archived").exists());
+        assert_eq!(std::fs::read_to_string(trashed_tree.join("Sub/two.md")).unwrap(), "two");
+        let mut deleted_files = result.deleted_files;
+        deleted_files.sort();
+        assert_eq!(deleted_files, vec!["Archived/Sub/two.md", "Archived/one.md"]);
     }
 
 

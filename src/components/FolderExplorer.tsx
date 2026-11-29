@@ -180,6 +180,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const { setItem } = useStorage();
   const { isDay } = themes();
   const [tempExpanded, setTempExpanded] = useState<Record<string, boolean>>({});
+  const draggedFolderKeyRef = useRef<string | null>(null);
   const [folderDrag, setFolderDrag] = useState(false);
   const [folderHover, setFolderHover] = useState<FolderPlacement | null>(null);
   const [folderEdgePreview, setFolderEdgePreview] = useState<FolderPlacement | null>(null);
@@ -345,6 +346,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   function toggle(path: string) {
     if (searchActive) return;
     const id = path || ROOT_FOLDER_ID;
+    if (draggedFolderKeyRef.current !== null) return;
     const current = (expanded[id] ?? true) || !!tempExpanded[path];
     const nextVal = !current;
     if (path) {
@@ -449,7 +451,6 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         const insertAt = Math.max(0, Math.min(target.index, containerFiles.length));
 
         if (isSameContainer) {
-          if (!(manualOrder || searchStore.getState().sortOption === "manual")) return null;
           const map = freshFileOrder();
           const list = insertFileAtVisibleIndex(containerFiles, insertAt, draggedPath, []);
           applyFileOrder({ ...map, [containerKey]: list });
@@ -497,7 +498,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     }
 
     return null;
-  }, [applyFileOrder, destinationExpansion, freshFileOrder, manualOrder, settleOptimisticMove]);
+  }, [applyFileOrder, destinationExpansion, freshFileOrder, settleOptimisticMove]);
 
   const commitFolderPlacement = async (row: FlatRow, placement: FolderPlacement) => {
     const { oldPath, newPath, parent } = placement;
@@ -613,7 +614,10 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
               const row = findRow();
               if (row) finish(row);
             });
-            const timeout = setTimeout(() => finish(findRow()), 160);
+            // Give the optimistic destination one frame to render. If it is
+            // still absent, start the drop animation from the source row now;
+            // waiting hundreds of milliseconds leaves the overlay frozen.
+            const timeout = setTimeout(() => finish(findRow()), 16);
             stopWaitingForDropRowRef.current = () => finish();
             observer.observe(list, { childList: true, subtree: true, attributes: true, attributeFilter: ["data-explorer-path"] });
           });
@@ -729,6 +733,69 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   useEffect(() => clearFolderTimer, [clearFolderTimer]);
 
   const updateDragExpansion = useCallback((row: HTMLElement | null, targetId?: string) => {
+    const folderDrag = dragRowRef.current?.kind === "folder";
+    if (folderDrag) {
+      const source = dragRowRef.current;
+      const targetFolderId = typeof targetId === "string" && targetId.startsWith("drop-folder:")
+        ? targetId.slice("drop-folder:".length) : null;
+      const target = targetFolderId
+        ? flatRowsRef.current.find(candidate => candidate.id === targetFolderId && candidate.kind === "folder")
+        : null;
+      let retainedHoverId = targetFolderId;
+      if (!target && hoverFolderRef.current) {
+        const hovered = flatRowsRef.current.find(candidate => candidate.id === hoverFolderRef.current && candidate.kind === "folder");
+        const path = row?.dataset.explorerPath;
+        const pointer = dragPointerRef.current;
+        const hoveredHeading = hovered && [...(listRef.current?.children ?? [])].find(node =>
+          (node as HTMLElement).dataset.explorerRowId === hovered.id) as HTMLElement | undefined;
+        const rect = hoveredHeading?.getBoundingClientRect();
+        const pointerOverHeading = Boolean(pointer && rect && pointer.x >= rect.left && pointer.x <= rect.right
+          && pointer.y >= rect.top && pointer.y <= rect.bottom);
+        const isInsideHovered = pointerOverHeading || (hovered?.isRoot
+          ? path === "" || (path !== undefined && isUnderVirtualFolder(orderRef.current, path))
+          : Boolean(hovered && path?.startsWith(`${hovered.path}/`)));
+        if (isInsideHovered) retainedHoverId = hovered?.id ?? null;
+      }
+      const retainedTarget = retainedHoverId === targetFolderId ? target
+        : flatRowsRef.current.find(candidate => candidate.id === retainedHoverId && candidate.kind === "folder");
+      const targetKey = retainedTarget ? retainedTarget.isRoot ? ROOT_FOLDER_ID : retainedTarget.path : null;
+      // While dragging a folder, the tree stays collapsed except for the one
+      // destination whose hover timer has elapsed. Keep the source collapsed
+      // even when the pointer crosses its row.
+      const sourceKey = source?.isRoot ? ROOT_FOLDER_ID : source?.path;
+      const canExpandTarget = Boolean(targetKey && targetKey !== sourceKey);
+      const nextHoverId = canExpandTarget ? retainedHoverId : null;
+      if (hoverFolderRef.current !== nextHoverId) {
+        clearFolderTimer();
+        hoverFolderRef.current = nextHoverId;
+        const ancestors = new Set<string>();
+        let parent = retainedTarget?.parent;
+        while (parent) {
+          if (parent !== sourceKey) ancestors.add(parent);
+          const parentRow = flatRowsRef.current.find(candidate => candidate.kind === "folder"
+            && (candidate.isRoot ? ROOT_FOLDER_ID : candidate.path) === parent);
+          parent = parentRow?.parent ?? "";
+        }
+        setTempExpanded(current => Object.fromEntries(Object.keys(current).map(key => [key, ancestors.has(key)])));
+      }
+      if (!canExpandTarget || !targetKey) return;
+      if (folderTimerRef.current) return;
+      folderTimerRef.current = setTimeout(() => {
+        if (draggedFolderKeyRef.current === targetKey) return;
+        const nextExpanded: Record<string, boolean> = {};
+        let parent = retainedTarget?.parent;
+        while (parent) {
+          if (parent !== sourceKey) nextExpanded[parent] = true;
+          const parentRow = flatRowsRef.current.find(candidate => candidate.kind === "folder"
+            && (candidate.isRoot ? ROOT_FOLDER_ID : candidate.path) === parent);
+          parent = parentRow?.parent ?? "";
+        }
+        nextExpanded[targetKey] = true;
+        setTempExpanded(current => ({ ...current, ...nextExpanded }));
+        folderTimerRef.current = null;
+      }, 500);
+      return;
+    }
     if (!row) {
       const listRect = listRef.current?.getBoundingClientRect();
       const pointer = dragPointerRef.current;
@@ -765,6 +832,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     const key = folder.isRoot ? ROOT_FOLDER_ID : folder.path;
     if (effectiveExpandedRef.current[key] ?? true) return;
     folderTimerRef.current = setTimeout(() => {
+      if (draggedFolderKeyRef.current === key) return;
       setTempExpanded(prev => ({ ...prev, [key]: true }));
       folderTimerRef.current = null;
     }, 500);
@@ -811,17 +879,47 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     if (nextTop !== undefined && nextTop > y && nextTop <= y + FOLDER_SLOT_MARGIN) hit = next;
     const previousAnchor = folderAnchorRef.current;
     const previousPlacement = folderPlacementRef.current;
-    const originalHit = baseRowsRef.current.find(row => row.id === hit?.dataset.explorerRowId);
+    let originalHit = baseRowsRef.current.find(row => row.id === hit?.dataset.explorerRowId);
+    let preserveInside = false;
+    if (previousPlacement?.zone === "inside" && previousAnchor && originalHit) {
+      const previousFolder = baseRowsRef.current.find(row => row.id === previousAnchor.id && row.kind === "folder");
+      const previousPath = previousFolder?.isRoot ? "" : previousFolder?.path;
+      const withinDestination = previousFolder?.isRoot
+        ? originalHit.isRoot || (originalHit.path !== "" && isUnderVirtualFolder(orderRef.current, originalHit.path))
+        : Boolean(previousPath && (originalHit.path === previousPath || originalHit.path.startsWith(`${previousPath}/`)));
+      const hoveringChildFolder = originalHit.kind === "folder" && originalHit.id !== previousFolder?.id
+        && folderDropZone(hit?.getBoundingClientRect(), y) === "inside";
+      if (previousFolder && withinDestination && !hoveringChildFolder) {
+        hit = [...(list?.children ?? [])].find(node => (node as HTMLElement).dataset.explorerRowId === previousAnchor.id) as HTMLElement ?? null;
+        originalHit = previousFolder;
+        preserveInside = true;
+      }
+    }
+    if (previousPlacement?.zone === "inside" && previousAnchor && originalHit?.kind === "file") {
+      const previousFolder = baseRowsRef.current.find(row => row.id === previousAnchor.id && row.kind === "folder");
+      const previousFolderPath = previousFolder?.isRoot ? "" : previousFolder?.path;
+      if (previousFolderPath !== undefined && getFileDirectory(originalHit.path) === previousFolderPath) {
+        const heading = [...(list?.children ?? [])].find(node =>
+          (node as HTMLElement).dataset.explorerRowId === previousAnchor.id) as HTMLElement | undefined;
+        if (heading) {
+          hit = heading;
+          originalHit = previousFolder;
+          preserveInside = true;
+        }
+      }
+    }
     const inVirtualFolder = originalHit?.isRoot || (originalHit?.kind === "file" && getFileDirectory(originalHit.path) === "");
     const originalLocation = inVirtualFolder ? baseRowsRef.current.find(row => row.isRoot)?.parent : originalHit?.path;
     // An edge preview can put the dragged subtree under the pointer. Match by
     // the original row identity so the projected path cannot become a target.
-    if (!scrolled && hit && originalHit && previousAnchor && previousPlacement
-      && (source.isRoot ? inVirtualFolder
-        : originalLocation === source.path || originalLocation?.startsWith(`${source.path}/`))
-      && x >= previousAnchor.bounds.left && x <= previousAnchor.bounds.right
-      && y >= previousAnchor.bounds.top - FOLDER_SLOT_MARGIN && y <= previousAnchor.bounds.bottom) {
-      hit = [...list!.children].find(node => (node as HTMLElement).dataset.explorerRowId === previousAnchor.id) as HTMLElement ?? null;
+    const pointerOverSourceSubtree = source.isRoot ? inVirtualFolder
+      : originalLocation === source.path || originalLocation?.startsWith(`${source.path}/`);
+    const pointerWithinPreviousAnchor = previousAnchor && x >= previousAnchor.bounds.left && x <= previousAnchor.bounds.right
+      && y >= previousAnchor.bounds.top - FOLDER_SLOT_MARGIN && y <= previousAnchor.bounds.bottom;
+    if (!scrolled && hit && originalHit && previousAnchor && previousPlacement && pointerOverSourceSubtree
+      && (previousPlacement.zone === "inside" || pointerWithinPreviousAnchor)) {
+      hit = [...(list?.children ?? [])].find(node => (node as HTMLElement).dataset.explorerRowId === previousAnchor.id) as HTMLElement ?? null;
+      preserveInside ||= previousPlacement.zone === "inside";
     }
     const anchor = baseRowsRef.current.find(row => row.id === hit?.dataset.explorerRowId);
     const liveBounds = hit?.getBoundingClientRect();
@@ -831,12 +929,15 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
       && Math.abs(previousAnchor.bounds.height - liveBounds.height) < 1
       && y >= previousAnchor.bounds.top - FOLDER_SLOT_MARGIN && y <= previousAnchor.bounds.bottom
       ? previousAnchor.bounds : liveBounds;
-    const zone = folderDropZone(bounds, y);
-    const placement = anchor ? placeFolder(baseRowsRef.current, source, anchor, zone) : null;
+    const zone = preserveInside ? "inside" : folderDropZone(bounds, y);
+    // The visible folder heading is a valid inside target even if its stored
+    // expansion was false when this render began; hover expansion is temporary.
+    const placementAnchor = anchor && zone === "inside" ? { ...anchor, open: true } : anchor;
+    const placement = placementAnchor ? placeFolder(baseRowsRef.current, source, placementAnchor, zone) : null;
     folderAnchorRef.current = placement && bounds ? { id: placement.anchorId, bounds } : null;
     // A direct drop can be occupied while a subfolder is still a valid destination.
     const anchorPath = anchor?.isRoot ? anchor.parent : anchor?.path;
-    const canExplore = anchor?.kind === "folder" && anchor.open && anchor.id !== source.id
+    const canExplore = anchor?.kind === "folder" && anchor.id !== source.id
       && (source.isRoot || (anchorPath !== source.path && !anchorPath?.startsWith(`${source.path}/`)));
     const centerTarget = zone === "inside" && canExplore ? folderDropId(anchor.id) : undefined;
     updateDragExpansion(centerTarget ? hit : pointerRow, centerTarget);
@@ -850,12 +951,18 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
 
   function finishFolderDrag(row: FlatRow, cancelled: boolean, nativeEvent?: Event) {
     if (!cancelled && nativeEvent instanceof MouseEvent) updateFolderPointer(nativeEvent.clientX, nativeEvent.clientY);
+    // The pointer has been released. The dragged folder may now regain its
+    // previously stored expansion state as the drop is committed.
+    draggedFolderKeyRef.current = null;
     const selected = folderPlacementRef.current;
     const anchor = baseRowsRef.current.find(candidate => candidate.id === selected?.anchorId);
-    const source = baseRowsRef.current.find(candidate => candidate.id === row.id && candidate.path === row.path);
+    // The live flattened rows omit the source's descendants while it is
+    // intentionally collapsed. Keep the drag-start identity for drop checks.
+    const source = row;
     const listing = fileStore.getState();
-    const candidate = !cancelled && selected && source?.open && anchor
-      ? placeFolder(baseRowsRef.current, source, anchor, selected.zone) : null;
+    const placementAnchor = selected?.zone === "inside" && anchor ? { ...anchor, open: true } : anchor;
+    const candidate = !cancelled && selected && placementAnchor
+      ? placeFolder(baseRowsRef.current, source, placementAnchor, selected.zone) : null;
     const placement = candidate
       && !isPathInArchivedFolder(candidate.oldPath, listing.archivedFolders)
       && !isPathInArchivedFolder(candidate.newPath, listing.archivedFolders)
@@ -1069,15 +1176,21 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         dragPointerRef.current = null;
         if (row?.kind === "folder") {
           folderAnchorRef.current = null;
+          clearFolderTimer();
+          hoverFolderRef.current = null;
           setFolderDrag(true);
+          const key = row.isRoot ? ROOT_FOLDER_ID : row.path;
+          draggedFolderKeyRef.current = key;
+          const allFolderKeys = [ROOT_FOLDER_ID, ...folders];
+          setTempExpanded(Object.fromEntries(allFolderKeys.map(folderKey => [folderKey, false])));
         }
         if (row?.kind === "file") {
           fileFolderRectsRef.current = new Map([...document.querySelectorAll<HTMLElement>("[data-explorer-row-kind='folder']")]
             .map((element): [string, DOMRect] => [element.dataset.explorerRowId ?? "", element.getBoundingClientRect()])
             .filter(([id]) => id !== ""));
         }
-        // La activación real del arrastre convierte el orden visible en orden manual.
-        // Se hace antes de cualquier movimiento para que no exista un fotograma reordenado.
+        // Keep the established same-container reordering behavior while the
+        // visible sort menu continues to omit the internal Manual mode.
         if (row?.kind === "file" && searchStore.getState().sortOption !== "manual") {
           searchStore.getState().setSortOption("manual");
         }

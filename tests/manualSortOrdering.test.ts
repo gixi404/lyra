@@ -145,22 +145,37 @@ test("repeated automatic/manual changes capture the order visible immediately be
   assert.deepEqual(tree.folders.find(folder => folder.path === "B")?.files, ["B/uno.md"]);
 });
 
-test("ListFiles does not apply an automatic order while Manual is selected", () => {
+test("Manual keeps the current visible order for previously saved preferences", () => {
   const source = read("src/components/ListFiles.tsx");
   const sortBlock = source.slice(source.indexOf("const sorted ="), source.indexOf("const matchingRetained"));
   assert.match(sortBlock, /sortOption === "manual"\s*\? filtered/, "Manual must keep the current list order");
   assert.equal(/if \(sortOption === "manual"\)/.test(sortBlock), false, "Manual must not enter an automatic comparator");
 });
 
-test("the explorer switches to Manual only after the drag actually starts", () => {
+test("dragging keeps the established manual order behavior while Manual stays out of the menu", () => {
   const source = read("src/components/FolderExplorer.tsx");
   const dragStart = source.slice(source.indexOf("onDragStart={"), source.indexOf("onDragOver={"));
   const rowLookup = dragStart.indexOf("dragRowRef.current = row ?? null");
-  const switchIndex = dragStart.indexOf('setSortOption("manual")');
   assert.ok(rowLookup > -1, "the drag start must identify the dragged row (file or folder)");
-  assert.ok(switchIndex > rowLookup, "Manual must be selected during onDragStart, not on pointer down");
-  assert.ok(dragStart.includes('searchStore.getState().sortOption !== "manual"'), "already-manual drags must not capture again");
-  assert.ok(source.includes("searchStore.getState().sortOption === \"manual\""), "drop handling must use the live sort criterion");
+  assert.ok(dragStart.includes('setSortOption("manual")'), "file drag must preserve the visible order for reordering");
+  assert.ok(dragStart.includes('searchStore.getState().sortOption !== "manual"'), "capture visible order only when needed");
+  assert.equal(source.includes('if (!(manualOrder || searchStore.getState().sortOption === "manual")) return null;'), false,
+    "same-folder drops must not be blocked by the current sort criterion");
+  assert.match(read("src/components/ModalSort.tsx"), /SORT_OPTIONS[\s\S]*id: "mtime"/);
+  assert.equal(read("src/components/ModalSort.tsx").includes('label: "Manual"'), false, "Manual must not appear in the sort dialog");
+});
+
+test("a folder drag never treats its source as an expandable destination", () => {
+  const source = read("src/components/FolderExplorer.tsx");
+  assert.match(source, /const sourceKey = source\?\.isRoot \? ROOT_FOLDER_ID : source\?\.path/);
+  assert.match(source, /const canExpandTarget = Boolean\(targetKey && targetKey !== sourceKey\)/);
+  assert.match(source, /if \(draggedFolderKeyRef\.current === targetKey\) return;/);
+});
+
+test("clear archived is available for archived folders even when no notes are archived", () => {
+  const source = read("src/components/ListFiles.tsx");
+  assert.match(source, /paperFiles\.length > 0 \|\| archivedFolders\.length > 0/);
+  assert.match(source, /delete_archived_folder_permanently/);
 });
 
 test("Escape cancellation keeps the manual criterion and performs no order change", () => {
@@ -168,4 +183,34 @@ test("Escape cancellation keeps the manual criterion and performs no order chang
   assert.ok(source.includes('if (reason === "cancel" || !target) return null;'), "cancel must not mutate file order");
   const dragEnd = source.slice(source.indexOf("onDragEnd={"), source.indexOf("</DragDropProvider>"));
   assert.equal(dragEnd.includes('setSortOption("mtime")'), false, "cancel must not revert the criterion automatically");
+});
+
+test("folder drag collapses all folders on pickup and allows only a non-source hover target to reopen", () => {
+  const source = read("src/components/FolderExplorer.tsx");
+  const dragStart = source.slice(source.indexOf("onDragStart={"), source.indexOf("onDragMove={"));
+  assert.match(dragStart, /const allFolderKeys = \[ROOT_FOLDER_ID, \.\.\.folders\]/);
+  assert.match(dragStart, /setTempExpanded\(Object\.fromEntries\(allFolderKeys\.map\(folderKey => \[folderKey, false\]\)\)\)/);
+  const folderExpansion = source.slice(source.indexOf("const updateDragExpansion"), source.indexOf("function folderCenterTarget"));
+  assert.match(folderExpansion, /const folderDrag = dragRowRef\.current\?\.kind === "folder"/);
+  assert.match(folderExpansion, /targetKey !== sourceKey/);
+  assert.match(folderExpansion, /folderTimerRef\.current = setTimeout\(\(\) => \{/);
+  assert.match(folderExpansion, /nextExpanded\[targetKey\] = true/);
+  assert.match(folderExpansion, /setTempExpanded\(current => \(\{ \.\.\.current, \.\.\.nextExpanded \}\)\)/);
+  assert.match(source, /if \(draggedFolderKeyRef\.current !== null\) return;/);
+  assert.equal(dragStart.includes('setItem("folderExpanded"'), false, "temporary collapse must not overwrite saved expansion preferences");
+});
+
+test("drop animation does not wait hundreds of milliseconds for the destination row", () => {
+  const source = read("src/components/FolderExplorer.tsx");
+  const animation = source.slice(source.indexOf("const animateDrop ="), source.indexOf("useEffect(() => () => {", source.indexOf("const animateDrop =")));
+  assert.match(animation, /setTimeout\(\(\) => finish\(findRow\(\)\), 16\)/);
+  assert.equal(animation.includes("finish(findRow()), 160"), false);
+});
+
+test("archived header exposes the requested system-trash recovery guidance and clear action", () => {
+  const source = read("src/components/ListFiles.tsx");
+  assert.ok(source.includes("Los archivos eliminados de Lyra pueden recuperarse desde la papelera de tu sistema operativo."));
+  assert.match(source, /Limpiar/);
+  assert.ok(source.includes('onClick={() => setIsEmptyModalOpen(true)}'));
+  assert.ok(source.includes("papelera de tu sistema operativo"));
 });

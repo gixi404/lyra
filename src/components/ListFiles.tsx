@@ -9,6 +9,7 @@ import { configStore } from "../store/configStore.ts";
 import { normalize, notification, themes } from "../utils/helpers.ts";
 import { filterFilesByNormalizedSearch } from "../utils/searchProjection.ts";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { useShallow } from "zustand/react/shallow";
 import { searchStore, type SortOptionId } from "../store/searchStore.ts";
 import { fileStore } from "../store/fileStore.ts";
@@ -16,7 +17,7 @@ import type { Component } from "../utils/types.ts";
 import { AlertCircle } from "lucide-react";
 import { includeRetainedExits, isListPathExiting } from "../utils/listExit.ts";
 import { deleteArchivedBatch } from "../utils/archiveDeletion.ts";
-import { displayNoteLabel, displayNoteSuccessMessage } from "../utils/visibleNames.ts";
+import { displayNoteLabel } from "../utils/visibleNames.ts";
 import { getNecessaryFolderPaths } from "../utils/searchProjection.ts";
 import { getVirtualFolderParent, isUnderVirtualFolder, readFolderOrder } from "../utils/folderTree.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
@@ -24,6 +25,8 @@ import { ancestorsOf } from "../utils/dndExpansion.ts";
 import { isPathInArchivedFolder } from "../utils/archivePathState.ts";
 import { logger } from "../utils/logger.ts";
 import { buildFileOrderFromPaths, registerFileOrderCapture } from "../utils/manualOrder.ts";
+import { cleanupAfterDeletedPaths } from "../utils/deletedPathCleanup.ts";
+import { flushActiveEditors } from "../utils/editorPersistence.ts";
 import { readNoteSortNames, sortNotePaths } from "../utils/noteSort.ts";
 
 const ListFiles = memo(({ arr }: Props): Component => {
@@ -81,8 +84,14 @@ const ListFiles = memo(({ arr }: Props): Component => {
 
   async function handleEmptyArchivedConfirm(): Promise<void> {
     if (fileStore.getState().isEmptyingArchived || fileStore.getState().deletingFiles.length > 0) return;
-    const toDelete = [...paperFiles];
-    if (toDelete.length === 0) return;
+    const folderRoots = archivedFolders.filter(path => !archivedFolders.some(parent =>
+      parent !== path && path.startsWith(`${parent}/`)));
+    const toDelete = paperFiles.filter(path => !folderRoots.some(folder => path.startsWith(`${folder}/`)));
+    if (toDelete.length === 0 && folderRoots.length === 0) return;
+    if (folderRoots.length > 0 && !(await flushActiveEditors())) {
+      notification("error", "No se pudo guardar la nota abierta; los archivados no se eliminaron");
+      return;
+    }
 
     fileStore.getState().setEmptyingArchived(true);
     try {
@@ -96,24 +105,47 @@ const ListFiles = memo(({ arr }: Props): Component => {
         logger.error(`Error al eliminar ${name}:`, error);
       }
 
-      if (deleted.length > 0) {
-        if (failed.length > 0) {
-          notification("error", `Se eliminaron ${deleted.length} de ${toDelete.length} notas archivadas`);
-        } else {
-          notification("success", toDelete.length === 1
-            ? displayNoteSuccessMessage(toDelete[0], "deleted")
-            : "Archivos eliminados permanentemente");
+      const deletedFolders: string[] = [];
+      const failedFolders: { name: string; error: unknown }[] = [];
+      for (const path of folderRoots) {
+        try {
+          const result = await invoke<{ deletedFiles: string[]; deletedFolders: string[] }>(
+            "delete_archived_folder_permanently", { relativePath: path, expected: null },
+          );
+          deletedFolders.push(...result.deletedFolders);
+          cleanupAfterDeletedPaths(result.deletedFolders, result.deletedFiles);
+        } catch (error) {
+          failedFolders.push({ name: path, error });
+          logger.error(`Error al eliminar la carpeta archivada ${path}:`, error);
         }
-        fileStore.getState().scheduleExitAnimation(deleted, () => {
+      }
+      if (deletedFolders.length > 0) {
+        try {
+          const currentArchivedFolders = await invoke<string[]>("list_archived_folders");
+          fileStore.getState().setArchivedFolders(currentArchivedFolders);
+        } catch (error) {
+          logger.error("Error al actualizar las carpetas archivadas:", error);
+        }
+      }
+
+      const failedCount = failed.length + failedFolders.length;
+      const totalDeleted = deleted.length + deletedFolders.length;
+      if (totalDeleted > 0) {
+        if (failedCount > 0) {
+          notification("error", `Se eliminaron ${totalDeleted} de ${toDelete.length + folderRoots.length} elementos archivados`);
+        } else {
+          notification("success", "Elementos archivados enviados a la papelera del sistema");
+        }
+        if (deleted.length > 0) fileStore.getState().scheduleExitAnimation(deleted, () => {
           for (const fileName of deleted) {
             removeFileFromList(fileName);
           }
           editedFile();
         });
-      } else if (failed.length > 0) {
-        notification("error", toDelete.length === 1
+      } else if (failedCount > 0) {
+        notification("error", toDelete.length === 1 && folderRoots.length === 0
           ? `No se pudo eliminar ${displayNoteLabel(toDelete[0])}`
-          : "No se pudo eliminar ninguna nota archivada");
+          : "No se pudo eliminar ningún elemento archivado");
       }
     } finally {
       fileStore.getState().setEmptyingArchived(false);
@@ -275,14 +307,14 @@ const ListFiles = memo(({ arr }: Props): Component => {
                       ? "text-neutral-400 hover:text-neutral-600 focus-visible:text-neutral-700 focus-visible:ring-neutral-400"
                       : "text-zinc-500 hover:text-zinc-300 focus-visible:text-zinc-200 focus-visible:ring-zinc-600"
                   }`}
-                  aria-label="Información sobre la papelera de Google Drive para archivos archivados"
-                  aria-describedby="archived-gdrive-tooltip"
+                  aria-label="Información sobre los archivos eliminados de Lyra"
+                  aria-describedby="archived-delete-tooltip"
                 >
                   <AlertCircle className="w-3.5 h-3.5" />
                 </button>
                 {showTooltip && (
                   <div
-                    id="archived-gdrive-tooltip"
+                    id="archived-delete-tooltip"
                     role="tooltip"
                     style={{
                       backgroundColor: isDay ? "#ffffff" : "#18181b",
@@ -293,13 +325,13 @@ const ListFiles = memo(({ arr }: Props): Component => {
                         : "border-zinc-700 text-zinc-300 shadow-2xl shadow-black/80"
                     }`}
                   >
-                    Los archivos eliminados de Archivados pueden recuperarse durante un máximo de 30 días desde la papelera de Google Drive, siempre y cuando hayas conectado previamente tu cuenta.
+                    Los archivos eliminados de Lyra pueden recuperarse desde la papelera de tu sistema operativo.
                   </div>
                 )}
               </div>
             </div>
             <div className="flex items-center gap-x-3">
-              {/* {paperIsOpen && visibleFilesCount > 0 && (
+              {paperIsOpen && (paperFiles.length > 0 || archivedFolders.length > 0) && (
                 <button
                   type="button"
                   onClick={() => setIsEmptyModalOpen(true)}
@@ -315,9 +347,9 @@ const ListFiles = memo(({ arr }: Props): Component => {
                   } disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100`}
                   title="Vaciar todos los archivos archivados"
                 >
-                  Vaciar
+                  Limpiar
                 </button>
-              )} */}
+              )}
               <span
                 className="font-mono text-[11px] font-semibold tracking-widest pr-1.5"
               >
@@ -352,9 +384,9 @@ const ListFiles = memo(({ arr }: Props): Component => {
         isOpen={isEmptyModalOpen}
         onClose={() => { if (!deletionBusy) setIsEmptyModalOpen(false); }}
         onConfirm={handleEmptyArchivedConfirm}
-        title="¿Vaciar todos los archivados?"
-        description="Esta acción eliminará de forma permanente todos los archivos archivados. No se podrá deshacer."
-        confirmText="Vaciar todo"
+        title="¿Limpiar los archivados?"
+        description="Los archivos y carpetas archivados se quitarán de Lyra y se enviarán a la papelera de tu sistema operativo, desde donde podrás recuperarlos."
+        confirmText="Limpiar"
         cancelText="Cancelar"
         variant="danger"
         busy={deletionBusy}

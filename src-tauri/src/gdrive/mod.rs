@@ -238,9 +238,15 @@ where F: FnOnce(&std::path::Path) -> std::io::Result<()> {
         recover_local_delete_at(lyra_dir)?;
         return Err("The note content changed while staging local deletion".into());
     }
-    if let Err(e) = remove(&staged) {
+    crate::folders::rename_folder_no_replace(&staged, local_file_path)
+        .map_err(|e| format!("Cannot prepare note for the system trash: {e}"))?;
+    if !crate::local_identity::same_physical(local_file_path, &anchor)? {
         recover_local_delete_at(lyra_dir)?;
-        return Err(format!("No se pudo eliminar el archivo local: {e}"));
+        return Err("The note changed before it could be moved to the system trash".into());
+    }
+    if let Err(e) = remove(local_file_path) {
+        recover_local_delete_at(lyra_dir)?;
+        return Err(format!("No se pudo enviar el archivo a la papelera del sistema: {e}"));
     }
     local_delete_fault_point("after_physical")?;
     recover_local_delete_at(lyra_dir)
@@ -554,7 +560,9 @@ pub async fn gdrive_delete_file(app: tauri::AppHandle, file_name: String) -> Res
         // Sincronización remota deshabilitada: solo borrado local y retiro de identidad/procedencia.
         // No se crean tombstones ni se realizan operaciones remotas, incluso con estado persistido.
         let _guard = sync::MANIFEST_LOCK.lock().await;
-        return delete_local_note_at(&lyra_dir, &file_name, &local_file_path, |path| std::fs::remove_file(path));
+        return delete_local_note_at(&lyra_dir, &file_name, &local_file_path, |path| {
+            trash::delete(path).map_err(|error| std::io::Error::other(error.to_string()))
+        });
     }
 
     let remote_deletion = {
@@ -604,7 +612,7 @@ pub async fn gdrive_delete_file(app: tauri::AppHandle, file_name: String) -> Res
 
         // 5. Eliminar el archivo local del disco
         if local_file_path.exists() {
-            if let Err(e) = std::fs::remove_file(&local_file_path) {
+            if let Err(e) = trash::delete(&local_file_path) {
                 // ROLLBACK: si falla la eliminación física local, revertir el manifiesto inmediatamente
                 #[cfg(debug_assertions)]
                 eprintln!("[gdrive_delete_file] Error eliminando '{}': {e}. Revertiendo tombstone en manifiesto...", local_file_path.display());
@@ -617,7 +625,7 @@ pub async fn gdrive_delete_file(app: tauri::AppHandle, file_name: String) -> Res
                     eprintln!("[gdrive_delete_file] Error al persistir el rollback del manifiesto: {save_err}");
                     return Err(format!("No se pudo eliminar el archivo local ({e}) y falló el guardado del rollback: {save_err}"));
                 }
-                return Err(format!("No se pudo eliminar el archivo local: {e}"));
+                return Err(format!("No se pudo enviar el archivo a la papelera del sistema: {e}"));
             }
         }
 
@@ -1107,7 +1115,11 @@ mod disabled_release_tests {
         assert!(!REMOTE_SYNC_ENABLED);
         {
             let _guard = sync::MANIFEST_LOCK.lock().await;
-            delete_local_note_at(lyra_dir, file_name, &local_path, |path| fs::remove_file(path)).unwrap();
+            delete_local_note_at(lyra_dir, file_name, &local_path, |path| {
+                assert_eq!(path.file_name().and_then(|name| name.to_str()), Some(file_name),
+                    "the system trash must receive the original visible filename");
+                fs::remove_file(path)
+            }).unwrap();
         }
 
         assert!(!local_path.exists(), "el archivo local debe eliminarse");

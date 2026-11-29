@@ -30,6 +30,17 @@ test("folder center and edges resolve the parent and sibling slot from the ancho
   ]);
 });
 
+test("folder can be dropped inside a collapsed destination", () => {
+  const rows = flattenVisible(buildFolderTree(["A", "A/Sub", "B", "B/Sub"], []), {
+    A: false,
+    B: false,
+  });
+  const source = rows.find(row => row.path === "A")!;
+  const collapsedDestination = rows.find(row => row.path === "B")!;
+  assert.equal(rows.find(row => row.path === "B/Sub")?.open, false);
+  assert.equal(placeFolder(rows, source, collapsedDestination, "inside")?.newPath, "B/A");
+});
+
 test("physical Lyra can be moved while cycles and occupied paths are rejected", () => {
   const rows = flattenVisible(buildFolderTree(["Lyra", "Lyra/Sub", "Relatos", "Relatos/Archivo"],
     ["Relatos/Lyra"]), {});

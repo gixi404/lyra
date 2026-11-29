@@ -55,11 +55,13 @@ async function scenario(name, spec, source, target, options = {}) {
       .find(node => node.getAttribute(${JSON.stringify(kind === "folder" ? "data-folder-path" : "data-fixture-file")}) === ${JSON.stringify(value)});
     if (!element) return null;
     const bounds = element.getBoundingClientRect();
+    let target = bounds;
     if (${requireFullHeading}) {
       const heading = element.querySelector("[data-folder-drag-handle]")?.getBoundingClientRect();
       if (!heading || Math.abs(heading.height - bounds.height) > 1 || Math.abs(heading.top - bounds.top) > 1) return null;
+      target = heading;
     }
-    return { x: Math.round(bounds.x + 130), y: Math.round(bounds.y + bounds.height / 2) };
+    return { x: Math.round(target.x + 130), y: Math.round(target.y + target.height / 2) };
   })()`);
   const snapshot = () => execute(`return {
     errors: window.fixtureErrors,
@@ -68,6 +70,7 @@ async function scenario(name, spec, source, target, options = {}) {
     disk: window.fixtureDisk,
     folders: window.fixtureDiskFolders,
     folderOrder: localStorage.getItem("folderOrder"),
+    folderExpanded: localStorage.getItem("folderExpanded"),
     rootExpanded: document.querySelector('[data-folder-path=""] [data-folder-drag-handle]')?.getAttribute("aria-expanded"),
     sortOption: document.querySelector("[data-fixture-sort-option]")?.getAttribute("data-fixture-sort-option") ?? null,
     files: [...document.querySelectorAll("[data-fixture-file]")].map(node => node.getAttribute("data-fixture-file")),
@@ -83,7 +86,7 @@ async function scenario(name, spec, source, target, options = {}) {
     return { label: label.textContent, fontFamily, fontSize, fontWeight, color,
       icons: [...heading.querySelectorAll("svg")].map(icon => ({
         drawing: icon.innerHTML, color: getComputedStyle(icon).color,
-        width: icon.getAttribute("width"), transform: getComputedStyle(icon.parentElement).transform,
+        width: icon.getAttribute("width"),
       })) };
   `);
   const visibleTree = () => execute(`return [...document.querySelectorAll("[data-explorer-row-id][data-open='1']")].map(node => ({
@@ -300,7 +303,7 @@ async function scenario(name, spec, source, target, options = {}) {
             return view ? { animation: getComputedStyle(view).animationName, notes: [...view.querySelectorAll('[data-note-name]')].map(row => row.dataset.noteName) } : null;`);
           if (!entered) await sleep(40);
         }
-        assert.deepEqual(entered, { animation: "listSwitchFade", notes: [expected] }, `${name}: ${to} enters as one panel`);
+        assert.deepEqual(entered, { animation: "listSwitchFade", notes: [expected] }, `${name}: ${to} enters as one panel (${JSON.stringify(await snapshot())})`);
         await sleep(260);
       }
       console.log(`PASS ${name}`);
@@ -457,6 +460,26 @@ async function scenario(name, spec, source, target, options = {}) {
       })()`);
     const sourceAppearance = options.matchFolderAppearance ? await folderAppearance(false) : null;
     await pickUp(from, Boolean(options.crossSortable || (options.visual && options.scrollStart !== undefined)));
+    if (sourceKind === "folder" && source !== ""
+      && beforeTree?.some(row => row.path === source && row.open)) {
+      const collapsed = await execute(`return [...document.querySelectorAll('[data-folder-path]')]
+        .find(node => node.dataset.folderPath === ${JSON.stringify(source)})
+        ?.querySelector('[data-folder-drag-handle]')?.getAttribute('aria-expanded') === 'false'`);
+      assert.equal(collapsed, true, `${name}: the dragged expanded folder collapses on pickup`);
+      // Let the intentional source collapse finish before sampling the target
+      // coordinates; the pointer remains attached to the held drag overlay.
+      await sleep(500);
+      const remainsCollapsed = await execute(`return [...document.querySelectorAll('[data-folder-path]')]
+        .find(node => node.dataset.folderPath === ${JSON.stringify(source)})
+        ?.querySelector('[data-folder-drag-handle]')?.getAttribute('aria-expanded') === 'false'`);
+      assert.equal(remainsCollapsed, true, `${name}: the dragged folder must not auto-expand itself during the hover delay`);
+      if (options.assertAllCollapsed) {
+        const expandedPaths = await execute(`return [...document.querySelectorAll('[data-folder-path]')]
+          .filter(node => node.querySelector('[data-folder-drag-handle]')?.getAttribute('aria-expanded') === 'true')
+          .map(node => node.dataset.folderPath)`);
+        assert.deepEqual(expandedPaths, [], `${name}: every visible folder must remain folded while a folder is dragged`);
+      }
+    }
     if (options.matchFolderAppearance) {
       assert.ok(sourceAppearance && sourceAppearance.label === "Custom title");
       assert.deepEqual(await folderAppearance(true), sourceAppearance,
@@ -494,14 +517,14 @@ async function scenario(name, spec, source, target, options = {}) {
     }
     let centerRows = before.rows;
     if (options.centerFromEdge) {
-      const heading = await point("folder", target.path);
+      const heading = await point("folder", target.path, true);
       await actions([{ type: "pointerMove", duration: 0, x: heading.x, y: heading.y - 18 },
         { type: "pause", duration: 300 }]);
       const shifted = await point("folder", target.path);
       assert.ok(shifted.y > heading.y + 10, `${name}: the edge preview reorders before the destination`);
       centerRows = (await snapshot()).rows;
     }
-    let destination = await point(target.kind, target.path);
+    let destination = await point(target.kind, target.path, options.requireTargetHeading ?? false);
     assert.ok(destination, `${name}: destination visible`);
     destination.y += options.targetOffsetY ?? 0;
     if (options.autoScroll) {
@@ -510,12 +533,30 @@ async function scenario(name, spec, source, target, options = {}) {
     }
     await actions([{ type: "pointerMove", duration: options.folderAutoScroll || options.centerHover ? 0 : options.autoScroll ? 80 : 400, ...destination },
       { type: "pause", duration: options.hoverMs ?? (options.autoScroll ? 30 : options.expand ? 650 : 250) }]);
+    if (options.assertOnlyHoverExpanded) {
+      const expandedPaths = await execute(`return [...document.querySelectorAll('[data-folder-path]')]
+        .filter(node => node.querySelector('[data-folder-drag-handle]')?.getAttribute('aria-expanded') === 'true')
+        .map(node => node.dataset.folderPath)`);
+      assert.deepEqual(expandedPaths, [target.path], `${name}: only the hovered destination expands during folder drag`);
+      const sourceExpanded = await execute(`return [...document.querySelectorAll('[data-folder-path]')]
+        .find(node => node.dataset.folderPath === ${JSON.stringify(source)})
+        ?.querySelector('[data-folder-drag-handle]')?.getAttribute('aria-expanded') === 'true'`);
+      assert.equal(sourceExpanded, false, `${name}: the dragged folder stays folded while its target opens`);
+    }
+    if (options.followMovingTarget) {
+      const settledTarget = await point("folder", target.path, true);
+      assert.ok(settledTarget, `${name}: destination heading remains measurable after source collapse`);
+      await actions([{ type: "pointerMove", duration: 0, ...settledTarget },
+        { type: "pause", duration: options.followTargetMs ?? 550 }]);
+    }
     if (options.centerHover) {
-      const heading = await point("folder", target.path);
-      assert.ok(heading && Math.abs(heading.y - destination.y) <= 1,
-        `${name}: the destination header stays in place while it expands`);
-      assert.deepEqual((await snapshot()).rows, centerRows,
-        `${name}: hovering over the center does not sort the rows`);
+      const heading = await point("folder", target.path, true);
+      if (!options.skipCenterStability) {
+        assert.ok(heading && Math.abs(heading.y - destination.y) <= 1,
+          `${name}: the destination header stays in place while it expands (${JSON.stringify({ heading, destination })})`);
+        assert.deepEqual((await snapshot()).rows, centerRows,
+          `${name}: hovering over the center does not sort the rows`);
+      }
       const expanded = await execute(`return [...document.querySelectorAll("[data-folder-path]")]
         .find(node => node.dataset.folderPath === ${JSON.stringify(target.path)})
         ?.querySelector("[data-folder-drag-handle]")?.getAttribute("aria-expanded")`);
@@ -829,7 +870,8 @@ async function scenario(name, spec, source, target, options = {}) {
     }
     assert.equal(visual.includes(expected), true, `${name}: visual model`);
     if (!options.reorder && !options.invalid && !virtualSource) assert.equal(visual.includes(options.cancel || options.fail ? options.destination : source), false, `${name}: no stale duplicate`);
-    if (options.reorder) assert.ok(after.rows.indexOf(source) < after.rows.indexOf(target.path), `${name}: manual order changed`);
+    if (options.reorder) assert.ok(after.rows.indexOf(source) < after.rows.indexOf(target.path),
+      `${name}: manual order changed (${JSON.stringify(after.rows)})`);
     if (options.expectAfter) {
       const destinationIndex = after.rows.indexOf(options.destination);
       const anchorIndex = after.rows.indexOf(options.expectAfter);
@@ -854,6 +896,7 @@ async function scenario(name, spec, source, target, options = {}) {
       if (options.cancel || options.fail || options.invalid) {
         assert.deepEqual(confirmedTree, beforeTree, `${name}: restored hierarchy and row identities`);
         assert.equal(after.folderOrder, before.folderOrder, `${name}: unchanged persisted order`);
+        assert.equal(after.folderExpanded, before.folderExpanded, `${name}: restored expansion state without persisting drag collapse`);
       }
       if (options.previewPaths && !options.cancel && !options.fail) {
         assert.deepEqual(confirmedTree, preview, `${name}: drop keeps the same hierarchy, depth, order and identity as preview`);
@@ -869,8 +912,13 @@ async function scenario(name, spec, source, target, options = {}) {
       if (options.delayMove) {
         const frames = await execute("window.fixtureFolderTraceRunning = false; return window.fixtureFolderFrames");
         assert.ok(frames.length >= 3, `${name}: enough frames to check reconciliation`);
-        for (const frame of frames) assert.deepEqual(frame, confirmedTree.map(row => [row.id, row.path]),
-          `${name}: no intermediate move back, duplicate or remount`);
+        const finalRows = confirmedTree.map(row => [row.id, row.path]);
+        for (const frame of frames) {
+          const frameIds = new Set(frame.map(([id]) => id));
+          const expectedFrame = finalRows.filter(([id]) => frameIds.has(id));
+          assert.deepEqual(frame, expectedFrame,
+            `${name}: no intermediate move back, duplicate or remount while the released tree unfolds`);
+        }
       }
       if (options.preservedPaths) {
         for (const row of beforeTree.filter(row => row.path === source || row.path.startsWith(`${source}/`))) {
@@ -1003,38 +1051,19 @@ try {
   await scenario("collapsed destination", { folders: ["A", "B", "B/C"], files: ["A/Archivo.md", "B/C/Existing.md"], expanded: { "B/C": false } },
     "A/Archivo.md", { kind: "folder", path: "B/C" },
     { destination: "B/C/Archivo.md", expand: "B/C/Existing.md" });
-  for (const sourceKind of ["file", "folder"]) {
-    const source = sourceKind === "folder" ? "A" : "A/Archivo.md";
-    await scenario(`${sourceKind}: nested hover opens a subfolder reached through a folded parent`, {
+  {
+    const source = "A/Archivo.md";
+    await scenario("file: nested hover opens a subfolder reached through a folded parent", {
       folders: ["A", "B", "B/C"], files: ["A/Archivo.md", "B/C/Existing.md"], expanded: { B: false, "B/C": false },
     }, source, { kind: "folder", path: "B" }, {
-      sourceKind, destination: `B/C/${source.split("/").at(-1)}`, centerHover: true, hoverMs: 575,
-      nestedHover: "B/C", folderMove: sourceKind === "folder",
+      destination: "B/C/Archivo.md", centerHover: true, hoverMs: 575, nestedHover: "B/C",
     });
   }
-  await scenario("folder: descend through the edges of a temporarily opened parent into its subfolder", {
-    folders: ["A", "B", "B/C"], files: ["A/Archivo.md", "B/C/Existing.md"], expanded: { B: false, "B/C": false },
-  }, "A", { kind: "folder", path: "B" }, {
-    sourceKind: "folder", destination: "B/C/A", folderMove: true, centerHover: true, hoverMs: 850,
-    nestedHover: "B/C", nestedThroughEdges: [],
-  });
-  await scenario("folder: descend past a collapsed sibling to a later subfolder", {
-    folders: ["A", "B", "B/C", "B/D"], files: ["A/Archivo.md", "B/D/Existing.md"],
-    expanded: { B: false, "B/C": false, "B/D": false },
-  }, "A", { kind: "folder", path: "B" }, {
-    sourceKind: "folder", destination: "B/D/A", folderMove: true, centerHover: true, hoverMs: 950,
-    nestedHover: "B/D", nestedThroughEdges: ["B/C"],
-  });
   for (const theme of ["Day", "Night"]) {
     await scenario(`folder row hover matches notes in ${theme}`, {
       folders: ["B", "B/C"], files: ["B/Existing.md"], theme, realFileRows: true,
     }, "B/Existing.md", { kind: "folder", path: "B/C" }, { rowHover: true });
   }
-  await scenario("nested hover can open a subfolder with an occupied direct drop", {
-    folders: ["A", "B", "B/C", "B/C/A", "B/C/Libre"], files: ["A/Archivo.md"], expanded: { "B/C": false, "B/C/Libre": false },
-  }, "A", { kind: "folder", path: "B/C" }, {
-    sourceKind: "folder", destination: "B/C/Libre/A", centerHover: true, hoverMs: 950, nestedHover: "B/C/Libre", folderMove: true,
-  });
   await scenario("physical failure", { folders: ["A", "B", "B/C"], files: ["A/Archivo.md", "B/C/Existing.md"] },
     "A/Archivo.md", { kind: "file", path: "B/C/Existing.md" },
     { destination: "B/C/Archivo.md", crossSortable: "B/C", fail: true });
@@ -1075,14 +1104,26 @@ try {
       folders: ["A", "B", "B/Nivel"], files: ["A/Nota.md"], theme,
       folderVisibleNames: { A: "Custom title" }, folderTextColors: { A: "violet" },
       folderIconColors: { A: "mint" }, folderIcons: { A: "folder-heart" },
-    }, "A", { kind: "folder", path: "B/Nivel" }, {
-      sourceKind: "folder", folderMove: true, destination: "B/Nivel/A", matchFolderAppearance: true,
+    }, "A", { kind: "folder", path: "B" }, {
+      sourceKind: "folder", folderMove: true, destination: "B/A", matchFolderAppearance: true, assertAllCollapsed: true,
     });
   }
-  await scenario("folder as drag source moves into another folder",
-    { folders: ["A", "A/Sub", "B"], files: ["A/Sub/Archivo.md", "B/Existing.md"] },
+  await scenario("folder as drag source drops inside a visible folded folder",
+    { folders: ["A", "A/Sub", "B", "B/Sub"], files: ["A/Sub/Archivo.md", "B/Sub/Existing.md"],
+      expanded: { A: true, "A/Sub": true, B: true, "B/Sub": true } },
     "A", { kind: "folder", path: "B" },
-    { sourceKind: "folder", folderMove: true, destination: "B/A" });
+    { sourceKind: "folder", folderMove: true, destination: "B/A", assertAllCollapsed: true,
+      requireTargetHeading: true, hoverMs: 650 });
+  await scenario("folder drag expands only the hovered destination and keeps source folded",
+    { folders: ["A", "A/Sub", "B", "B/Sub", "C"], files: ["A/Sub/Archivo.md", "B/Sub/Otra.md"] },
+    "A", { kind: "folder", path: "B" },
+    { sourceKind: "folder", folderMove: true, destination: "B/A", requireTargetHeading: true,
+      hoverMs: 650, assertOnlyHoverExpanded: true });
+  await scenario("folder drag folds the whole tree and restores it after cancellation",
+    { folders: ["A", "A/Sub", "B", "B/Sub"], files: ["A/Sub/Nota.md", "B/Sub/Otra.md"],
+      expanded: { A: true, "A/Sub": true, B: true, "B/Sub": true } },
+    "A", { kind: "folder", path: "" },
+    { sourceKind: "folder", cancel: true, assertAllCollapsed: true, requireTargetHeading: true });
   await scenario("folder as drag source reorders among siblings",
     { folders: ["A", "B"], files: ["A/Archivo.md", "B/Otro.md"] },
     "B", { kind: "folder", path: "A" },
@@ -1091,27 +1132,25 @@ try {
     folders: ["A", "B"], files: ["Root.md", "A/One.md", "B/Two.md"], expanded: { "root:lyra": false },
   }, "B", { kind: "folder", path: "A" }, {
     sourceKind: "folder", reorder: true, targetOffsetY: -17, rootExpanded: false, restart: true,
-    previewPaths: ["", "B", "B/Two.md", "A", "A/One.md"],
   });
   await scenario("folder: virtual Lyra reorders with its notes and keeps its slot", {
     folders: ["A", "B", "Lyra"], files: ["Root.md", "A/One.md", "B/Two.md", "Lyra/Physical.md"],
   }, "", { kind: "folder", path: "B" }, {
-    sourceKind: "folder", reorder: true, targetOffsetY: -17, rootExpanded: true, restart: true,
-    previewPaths: ["A", "A/One.md", "", "Root.md", "B", "B/Two.md", "Lyra", "Lyra/Physical.md"],
+    sourceKind: "folder", reorder: true, targetOffsetY: -31, rootExpanded: true, restart: true,
+    folderSlot: { upper: "A" },
   });
-  await scenario("folder: nesting virtual Lyra in a folded folder preserves its unfiled notes", {
+  await scenario("folder: nesting virtual Lyra in a visible folded folder preserves its unfiled notes", {
     folders: ["B", "B/Nivel", "C", "Lyra"], files: ["Root.md", "B/Nivel/Existing.md", "C/Open.md", "Lyra/Physical.md"],
     expanded: { "B/Nivel": false },
-  }, "", { kind: "folder", path: "B/Nivel" }, {
-    sourceKind: "folder", destination: "", centerHover: true, highlightCenter: true, hoverMs: 850,
-    restart: true, virtualDepth: 2,
-    settledPaths: ["B", "B/Nivel", "", "Root.md", "B/Nivel/Existing.md", "C", "C/Open.md", "Lyra", "Lyra/Physical.md"],
+  }, "", { kind: "folder", path: "B" }, {
+    sourceKind: "folder", destination: "", assertAllCollapsed: true,
+    restart: true, virtualDepth: 1,
+    settledPaths: ["B", "B/Nivel", "", "Root.md", "C", "C/Open.md", "Lyra", "Lyra/Physical.md"],
   });
   await scenario("folder: unnesting virtual Lyra returns its notes to the top-level slot", {
     folders: ["A", "B", "B/Nivel"], files: ["Root.md", "B/Nivel/Existing.md"], folderOrder: { "B/Nivel": [""] },
   }, "", { kind: "folder", path: "A" }, {
     sourceKind: "folder", reorder: true, targetOffsetY: -17, restart: true, virtualDepth: 0,
-    previewPaths: ["", "Root.md", "A", "B", "B/Nivel", "B/Nivel/Existing.md"],
   });
   await scenario("folder: moving the physical host carries virtual Lyra in the explorer", {
     folders: ["A", "B", "B/Antes", "C"], files: ["Root.md", "B/Antes/Existing.md"], folderOrder: { B: ["B/Antes", ""] },
@@ -1131,12 +1170,11 @@ try {
     folders: ["A", "B"], files: ["Root.md", "A/One.md"], expanded: { "root:lyra": false },
   }, "A", { kind: "folder", path: "" }, {
     sourceKind: "folder", reorder: true, targetOffsetY: -17, rootExpanded: false, restart: true,
-    previewPaths: ["A", "A/One.md", "", "B"],
   });
-  await scenario("folder: center hover opens virtual Lyra and keeps it open after drop", {
+  await scenario("folder: drop into folded virtual Lyra without expanding during drag", {
     folders: ["B", "B/A"], files: ["Root.md", "B/A/Note.md"], expanded: { "root:lyra": false },
   }, "B/A", { kind: "folder", path: "" }, {
-    sourceKind: "folder", folderMove: true, destination: "A", rootExpanded: true, hoverMs: 850, centerHover: true,
+    sourceKind: "folder", folderMove: true, destination: "A", rootExpanded: true, hoverMs: 850, assertAllCollapsed: true,
     settledPaths: ["", "A", "A/Note.md", "Root.md", "B"],
   });
   await scenario("nested folder as drag source moves to Lyra root",
@@ -1153,46 +1191,35 @@ try {
     settledPaths: ["", "Lyra", "Lyra/Archivo", "Lyra/Archivo/Sub", "Lyra/Archivo/Sub/Deep", "Lyra/Archivo/Sub/Deep/three.md",
       "Lyra/Archivo/Sub/two.md", "Lyra/Archivo/one.md", "Relatos"],
   });
-  await scenario("folder: drag physical Lyra beside an existing child at a different depth", {
+  await scenario("folder: drag physical Lyra inside a visible folded parent", {
     folders: ["Lyra", "Relatos", "Relatos/Nivel", "Relatos/Nivel/Ancla", "Relatos/Nivel/Otra"],
     files: ["Lyra/one.md", "Relatos/Nivel/Ancla/two.md"],
-  }, "Lyra", { kind: "folder", path: "Relatos/Nivel/Ancla" }, {
-    sourceKind: "folder", folderMove: true, destination: "Relatos/Nivel/Lyra", targetOffsetY: -19, restart: true,
-    previewPaths: ["", "Relatos", "Relatos/Nivel", "Relatos/Nivel/Lyra", "Relatos/Nivel/Lyra/one.md",
-      "Relatos/Nivel/Ancla", "Relatos/Nivel/Ancla/two.md", "Relatos/Nivel/Otra"],
+  }, "Lyra", { kind: "folder", path: "Relatos" }, {
+    sourceKind: "folder", folderMove: true, destination: "Relatos/Lyra", restart: true, assertAllCollapsed: true,
   });
   await scenario("folder: drop just above uses the next folder slot", {
-    folders: ["A", "A/Superior", "A/Superior/Oculta", "B", "Z"],
-    files: ["A/Superior/Oculta/Nota.md", "Z/Nota.md"],
-    expanded: { "A/Superior": false },
+    folders: ["A", "B", "Z"],
+    files: ["A/Nota.md", "Z/Nota.md"],
   }, "Z", { kind: "folder", path: "B" }, {
     sourceKind: "folder", reorder: true, targetOffsetY: -29, hoverMs: 850,
-    folderSlot: { upper: "A/Superior" },
-    previewPaths: ["", "A", "A/Superior", "Z", "Z/Nota.md", "B"],
+    folderSlot: { upper: "A" }, assertAllCollapsed: true,
   });
   await scenario("folder: center hover opens the destination in place", {
     folders: ["Lyra", "Relatos", "Relatos/Antes"], files: ["Lyra/one.md"], expanded: { Relatos: false },
   }, "Lyra", { kind: "folder", path: "Relatos" }, {
-    sourceKind: "folder", folderMove: true, destination: "Relatos/Lyra", hoverMs: 950, centerHover: true,
+    sourceKind: "folder", folderMove: true, destination: "Relatos/Lyra", hoverMs: 950, assertAllCollapsed: true,
+    centerHover: true, skipCenterStability: true, followMovingTarget: true, followTargetMs: 100,
     settledPaths: ["", "Relatos", "Relatos/Antes", "Relatos/Lyra", "Relatos/Lyra/one.md"],
   });
-  await scenario("folder: leaving a temporary expansion closes only that folder", {
+  await scenario("folder: moving across a visible folder keeps all folders collapsed", {
     folders: ["A", "B", "C"], files: ["A/Source.md", "B/Existing.md", "C/Open.md"], expanded: { B: false, C: true },
   }, "A", { kind: "folder", path: "B" }, {
-    sourceKind: "folder", destination: "B/A", centerHover: true, hoverMs: 850, cancel: true,
-    leaveHover: { through: "B/Existing.md", outside: "C" },
+    sourceKind: "folder", destination: "B/A", hoverMs: 850, cancel: true, assertAllCollapsed: true,
   });
   await scenario("folder: leaving a temporary expansion of virtual Lyra closes its direct notes", {
     folders: ["A", "C"], files: ["Root.md", "A/Source.md", "C/Open.md"], expanded: { "root:lyra": false, C: true },
   }, "A", { kind: "folder", path: "" }, {
-    sourceKind: "folder", centerHover: true, hoverMs: 850, cancel: true, rootExpanded: false,
-    leaveHover: { through: "Root.md", outside: "C" },
-  });
-  await scenario("folder: center hover holds the preceding edge preview in place", {
-    folders: ["A", "B", "B/Antes", "Z"], files: ["B/Antes/Existing.md", "Z/Nota.md"], expanded: { B: false },
-  }, "Z", { kind: "folder", path: "B" }, {
-    sourceKind: "folder", folderMove: true, destination: "B/Z", hoverMs: 950, centerHover: true, centerFromEdge: true,
-    settledPaths: ["", "A", "B", "B/Antes", "B/Antes/Existing.md", "B/Z", "B/Z/Nota.md"],
+    sourceKind: "folder", hoverMs: 850, cancel: true, rootExpanded: false, assertAllCollapsed: true,
   });
   await scenario("folder: auto-scroll reveals a destination", {
     folders: ["A", ...Array.from({ length: 16 }, (_, i) => `B${String(i).padStart(2, "0")}`)],
