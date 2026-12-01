@@ -43,9 +43,10 @@ test("note creation does not introduce a parallel refresh mechanism", () => {
   assert.equal(list.includes("startLocalFirstListInitialization"), true, "mount-time initialization remains the list refresh mechanism");
 });
 
-test("context menus use Nueva nota label for Lyra and physical folders", () => {
+test("creation options live in CreateNoteDialog rather than FolderMenu", () => {
   const menu = read("src/components/FolderMenu.tsx");
-  assert.equal(menu.includes('label={d.NewNote}'), true);
+  assert.equal(menu.includes('label={d.NewNote}'), false);
+  assert.equal(menu.includes('label="Nueva subcarpeta"'), false);
   assert.equal(menu.includes('label="Crear archivo"'), false);
   const dialog = read("src/components/CreateNoteDialog.tsx");
   assert.equal(dialog.includes('aria-label={d.NewNote}'), true);

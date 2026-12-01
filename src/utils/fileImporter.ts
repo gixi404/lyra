@@ -24,6 +24,7 @@ export interface ImportedItem {
   file_name: string;
   size: number;
   is_internal?: boolean;
+  provenance_recorded?: boolean;
 }
 
 export interface ImportErrorItem {
@@ -258,6 +259,7 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
   });
   const imported = response.imported ?? [];
   const errors = [...(response.errors ?? [])];
+  const provenanceFailures = imported.filter((item) => item.is_internal !== true && item.provenance_recorded === false);
 
   // M2-1: sellado al finalizar, solo rutas realmente importadas.
   // Failed/partial-failed NO bloquean el reintento inmediato.
@@ -283,11 +285,21 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
     fileStore.getState().updateListFiles(item.file_name);
   }
 
+  if (provenanceFailures.length > 0) {
+    notification(
+      "error",
+      `La importación quedó guardada en Lyra, pero no se pudo registrar su procedencia. Si repites la misma importación, se corregirá el registro sobre la copia existente sin duplicarla.`,
+      undefined,
+      9000,
+    );
+  }
+
   const finish = (openingError?: string): ImportJobOutcome => ({
     jobId: job.id,
-    status: errors.length > 0 ? "partial" : "completed",
+    status: errors.length > 0 || provenanceFailures.length > 0 ? "partial" : "completed",
     imported,
     errors,
+    ...(provenanceFailures.length > 0 ? { reason: "provenance_incomplete" } : {}),
     ...(openingError ? { openingError } : {}),
   });
 
@@ -334,7 +346,9 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
   }, 50);
 
   const externalImported = imported.filter((item) => !item.is_internal);
-  if (externalImported.length === 1) {
+  if (provenanceFailures.length > 0) {
+    // The error notification above is more accurate than a success toast.
+  } else if (externalImported.length === 1) {
     notification("success", `${noteLabel(externalImported[0].file_name)} se importó correctamente`);
   } else if (externalImported.length > 1) {
     notification(

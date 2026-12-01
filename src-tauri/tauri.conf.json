@@ -84,7 +84,7 @@
   },
   "productName": "Lyra",
   "mainBinaryName": "Lyra",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "identifier": "com.lyra.dev",
   "plugins": {
     "fs": {

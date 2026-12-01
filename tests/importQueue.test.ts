@@ -123,6 +123,36 @@ test("M2-2 partial outcome counts only confirmed imports", async () => {
   assert.equal(toasts.some((t) => t.type === "success"), true, "success only for confirmed import");
 });
 
+test("imported file with failed provenance registration is reported as retained and retryable", async () => {
+  __resetImportQueueForTests();
+  setupMockEnvironment();
+  useToastStore.getState().clearToasts();
+  fileStore.getState().setFiles([]);
+  fileStore.getState().setSelectedFile({ name: "otra.txt", content: "otra" });
+  registerNavigator(() => {});
+
+  installImportMock((paths) => ({
+    imported: [{
+      original_path: paths[0],
+      file_name: "copiada.txt",
+      size: 10,
+      is_internal: false,
+      provenance_recorded: false,
+    }],
+    errors: [],
+  }));
+
+  const outcome = await enqueueExternalFileImport(["/private/source.txt"]).promise;
+  assert.equal(outcome.status, "partial");
+  assert.equal(outcome.reason, "provenance_incomplete");
+  assert.equal(outcome.imported[0].file_name, "copiada.txt");
+  const toasts = useToastStore.getState().toasts;
+  assert.equal(toasts.some((toast) => toast.type === "error" && toast.msg.includes("guardada en Lyra")), true);
+  assert.equal(toasts.some((toast) => toast.type === "error" && toast.msg.includes("sin duplicarla")), true);
+  assert.equal(toasts.some((toast) => toast.type === "success"), false,
+    "do not describe an incomplete provenance record as a full success");
+});
+
 // M2-3: Full queue rejects explicitly and notifies.
 test("M2-3 queue full rejects explicitly and notifies", async () => {
   __resetImportQueueForTests();

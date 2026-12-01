@@ -167,9 +167,9 @@ test("dragging keeps the established manual order behavior while Manual stays ou
 
 test("a folder drag never treats its source as an expandable destination", () => {
   const source = read("src/components/FolderExplorer.tsx");
-  assert.match(source, /const sourceKey = source\?\.isRoot \? ROOT_FOLDER_ID : source\?\.path/);
-  assert.match(source, /const canExpandTarget = Boolean\(targetKey && targetKey !== sourceKey\)/);
-  assert.match(source, /if \(draggedFolderKeyRef\.current === targetKey\) return;/);
+  assert.match(source, /const sourceKey = source\?\.kind === "folder" \? \(source\.isRoot \? ROOT_FOLDER_ID : source\.path\) : null/);
+  assert.match(source, /if \(sourceKey && \(key === sourceKey \|\| \(sourceKey !== ROOT_FOLDER_ID && key\.startsWith\(`\$\{sourceKey\}\/`\)\)\)\) return;/);
+  assert.match(source, /if \(draggedFolderKeyRef\.current === key\) return;/);
 });
 
 test("clear archived is available for archived folders even when no notes are archived", () => {
@@ -185,17 +185,14 @@ test("Escape cancellation keeps the manual criterion and performs no order chang
   assert.equal(dragEnd.includes('setSortOption("mtime")'), false, "cancel must not revert the criterion automatically");
 });
 
-test("folder drag collapses all folders on pickup and allows only a non-source hover target to reopen", () => {
+test("folder drag collapses only source on pickup and allows non-source hover targets to expand", () => {
   const source = read("src/components/FolderExplorer.tsx");
   const dragStart = source.slice(source.indexOf("onDragStart={"), source.indexOf("onDragMove={"));
-  assert.match(dragStart, /const allFolderKeys = \[ROOT_FOLDER_ID, \.\.\.folders\]/);
-  assert.match(dragStart, /setTempExpanded\(Object\.fromEntries\(allFolderKeys\.map\(folderKey => \[folderKey, false\]\)\)\)/);
+  assert.match(dragStart, /setTempExpanded\(\{ \[key\]: false \}\)/);
   const folderExpansion = source.slice(source.indexOf("const updateDragExpansion"), source.indexOf("function folderCenterTarget"));
-  assert.match(folderExpansion, /const folderDrag = dragRowRef\.current\?\.kind === "folder"/);
-  assert.match(folderExpansion, /targetKey !== sourceKey/);
+  assert.match(folderExpansion, /key !== sourceKey/);
   assert.match(folderExpansion, /folderTimerRef\.current = setTimeout\(\(\) => \{/);
-  assert.match(folderExpansion, /nextExpanded\[targetKey\] = true/);
-  assert.match(folderExpansion, /setTempExpanded\(current => \(\{ \.\.\.current, \.\.\.nextExpanded \}\)\)/);
+  assert.match(folderExpansion, /setTempExpanded\(prev => \(\{ \.\.\.prev, \[key\]: true \}\)\)/);
   assert.match(source, /if \(draggedFolderKeyRef\.current !== null\) return;/);
   assert.equal(dragStart.includes('setItem("folderExpanded"'), false, "temporary collapse must not overwrite saved expansion preferences");
 });
@@ -205,6 +202,15 @@ test("drop animation does not wait hundreds of milliseconds for the destination 
   const animation = source.slice(source.indexOf("const animateDrop ="), source.indexOf("useEffect(() => () => {", source.indexOf("const animateDrop =")));
   assert.match(animation, /setTimeout\(\(\) => finish\(findRow\(\)\), 16\)/);
   assert.equal(animation.includes("finish(findRow()), 160"), false);
+});
+
+test("drop animation starts inside dragend instead of waiting for dnd-kit's renderer", () => {
+  const source = read("src/components/FolderExplorer.tsx");
+  const animation = source.slice(source.indexOf("const animateDrop ="), source.indexOf("useEffect(() => () => {", source.indexOf("const animateDrop =")));
+  assert.match(animation, /if \(dropAnimationRef\.current\) return dropAnimationRef\.current;/);
+  assert.equal(animation.includes("await dropReadyRef"), false, "the animation must not wait for a promise released by dragend");
+  const dragEnd = source.slice(source.indexOf("onDragEnd={"), source.indexOf("</DragDropProvider>"));
+  assert.ok(dragEnd.includes("animateDrop({"), "animation must start directly inside onDragEnd");
 });
 
 test("archived header exposes the requested system-trash recovery guidance and clear action", () => {

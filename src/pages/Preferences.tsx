@@ -50,7 +50,7 @@ import {
 import { logger } from "../utils/logger.ts";
 import { compareVersions } from "../utils/updaterVersion.ts";
 
-const CHANGELOG_VERSION = "2.1.1";
+const CHANGELOG_VERSION = "2.1.2";
 
 const d = translations(),
   fontsOptions: Options[] = [

@@ -232,7 +232,7 @@ test("context menu: Información is the first action in active file and folder m
   const folderSource = read("src/components/FolderMenu.tsx");
   const infoIndex = folderSource.indexOf('<MenuItem icon={Info} label="Información"');
   assert.ok(infoIndex > folderSource.indexOf("<ContextMenu"), "Información must be inside the folder menu");
-  assert.ok(infoIndex < folderSource.indexOf("label={d.NewNote}"), "Información must precede the other folder actions");
+  assert.ok(infoIndex < folderSource.indexOf('label="Renombrar"'), "Información must precede the other folder actions");
   assert.equal((folderSource.match(/label="Información"/g) ?? []).length, 1,
     "the folder menu must show Información once");
   assert.ok(folderSource.includes("onSelect={() => void showInfo()}"), "the folder action must keep its behavior");

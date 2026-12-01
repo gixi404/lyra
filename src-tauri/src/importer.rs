@@ -1,8 +1,11 @@
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
 use serde::{Deserialize, Serialize};
 use crate::gdrive;
+use sha2::{Digest, Sha256};
 
 pub const MAX_IMPORT_FILE_SIZE: u64 = 20 * 1024 * 1024; // 20 MB
 
@@ -22,6 +25,38 @@ pub struct ImportedFile {
     pub size: u64,
     #[serde(default)]
     pub is_internal: bool,
+    #[serde(default = "default_provenance_recorded")]
+    pub provenance_recorded: bool,
+}
+
+fn default_provenance_recorded() -> bool { true }
+
+#[derive(Clone)]
+struct PendingProvenanceImport {
+    file_name: String,
+    content_sha256: String,
+}
+
+static PENDING_PROVENANCE_IMPORTS: LazyLock<Mutex<HashMap<PathBuf, PendingProvenanceImport>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn content_sha256(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn log_provenance_failure(lyra_dir: &Path) {
+    // Keep production diagnostics actionable without writing note names, source
+    // paths, ledger contents, or the underlying filesystem error to logs.
+    let message = "[Importer] Provenance registration failed after local import; the file was retained in Lyra and can be retried without creating a duplicate.";
+    eprintln!("{message}");
+    if let Ok(mut file) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(lyra_dir.join(".lyra_import.log"))
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "{}", message);
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
@@ -299,6 +334,7 @@ pub async fn import_paths(
                 file_name: internal_name,
                 size,
                 is_internal: true,
+                provenance_recorded: true,
             });
             continue;
         }
@@ -308,18 +344,73 @@ pub async fn import_paths(
             Ok((orig_name, bytes)) => {
                 // Coordinación con el cerrojo de Google Drive y manifest lock
                 let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
+
+                let source_key = resolved_path.canonicalize().unwrap_or_else(|_| resolved_path.clone());
+                let digest = content_sha256(&bytes);
+                let pending = PENDING_PROVENANCE_IMPORTS.lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .get(&source_key)
+                    .cloned();
+
+                if let Some(pending) = pending {
+                    let pending_path = lyra_dir.join(&pending.file_name);
+                    let pending_is_same_file = fs::symlink_metadata(&pending_path)
+                        .map(|metadata| metadata.file_type().is_file())
+                        .unwrap_or(false)
+                        && pending.content_sha256 == digest
+                        && fs::read(&pending_path).map(|existing| existing == bytes).unwrap_or(false);
+
+                    if pending_is_same_file {
+                        let provenance_recorded = gdrive::provenance::record_local_write(
+                            lyra_dir,
+                            &pending.file_name,
+                            active_account,
+                            true,
+                        ).is_ok();
+                        if provenance_recorded {
+                            PENDING_PROVENANCE_IMPORTS.lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(&source_key);
+                        } else {
+                            log_provenance_failure(lyra_dir);
+                        }
+                        result.imported.push(ImportedFile {
+                            original_path: trimmed.to_string(),
+                            file_name: pending.file_name,
+                            size: bytes.len() as u64,
+                            is_internal: false,
+                            provenance_recorded,
+                        });
+                        continue;
+                    }
+
+                    PENDING_PROVENANCE_IMPORTS.lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .remove(&source_key);
+                }
+
                 match write_unique_imported_file(lyra_dir, &orig_name, &bytes) {
                     Ok(created_name) => {
                         let size = bytes.len() as u64;
                         // Registrar procedencia de la nueva nota importada
-                        if let Err(_e) = gdrive::provenance::record_local_write(
+                        let provenance_recorded = gdrive::provenance::record_local_write(
                             lyra_dir,
                             &created_name,
                             active_account,
                             true,
-                        ) {
-                            #[cfg(debug_assertions)]
-                            eprintln!("[Importer] Nota importada localmente, aviso en procedencia: {_e}");
+                        ).is_ok();
+                        if provenance_recorded {
+                            PENDING_PROVENANCE_IMPORTS.lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .remove(&source_key);
+                        } else {
+                            PENDING_PROVENANCE_IMPORTS.lock()
+                                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                                .insert(source_key, PendingProvenanceImport {
+                                    file_name: created_name.clone(),
+                                    content_sha256: digest,
+                                });
+                            log_provenance_failure(lyra_dir);
                         }
 
                         result.imported.push(ImportedFile {
@@ -327,6 +418,7 @@ pub async fn import_paths(
                             file_name: created_name,
                             size,
                             is_internal: false,
+                            provenance_recorded,
                         });
                     }
                     Err(err) => {
@@ -511,6 +603,36 @@ mod tests {
         // Los archivos de destino existen con el contenido correcto
         assert_eq!(fs::read(dest_dir.path().join("calculo.py")).unwrap(), b"def suma(a, b): return a + b");
         assert_eq!(fs::read(dest_dir.path().join("ajustes.json")).unwrap(), b"{\"tema\": \"oscuro\"}");
+    }
+
+    #[tokio::test]
+    async fn import_reports_provenance_failure_and_retries_without_creating_a_duplicate() {
+        let src_dir = tempdir().unwrap();
+        let lyra_dir = tempdir().unwrap();
+        let source = src_dir.path().join("retry-me.md");
+        fs::write(&source, b"imported content").unwrap();
+
+        let ledger = gdrive::provenance::get_ledger_path(lyra_dir.path());
+        fs::write(&ledger, b"invalid provenance ledger").unwrap();
+        let paths = vec![source.to_string_lossy().to_string()];
+
+        let first = import_paths(lyra_dir.path(), &paths, None).await;
+        assert_eq!(first.imported.len(), 1, "local copy remains a successful import");
+        assert!(!first.imported[0].provenance_recorded);
+        assert!(lyra_dir.path().join(&first.imported[0].file_name).exists(),
+            "provenance failure must never remove the imported file");
+        assert!(first.imported[0].file_name.ends_with(".md"));
+
+        fs::remove_file(&ledger).unwrap();
+        let retry = import_paths(lyra_dir.path(), &paths, None).await;
+        assert_eq!(retry.imported.len(), 1);
+        assert_eq!(retry.imported[0].file_name, first.imported[0].file_name,
+            "retry repairs provenance for the existing copy instead of importing a second copy");
+        assert!(retry.imported[0].provenance_recorded);
+        assert_eq!(fs::read_dir(lyra_dir.path()).unwrap().filter_map(Result::ok)
+            .filter(|entry| entry.path().extension().is_some_and(|extension| extension == "md"))
+            .count(), 1);
+        assert_eq!(fs::read(lyra_dir.path().join(&retry.imported[0].file_name)).unwrap(), b"imported content");
     }
 
     #[test]

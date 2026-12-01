@@ -79,7 +79,7 @@ export default function InfoModal({ isOpen, onClose, title, icon: Icon, name, ch
           >
             <animated.div
               style={{ transform: styles.transform }}
-              className={`modal-scrollable w-[380px] max-w-[92vw] h-[430px] max-h-[90vh] p-6 rounded-2xl shadow-2xl border flex flex-col justify-start select-none ${
+              className={`modal-scrollable w-[380px] max-w-[92vw] h-auto max-h-[90vh] p-6 rounded-2xl shadow-2xl border flex flex-col justify-start select-none ${
                 isDay
                   ? "bg-white border-neutral-200 text-neutral-900"
                   : "bg-zinc-900 border-zinc-800 text-zinc-100"

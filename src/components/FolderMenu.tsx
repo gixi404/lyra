@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, Calendar, FilePlus, FileText, FolderPlus, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { Archive, Calendar, FileText, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { fileStore, publishAfterListExit } from "../store/fileStore.ts";
 import { configStore } from "../store/configStore.ts";
 import useStorage from "../hooks/useStorage.ts";
-import { expandAncestorsForNote, expandParentPath, getVirtualFolderParent, isUnderVirtualFolder, readFolderExpandedState, readFolderOrder, ROOT_FOLDER_ID } from "../utils/folderTree.ts";
+import { expandParentPath, readFolderExpandedState } from "../utils/folderTree.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
 import { displayFolderName } from "../utils/visibleNames.ts";
 import { formatDisplayDateTime } from "../utils/formatDate.ts";
@@ -12,7 +12,7 @@ import { moveLocalPath } from "../utils/pathOperations.ts";
 import { savePersistentPreferencesNow } from "../utils/persistentPreferences.ts";
 import { flushActiveEditors } from "../utils/editorPersistence.ts";
 import { navigation, notification } from "../utils/helpers.ts";
-import { commitVisibleName, resolveNewFolderPhysicalPath, resolveRenamedFolderPhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
+import { commitVisibleName, resolveRenamedFolderPhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
 import { PAGES } from "../utils/consts.ts";
 import translations from "../utils/dictionary.ts";
 import ContextMenu, { MenuItem, MenuSeparator } from "./ContextMenu.tsx";
@@ -43,7 +43,7 @@ interface DeleteFolderResult {
   counts: { directFiles: number; totalFiles: number; directFolders: number; totalFolders: number };
 }
 
-type DialogMode = "create" | "rename" | "move" | "archive" | "restore" | "delete" | "info" | "personalize" | null;
+type DialogMode = "rename" | "move" | "archive" | "restore" | "delete" | "info" | "personalize" | null;
 
 export default function FolderMenu({ path, archived = false, structural = false, folderArchiveKind = archived ? "explicit" : "active" }: {
   path: string;
@@ -65,40 +65,6 @@ export default function FolderMenu({ path, archived = false, structural = false,
   const canPersonalize = !archived && !structural;
   const canMove = !archived && !structural;
   const canArchive = !isRoot && !archived && !structural;
-  const canCreate = !archived && !structural;
-
-  async function createFolder(parent: string, folderNameToCreate: string): Promise<string> {
-    const validation = validateVisibleEntryName(folderNameToCreate, "folder");
-    if (!validation.ok) throw new Error(validation.reason ?? d.InvalidName);
-    const { physicalPath, visibleSegment } = resolveNewFolderPhysicalPath(folderNameToCreate, parent);
-    await invoke("create_folder", { relativePath: physicalPath });
-    fileStore.getState().setFolders([...fileStore.getState().folders, physicalPath]);
-    commitVisibleName(physicalPath, "folder", visibleSegment);
-    const order = readFolderOrder();
-    const virtualParent = getVirtualFolderParent(order, fileStore.getState().folders);
-    if (!parent) {
-      const currentChildren = order[ROOT_FOLDER_ID];
-      const children = Array.isArray(currentChildren) ? currentChildren.filter(path => path !== physicalPath) : [];
-      setItem("folderOrder", JSON.stringify({ ...order, [ROOT_FOLDER_ID]: [...children, physicalPath] }));
-    }
-    const nextExpanded = expandAncestorsForNote(readFolderExpandedState(window.localStorage), parent, virtualParent, isUnderVirtualFolder(order, parent));
-    setItem("folderExpanded", JSON.stringify(nextExpanded));
-    return physicalPath;
-  }
-
-  function handleCreateConfirm(value?: string): void {
-    if (busy) return;
-    const requested = value ?? "";
-    const validation = validateVisibleEntryName(requested, "folder");
-    if (!validation.ok) {
-      return notification("error", validation.reason ?? d.InvalidName);
-    }
-    setBusy(true);
-    void createFolder(path, requested)
-      .then(() => setMode(null))
-      .catch(error => notification("error", error instanceof Error ? error.message : String(error)))
-      .finally(() => setBusy(false));
-  }
 
   function handleRenameConfirm(value?: string): void {
     if (busy) return;
@@ -257,7 +223,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
   }
 
   const showInfoAction = !archived && !structural;
-  const hasActionsAfterInfo = canCreate || canRename || canPersonalize || canMove || canArchive || isArchivedItem;
+  const hasActionsAfterInfo = canRename || canPersonalize || canMove || canArchive || isArchivedItem;
 
   return <div className="relative ml-auto" onClick={event => event.stopPropagation()}>
     <ContextMenu label={`Opciones de ${folderName}`} title={`Opciones de ${folderName}`}>
@@ -267,23 +233,6 @@ export default function FolderMenu({ path, archived = false, structural = false,
           {hasActionsAfterInfo && <MenuSeparator />}
         </>
       )}
-
-      {canCreate && <>
-        <MenuItem
-          icon={FilePlus}
-          label={d.NewNote}
-          onSelect={() => {
-            window.dispatchEvent(new CustomEvent("lyra:create-note-in-folder", { detail: path }));
-          }}
-        />
-        <MenuSeparator />
-        <MenuItem
-          icon={FolderPlus}
-          label="Nueva subcarpeta"
-          onSelect={() => { setMode("create"); }}
-        />
-        <MenuSeparator />
-      </>}
 
       {canRename && <>
         <MenuItem icon={Pencil} label="Renombrar" onSelect={() => { setMode("rename"); }} />
@@ -319,18 +268,6 @@ export default function FolderMenu({ path, archived = false, structural = false,
         </>
       )}
     </ContextMenu>
-
-    <Modal
-      isOpen={mode === "create"}
-      onClose={() => { if (!busy) setMode(null); }}
-      onConfirm={handleCreateConfirm}
-      title={`Nueva subcarpeta en ${folderName}`}
-      hasInput
-      initialValue=""
-      confirmText={d.Create}
-      cancelText={d.Cancel}
-      busy={busy}
-    />
 
     <Modal
       isOpen={mode === "rename"}
@@ -402,10 +339,8 @@ export default function FolderMenu({ path, archived = false, structural = false,
               {`El directorio ${folderName} no puede ser eliminado, ya que contiene los archivos sin asignar`}
             </p>
           )}
-          <InfoRow icon={FileText} label="Archivos directos" value={info.directFiles} />
-          <InfoRow icon={FileText} label="Archivos totales" value={info.totalFiles} />
-          <InfoRow icon={FileText} label="Subcarpetas directas" value={info.directFolders} />
-          <InfoRow icon={FileText} label="Subcarpetas totales" value={info.totalFolders} />
+          <InfoRow icon={FileText} label="Archivos" value={info.totalFiles} />
+          <InfoRow icon={FileText} label="Subcarpetas" value={info.totalFolders} />
           <InfoRow icon={HardDrive} label="Tamaño" value={`${info.totalBytes} B`} />
           <InfoRow icon={Calendar} label="Creada" value={formatDisplayDateTime(info.createdAt)} />
           <InfoRow icon={Calendar} label="Modificada" value={formatDisplayDateTime(info.modifiedAt)} last />

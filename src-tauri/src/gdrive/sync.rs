@@ -1324,6 +1324,22 @@ pub fn write_unique_conflict_file(
 
     let (stem, ext) = split_filename(original_filename);
     let date_tag = now.format("%Y%m%d_%H%M%S").to_string();
+    let conflict_prefix = format!("{stem} (conflicto Google Drive ");
+
+    // A failed remote update leaves this same remote revision to be retried on
+    // the next sync. Reuse its already-preserved bytes instead of creating an
+    // identical conflict file on every retry.
+    for entry in std::fs::read_dir(base_dir)? {
+        let entry = entry?;
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else { continue; };
+        if !file_name.starts_with(&conflict_prefix) || !file_name.ends_with(&ext) {
+            continue;
+        }
+        if entry.file_type()?.is_file() && std::fs::read(entry.path()).ok().as_deref() == Some(content) {
+            return Ok(file_name.to_string());
+        }
+    }
 
     // 1. Intento sin sufijo
     let initial_name = format!("{stem} (conflicto Google Drive {date_tag}){ext}");
@@ -1497,6 +1513,34 @@ fn note_upload_allowed(
         ),
     );
     false
+}
+
+fn report_conflict_update_failure(
+    result: &mut SyncResult,
+    lyra_dir: &std::path::Path,
+    sync_id: &str,
+    name: &str,
+    error: &str,
+) {
+    let safe_error = sanitize_error_message(error);
+    let message = format!(
+        "No se pudo actualizar la versión remota de '{name}'. La copia local y el manifiesto se conservaron para reintentar: {safe_error}"
+    );
+    log::error!("[GDrive sync {sync_id}] Falló la actualización remota de una versión en conflicto: {safe_error}");
+    // Keep the actionable failure in the app data directory in release builds
+    // too; the general sync trace is intentionally debug-only.
+    let timestamp = Utc::now().to_rfc3339();
+    if let Ok(mut file) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(lyra_dir.join(".gdrive_sync.log"))
+    {
+        use std::io::Write;
+        let _ = writeln!(file, "[{timestamp}] [Sync #{sync_id}] {message}");
+    }
+    #[cfg(debug_assertions)]
+    eprintln!("[Sync #{sync_id}] {message}");
+    result.errors.push(message);
 }
 
 pub(crate) fn tombstone_allowed(
@@ -2060,17 +2104,23 @@ pub async fn run_sync_with_client_and_emitter_with_id(
                                     );
                                     if let Some((content, upload_md5, upload_size, upload_mtime)) = snapshot {
                                         if note_upload_allowed(ctx, name, &mut result, lyra_dir, sync_id) {
-                                            let _ = client.update_file("", &remote_item.id, name, &content, &now_rfc3339).await;
-                                            manifest.files.insert(
-                                                name.clone(),
-                                                FileManifestItem {
-                                                    drive_id: remote_item.id.clone(),
-                                                    md5: upload_md5,
-                                                    local_mtime: upload_mtime,
-                                                    remote_mtime: now_rfc3339.clone(),
-                                                    local_size: upload_size,
-                                                },
-                                            );
+                                            match client.update_file("", &remote_item.id, name, &content, &now_rfc3339).await {
+                                                Ok(meta) => {
+                                                    manifest.files.insert(
+                                                        name.clone(),
+                                                        FileManifestItem {
+                                                            drive_id: meta.id,
+                                                            md5: upload_md5,
+                                                            local_mtime: upload_mtime,
+                                                            remote_mtime: meta.modified_time.unwrap_or(now_rfc3339.clone()),
+                                                            local_size: upload_size,
+                                                        },
+                                                    );
+                                                }
+                                                Err(error) => report_conflict_update_failure(
+                                                    &mut result, lyra_dir, sync_id, name, &error,
+                                                ),
+                                            }
                                         }
                                     }
                                     let conflict_md5 = compute_md5(&remote_bytes);
@@ -2196,20 +2246,26 @@ pub async fn run_sync_with_client_and_emitter_with_id(
                                             }
                                         };
                                         if note_upload_allowed(ctx, name, &mut result, lyra_dir, sync_id) {
-                                            let _ = client
+                                            match client
                                                 .update_file("", &remote_item.id, name, &content, &now_rfc3339)
-                                                .await;
-
-                                            manifest.files.insert(
-                                                name.clone(),
-                                                FileManifestItem {
-                                                    drive_id: remote_item.id.clone(),
-                                                    md5: upload_md5,
-                                                    local_mtime: upload_mtime,
-                                                    remote_mtime: now_rfc3339,
-                                                    local_size: upload_size,
-                                                },
-                                            );
+                                                .await
+                                            {
+                                                Ok(meta) => {
+                                                    manifest.files.insert(
+                                                        name.clone(),
+                                                        FileManifestItem {
+                                                            drive_id: meta.id,
+                                                            md5: upload_md5,
+                                                            local_mtime: upload_mtime,
+                                                            remote_mtime: meta.modified_time.unwrap_or(now_rfc3339.clone()),
+                                                            local_size: upload_size,
+                                                        },
+                                                    );
+                                                }
+                                                Err(error) => report_conflict_update_failure(
+                                                    &mut result, lyra_dir, sync_id, name, &error,
+                                                ),
+                                            }
                                         }
 
                                         result.conflicts.push(name.clone());
@@ -2250,17 +2306,23 @@ pub async fn run_sync_with_client_and_emitter_with_id(
                                     if local_md5 != &manifest_item.md5 {
                                         if let Ok((content, upload_md5, upload_size, upload_mtime)) = read_authorized_snapshot(ctx, name, path, *local_mtime) {
                                             if note_upload_allowed(ctx, name, &mut result, lyra_dir, sync_id) {
-                                                let _ = client.update_file("", &manifest_item.drive_id, name, &content, &now_rfc3339).await;
-                                                manifest.files.insert(
-                                                    name.clone(),
-                                                    FileManifestItem {
-                                                        drive_id: manifest_item.drive_id.clone(),
-                                                        md5: upload_md5,
-                                                        local_mtime: upload_mtime,
-                                                        remote_mtime: now_rfc3339.clone(),
-                                                        local_size: upload_size,
-                                                    },
-                                                );
+                                                match client.update_file("", &manifest_item.drive_id, name, &content, &now_rfc3339).await {
+                                                    Ok(meta) => {
+                                                        manifest.files.insert(
+                                                            name.clone(),
+                                                            FileManifestItem {
+                                                                drive_id: meta.id,
+                                                                md5: upload_md5,
+                                                                local_mtime: upload_mtime,
+                                                                remote_mtime: meta.modified_time.unwrap_or(now_rfc3339.clone()),
+                                                                local_size: upload_size,
+                                                            },
+                                                        );
+                                                    }
+                                                    Err(error) => report_conflict_update_failure(
+                                                        &mut result, lyra_dir, sync_id, name, &error,
+                                                    ),
+                                                }
                                             }
                                         }
                                     } else {
@@ -5466,10 +5528,19 @@ mod tests {
 
     impl Aud001Server {
         fn start(remote: Vec<(&'static str, &'static str, String)>, media: &'static [u8]) -> Self {
+            Self::start_with_failed_updates(remote, media, 0)
+        }
+
+        fn start_with_failed_updates(
+            remote: Vec<(&'static str, &'static str, String)>,
+            media: &'static [u8],
+            failed_updates: usize,
+        ) -> Self {
             use std::sync::atomic::{AtomicUsize, Ordering};
 
             let uploads = Arc::new(AtomicUsize::new(0));
             let updates = Arc::new(AtomicUsize::new(0));
+            let failed_updates_remaining = Arc::new(AtomicUsize::new(failed_updates));
             let downloads = Arc::new(AtomicUsize::new(0));
 
             let entries: Vec<String> = remote
@@ -5488,6 +5559,7 @@ mod tests {
 
             let up = uploads.clone();
             let ud = updates.clone();
+            let fur = failed_updates_remaining.clone();
             let dl = downloads.clone();
             let listener = server.clone();
             let handle = std::thread::spawn(move || {
@@ -5515,7 +5587,15 @@ mod tests {
                         ud.fetch_add(1, Ordering::SeqCst);
                         let mut b = Vec::new();
                         let _ = req.as_reader().read_to_end(&mut b);
-                        let _ = req.respond(json(r#"{"id":"remote_1","name":"nota","modifiedTime":"2026-10-28T12:00:00Z"}"#));
+                        if fur.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
+                            if remaining > 0 { Some(remaining - 1) } else { None }
+                        }).is_ok() {
+                            let response = tiny_http::Response::from_string(r#"{"error":"temporary update failure"}"#)
+                                .with_status_code(503);
+                            let _ = req.respond(response);
+                        } else {
+                            let _ = req.respond(json(r#"{"id":"remote_1","name":"nota","modifiedTime":"2026-10-28T12:00:00Z"}"#));
+                        }
                     } else if method == tiny_http::Method::Post {
                         up.fetch_add(1, Ordering::SeqCst);
                         let mut b = Vec::new();
@@ -5577,6 +5657,72 @@ mod tests {
             drive_folder_id: "folder_lyra_id".to_string(),
             ..Default::default()
         }
+    }
+
+    #[tokio::test]
+    async fn conflict_update_failure_keeps_manifest_and_retry_preserves_both_versions() {
+        let temp_dir = aud001_temp_dir("conflict_update_retry");
+        let local_content = b"local revision that must survive";
+        let base_content = b"previous synchronized revision";
+        let remote_content = b"new remote revision";
+        let local_path = temp_dir.join("Conflicted.txt");
+        provenance::create_local_note(&temp_dir, "Conflicted.txt", local_content, Some("test")).unwrap();
+
+        let server = Aud001Server::start_with_failed_updates(
+            vec![("remote_1", "Conflicted.txt", compute_md5(remote_content))],
+            remote_content,
+            3, // exhaust the HTTP client's two transient retries on the first sync
+        );
+        let client = server.client();
+        let mut manifest = aud001_manifest();
+        manifest.files.insert("Conflicted.txt".into(), FileManifestItem {
+            drive_id: "remote_1".into(),
+            md5: compute_md5(base_content),
+            local_mtime: 1,
+            remote_mtime: "2026-10-28T09:00:00Z".into(),
+            local_size: base_content.len() as u64,
+        });
+
+        let mut first_ctx = SyncAccountContext::open_test(&temp_dir, "test").unwrap();
+        assert!(first_ctx.can_upload_digest("Conflicted.txt", &compute_md5(local_content)),
+            "the fixture must be authorized to exercise the conflict upload path");
+        let first = run_sync_with_client_and_emitter_with_id(
+            &temp_dir, &mut manifest, &client, None, &mut first_ctx, "conflict-failure",
+        ).await.unwrap();
+
+        assert!(first.blocked_uploads.is_empty(), "fixture unexpectedly blocked: {:?}", first.blocked_uploads);
+        assert_eq!(server.updates(), 3, "the first sync exhausts its two transient HTTP retries");
+        assert!(!first.errors.is_empty(), "failed remote update must be surfaced");
+        assert_eq!(manifest.files["Conflicted.txt"].md5, compute_md5(base_content),
+            "failed upload must not advance the manifest");
+        assert_eq!(std::fs::read(&local_path).unwrap(), local_content,
+            "the local revision must remain untouched after failed upload");
+        assert_eq!(conflict_file_count(&temp_dir), 1,
+            "the remote revision must remain available as one conflict copy");
+
+        first_ctx.persist().unwrap();
+        let mut retry_ctx = SyncAccountContext::open_test(&temp_dir, "test").unwrap();
+        let retry = run_sync_with_client_and_emitter_with_id(
+            &temp_dir, &mut manifest, &client, None, &mut retry_ctx, "conflict-retry",
+        ).await.unwrap();
+
+        assert!(retry.errors.is_empty(), "the next sync must retry and complete the update");
+        assert_eq!(server.updates(), 4, "the next sync succeeds after the first sync exhausts HTTP retries");
+        assert_eq!(manifest.files["Conflicted.txt"].md5, compute_md5(local_content),
+            "manifest advances only after the successful retry");
+        assert_eq!(std::fs::read(&local_path).unwrap(), local_content);
+        assert_eq!(conflict_file_count(&temp_dir), 1,
+            "retrying the same remote revision must not create duplicate conflict files");
+
+        retry_ctx.persist().unwrap();
+        drop(server);
+        let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    fn conflict_file_count(dir: &std::path::Path) -> usize {
+        std::fs::read_dir(dir).unwrap().filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains("(conflicto Google Drive"))
+            .count()
     }
 
     #[tokio::test]
