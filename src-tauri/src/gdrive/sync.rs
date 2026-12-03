@@ -5587,6 +5587,7 @@ mod tests {
                         ud.fetch_add(1, Ordering::SeqCst);
                         let mut b = Vec::new();
                         let _ = req.as_reader().read_to_end(&mut b);
+                        #[allow(deprecated)]
                         if fur.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |remaining| {
                             if remaining > 0 { Some(remaining - 1) } else { None }
                         }).is_ok() {
