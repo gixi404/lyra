@@ -144,11 +144,20 @@ async function scenario(name, spec, source, target, options = {}) {
         const source = ${JSON.stringify(source)};
         const find = () => [...document.querySelectorAll('[data-explorer-row-kind="folder"]')]
           .find(row => row.dataset.explorerPath === source);
-        function sample() {
+        const check = () => {
           const heading = find()?.querySelector('[data-folder-drag-handle]')?.parentElement;
           const note = [...document.querySelectorAll('[data-note-name]')].find(row => row.dataset.noteName.startsWith(source + '/'));
-          if (heading?.classList.contains('opacity-0') && note?.classList.contains('opacity-0')) window.fixtureSubtreeExit = true;
-          if (heading && !window.fixtureSubtreeExit) requestAnimationFrame(sample);
+          if (heading?.classList.contains('opacity-0') && note?.classList.contains('opacity-0')) {
+            window.fixtureSubtreeExit = true;
+            observer.disconnect();
+            return true;
+          }
+          return Boolean(heading);
+        };
+        const observer = new MutationObserver(() => { check(); });
+        observer.observe(document.body, { attributes: true, attributeFilter: ['class'], subtree: true, childList: true });
+        function sample() {
+          if (check() && !window.fixtureSubtreeExit) requestAnimationFrame(sample);
         }
         requestAnimationFrame(sample);
       `);
