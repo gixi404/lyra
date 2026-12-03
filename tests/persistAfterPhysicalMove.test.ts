@@ -44,7 +44,9 @@ function setup(initialDisk: Record<string, string> = {}, initialLocal: Record<st
             const bytes = args as Uint8Array;
             const path = decodeURIComponent(options?.headers?.path ?? "");
             disk.set(path, new TextDecoder().decode(bytes));
-            writeCount++;
+            // Count saves of the preferences file itself; the crash-safety backup
+            // copy (".preferences.json.bak") is a separate file written before it.
+            if (path === PREFS_PATH) writeCount++;
             return undefined;
           }
           default:

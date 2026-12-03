@@ -33,6 +33,7 @@ import { configStore } from "../store/configStore.ts";
 import { savePersistentPreferencesNow, scheduleSavePersistentPreferences } from "../utils/persistentPreferences.ts";
 import { readStoredFileOrder, remapManualFileOrder, writeStoredFileOrder } from "../utils/manualOrder.ts";
 import { searchStore } from "../store/searchStore.ts";
+import { readPaperList } from "../utils/archiveState.ts";
 import { clearNoteSortName, remapNoteSortNames } from "../utils/noteSort.ts";
 import { remapExplorerKeys } from "../utils/explorerKeys.ts";
 import {
@@ -371,7 +372,7 @@ function useFile(): Files {
   }
 
   function syncPaperState(oldName: string, nextName?: string): void {
-    const rawPaper: string[] = JSON.parse(getItem("paper", "[]")) as string[];
+    const rawPaper = readPaperList(getItem("paper", "[]"));
     const normalizedPaper: string[] =
       files && files.length > 0
         ? normalizeStoredFileNames(rawPaper, files)
@@ -419,7 +420,7 @@ function useFile(): Files {
     const readingTime =
       wordCount === 0 ? "0 min" : readMins <= 1 ? "< 1 min" : `${readMins} min`;
 
-    const rawPaper: string[] = JSON.parse(getItem("paper", "[]")) as string[];
+    const rawPaper = readPaperList(getItem("paper", "[]"));
     const isPaper = rawPaper.includes(fileName);
     const status = isPaper ? "Archivado" : "Activo";
 

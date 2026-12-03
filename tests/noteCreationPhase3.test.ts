@@ -43,10 +43,12 @@ test("note creation does not introduce a parallel refresh mechanism", () => {
   assert.equal(list.includes("startLocalFirstListInitialization"), true, "mount-time initialization remains the list refresh mechanism");
 });
 
-test("creation options live in CreateNoteDialog rather than FolderMenu", () => {
+test("FolderMenu delegates creation to the existing flows through events", () => {
   const menu = read("src/components/FolderMenu.tsx");
   assert.equal(menu.includes('label={d.NewNote}'), false);
-  assert.equal(menu.includes('label="Nueva subcarpeta"'), false);
+  assert.equal(menu.includes('label="Nueva subcarpeta"'), true);
+  assert.equal(menu.includes('lyra:create-note-in-folder'), true);
+  assert.equal(menu.includes('lyra:create-subfolder-in-folder'), true);
   assert.equal(menu.includes('label="Crear archivo"'), false);
   const dialog = read("src/components/CreateNoteDialog.tsx");
   assert.equal(dialog.includes('aria-label={d.NewNote}'), true);

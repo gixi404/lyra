@@ -161,7 +161,8 @@ pnpm run tauri dev      # desarrollo con hot-reload
 ## Riesgos Conocidos y Observabilidad (Auditoría de Logs)
 
 - **Bajo — Procedencia**: Un fallo en `record_local_write` (`save_note_atomic`, `create_local_note`, `import_paths`) no impide guardar la nota física en disco, pero tampoco se comunica al usuario en release (retorna `Ok` sin toast ni error visual). La reconciliación de autorización queda postergada al escaneo en los siguientes ciclos de Google Drive.
-- **Medio — Explorador**: `list_notes` (`list_note_files_with_stats_at`) omite de forma silenciosa subdirectorios o entradas de disco inaccesibles mediante `continue`, devolviendo una lista parcial en `Ok(listing)` sin advertir al frontend de las omisiones.
+- **Mitigado — Explorador**: `list_notes` (`list_note_files_with_stats_at`) ya no omite en silencio entradas inaccesibles: los directorios o entradas ilegibles, los nombres no UTF-8 y los fallos de `file_type` se informan en `listing.warnings`, que el frontend muestra como alerta en `ListFiles.tsx` (`folderListingWarnings`).
+- **Preferencias**: `.preferences.json` se escribe desde el webview (sin renombrado atómico). Cada guardado escribe antes una copia completa en `.preferences.json.bak`; si al iniciar el archivo principal está vacío o dañado, se conserva en `.preferences.corrupt.json` y se restaura desde la copia (`readPreferencesWithRecovery` en `src/utils/persistentPreferences.ts`).
 
 ---
 

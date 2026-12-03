@@ -12,7 +12,9 @@ import { scheduleSavePersistentPreferences } from "./utils/persistentPreferences
 
 const FilePage: LazyCmp = lazy(() => import("./pages/FileContent"));
 const PreferencesPage: LazyCmp = lazy(() => import("./pages/Preferences"));
-const DndPrototypePage: LazyCmp = lazy(() => import("./pages/DndPrototype"));
+const DndPrototypePage: LazyCmp | null = DND_PROTOTYPE_ROUTE_ENABLED
+  ? lazy(() => import("./pages/DndPrototype"))
+  : null;
 
 export const router = createBrowserRouter(
   [
@@ -28,7 +30,7 @@ export const router = createBrowserRouter(
       path: PAGES.preferences,
       element: <PreferencesPage />,
     },
-    ...(DND_PROTOTYPE_ROUTE_ENABLED
+    ...(DndPrototypePage
       ? [{ path: "/__dnd-prototype", element: <DndPrototypePage /> }]
       : []),
   ],

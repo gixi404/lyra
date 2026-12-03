@@ -215,6 +215,8 @@ const WINDOWS_RESERVED = new Set([
 
 // eslint-disable-next-line no-control-regex -- ASCII control chars are intentionally forbidden in physical file names.
 const FORBIDDEN_PHYSICAL_CHARS_RE = /[\\/:*?"<>|\x00-\x1f]/g;
+// eslint-disable-next-line no-control-regex -- Non-global variant for stateless .test() checks.
+const FORBIDDEN_PHYSICAL_CHAR_RE = /[\\/:*?"<>|\x00-\x1f]/;
 
 function trimUnsafeEdges(name: string): string {
   // remove leading/trailing spaces and dots (Windows-incompatible), keep internal
@@ -258,7 +260,7 @@ function sanitizeStem(visibleStem: string): string {
 export function isPhysicallySafeSegment(segment: string, kind: VisibleNameKind): boolean {
   if (!segment || segment !== segment.trim()) return false;
   if (/^[ .]|[ .]$/.test(segment)) return false;
-  if (FORBIDDEN_PHYSICAL_CHARS_RE.test(segment)) return false;
+  if (FORBIDDEN_PHYSICAL_CHAR_RE.test(segment)) return false;
   if (segment.includes("/") || segment.includes("\\")) return false;
   if ([...segment].some(c => c.charCodeAt(0) <= 31)) return false;
   if (segment === "." || segment === "..") return false;

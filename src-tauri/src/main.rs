@@ -122,7 +122,10 @@ fn list_note_files_with_stats_at(dir: &Path) -> Result<NoteListing, String> {
         for entry in dir_entries {
             let file_name = match entry.file_name().into_string() {
                 Ok(name) => name,
-                Err(_) => continue,
+                Err(raw) => {
+                    listing.warnings.push(format!("Skipped an entry with a non-UTF-8 name in: {} ({raw:?})", current_dir.display()));
+                    continue;
+                }
             };
 
             // Ignorar archivos y directorios ocultos (.git, .gdrive, .tmp_save_*, etc.)
@@ -132,7 +135,10 @@ fn list_note_files_with_stats_at(dir: &Path) -> Result<NoteListing, String> {
 
             let file_type = match entry.file_type() {
                 Ok(ft) => ft,
-                Err(_) => continue,
+                Err(_) => {
+                    listing.warnings.push(format!("Cannot inspect the entry '{file_name}' in: {}", current_dir.display()));
+                    continue;
+                }
             };
 
             let entry_path = entry.path();
@@ -288,6 +294,30 @@ fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[cfg(unix)]
+    #[test]
+    fn list_notes_reports_non_utf8_and_unreadable_entries_instead_of_hiding_them() {
+        use std::os::unix::ffi::OsStrExt;
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("lyra_listing_warn_{}", rand::random::<u64>()));
+        fs::create_dir_all(dir.join("locked")).unwrap();
+        fs::write(dir.join("visible.md"), "ok").unwrap();
+        fs::write(dir.join("locked/inside.md"), "hidden by permissions").unwrap();
+        let bad_name = std::ffi::OsStr::from_bytes(b"bad-\xff-name.md");
+        fs::write(dir.join(bad_name), "non utf8").unwrap();
+        fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
+        let listed = list_note_files_with_stats_at(&dir).unwrap();
+        // Restore permissions first so cleanup always succeeds.
+        fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(listed.files, vec!["visible.md".to_string()]);
+        assert!(listed.warnings.iter().any(|w| w.contains("non-UTF-8")), "{:?}", listed.warnings);
+        let running_as_root = unsafe { libc::geteuid() } == 0;
+        if !running_as_root {
+            assert!(listed.warnings.iter().any(|w| w.contains("Cannot read directory")), "{:?}", listed.warnings);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn list_notes_batches_metadata_and_ignores_internal_files() {

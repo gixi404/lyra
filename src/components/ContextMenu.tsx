@@ -217,12 +217,11 @@ export default function ContextMenu({ children, label, title, reveal = "always",
               backgroundColor: menuBackgroundColor(isDay),
               top: position?.top ?? 0,
               left: position?.left ?? 0,
-              maxHeight: position?.maxHeight,
               visibility: position ? "visible" : "hidden",
               pointerEvents: open && position ? undefined : "none",
             }}
             onMouseDown={(event: SyntheticEvent) => event.stopPropagation()}
-            className={twMerge(menuPanelClass(isDay), "fixed z-[9990] overflow-y-auto")}
+            className={twMerge(menuPanelClass(isDay), "fixed z-[9990] h-auto")}
           >
             <MenuCloseContext.Provider value={() => setOpen(false)}>
               {children}

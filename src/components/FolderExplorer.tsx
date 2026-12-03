@@ -10,6 +10,7 @@ import useStorage from "../hooks/useStorage.ts";
 import { buildFolderTree, getVirtualFolderParent, isUnderVirtualFolder, readFolderExpandedState, remapPath, ROOT_FOLDER_ID, type FolderOrder } from "../utils/folderTree.ts";
 import { flattenVisible, type FlatRow } from "../utils/flattenExplorer.ts";
 import { getExplorerRowKey } from "../utils/explorerKeys.ts";
+import { fileGroupContainer, fileGroupKey, insertFileFirst, isPointerInExpansionScope, isPointerInside, isValidFileDropScope } from "../dnd-explorer/dropScope.ts";
 import FolderMenu from "./FolderMenu.tsx";
 import { classifyArchivedViewFolder, isPathInArchivedFolder } from "../utils/archivePathState.ts";
 import { moveLocalPath } from "../utils/pathOperations.ts";
@@ -79,9 +80,21 @@ function blocksDragActivation(target: EventTarget | null): boolean {
   return target.closest("button, a, input, select, textarea, [role='button']") !== null;
 }
 
+/**
+ * Fila del explorador bajo el puntero, resuelta por geometría y no por hit-testing: el overlay
+ * del arrastre, `inert` o los hijos de una fila no pueden ocultar la fila real, de modo que el
+ * destino detectado es estable y determinista.
+ */
 function explorerRowAt(list: HTMLElement | null, x: number, y: number): HTMLElement | null {
-  const row = document.elementFromPoint(x, y)?.closest<HTMLElement>("[data-explorer-row-id]");
-  return row && list?.contains(row) ? row : null;
+  if (!list) return null;
+  const bounds = list.getBoundingClientRect();
+  if (x < bounds.left || x > bounds.right) return null;
+  for (const node of Array.from(list.children)) {
+    if (!(node instanceof HTMLElement) || node.dataset.explorerRowId === undefined) continue;
+    const rect = node.getBoundingClientRect();
+    if (rect.height > 0 && y >= rect.top && y < rect.bottom) return node;
+  }
+  return null;
 }
 
 function folderDropZone(bounds: DOMRect | undefined, y: number): FolderPlacement["zone"] {
@@ -229,7 +242,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   const [orderOverride, setOrderOverride] = useState<FolderOrder | null>(null);
   const [fileOrderOverride, setFileOrderOverride] = useState<FolderOrder | null>(null);
   const order = Object.fromEntries(Object.entries(orderOverride ?? storedOrder).map(([parent, paths]) =>
-    [parent, paths.filter(path => metadataOrderValid("folder", path))]));
+    [parent, orderOverride ? paths : paths.filter(path => metadataOrderValid("folder", path))]));
   const fileOrder = Object.fromEntries(Object.entries(fileOrderOverride ?? storedFileOrder).map(([parent, paths]) =>
     [parent, paths.filter(path => metadataOrderValid("file", path))]));
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-read localStorage appearance maps on preference changes
@@ -391,12 +404,22 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     }
     setOrderOverride(nextMap); setItemRef.current("folderOrder", JSON.stringify(nextMap));
   }, [folders]);
-  const applyFileOrder = useCallback((nextMap: FolderOrder) => {
+  const applyFileOrder = useCallback((nextMap: FolderOrder, changedContainer?: string) => {
+    // Actualización visual optimista inmediata; vinculación y persistencia en segundo plano.
+    setFileOrderOverride(nextMap);
     const existing = new Set(files);
-    for (const paths of Object.values(nextMap)) for (const path of paths) {
-      if (existing.has(path)) bindMetadataWithFeedback("file", path);
-    }
-    setFileOrderOverride(nextMap); setItemRef.current("fileOrder", JSON.stringify(nextMap));
+    const pathsToBind = changedContainer !== undefined ? (nextMap[changedContainer] ?? []) : Object.values(nextMap).flat();
+    queueMicrotask(() => {
+      try {
+        for (const path of pathsToBind) {
+          if (existing.has(path)) bindMetadataWithFeedback("file", path);
+        }
+        setItemRef.current("fileOrder", JSON.stringify(nextMap));
+      } catch (error) {
+        setFileOrderOverride(null);
+        notification("error", error instanceof Error ? error.message : String(error));
+      }
+    });
   }, [files]);
 
   const destinationExpansion = useCallback((path: string): string[] => {
@@ -422,8 +445,9 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           return null;
         }
         const containerKey = targetDir;
-        const destFiles = flatRowsRef.current.filter(r => r.open && r.kind === "file" && fileContainerKeyForPath(r.path) === containerKey).map(r => r.path);
-        const selectedOrder = insertFileAtVisibleIndex(destFiles, destFiles.length, destinationPath, [draggedPath]);
+                // La subcarpeta puede estar plegada: sus archivos existen aunque sus filas estén cerradas.
+        const destFiles = flatRowsRef.current.filter(r => r.kind === "file" && fileContainerKeyForPath(r.path) === containerKey).map(r => r.path);
+        const selectedOrder = insertFileFirst(destFiles, destinationPath, draggedPath);
         const optimisticFileOrder = { ...freshFileOrder(), [containerKey]: selectedOrder };
         const move: OptimisticMove = { kind: "file", rowId: item.id, oldPath: draggedPath, newPath: destinationPath };
         pendingOptimisticMoveRef.current = { ...move, orderKey: "fileOrder", parentKey: containerKey, definitiveOrder: null };
@@ -470,7 +494,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         if (isSameContainer) {
           const map = freshFileOrder();
           const list = insertFileAtVisibleIndex(containerFiles, insertAt, draggedPath, []);
-          applyFileOrder({ ...map, [containerKey]: list });
+          applyFileOrder({ ...map, [containerKey]: list }, containerKey);
           return destinationExpansion(containerKey);
         }
 
@@ -529,9 +553,11 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
       .filter(candidate => candidate.path === oldPath || candidate.path.startsWith(`${oldPath}/`))
       .map(candidate => [`${candidate.kind}:${remapPath(candidate.path, oldPath, newPath)}`, candidate.id]));
     const optimistic: OptimisticMove = { kind: "folder", rowId: row.id, oldPath, newPath, placement, subtreeKeys };
+    const optimisticOrder = applyFolderPlacement(freshOrder(), placement);
     pendingOptimisticMoveRef.current = {
       ...optimistic, orderKey: "folderOrder", parentKey: folderOrderKey(parent), definitiveOrder: null,
     };
+    setOrderOverride(optimisticOrder);
     setOptimisticMove(optimistic);
     try {
       await moveLocalPath("folder", oldPath, newPath);
@@ -544,6 +570,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
       if (!physicallyMoved && !needsRecovery) {
         dropPlacementRef.current = oldPath;
         pendingOptimisticMoveRef.current = null;
+        setOrderOverride(null);
         setOptimisticMove(null);
         return null;
       }
@@ -586,6 +613,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   }, [setItem, searchActive]);
 
   const dragPointerRef = useRef<{ x: number; y: number } | null>(null);
+  const dragSourceRef = useRef<import("@dnd-kit/dom").Draggable | null>(null);
   const folderAnchorRef = useRef<{ id: string; bounds: DOMRect } | null>(null);
   const dragRowRef = useRef<FlatRow | null>(null);
   const cancelMissingDragRef = useRef<(() => void) | null>(null);
@@ -778,6 +806,35 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
   }, []);
   useEffect(() => clearFolderTimer, [clearFolderTimer]);
 
+  const expansionBottomRef = useRef(new Map<string, number>());
+  /** El puntero sigue dentro de la fila de la carpeta o de su contenido (incluida su expansión en curso). */
+  const pointerInFolderScope = useCallback((key: string, activeGroupContainer?: string): boolean => {
+    const pointer = dragPointerRef.current;
+    const list = listRef.current;
+    if (!pointer || !list || key === ROOT_FOLDER_ID) return false;
+    const sourceId = dragRowRef.current?.id;
+    const sourceInKey = activeGroupContainer !== undefined
+      && (activeGroupContainer === key || activeGroupContainer.startsWith(`${key}/`));
+    let headingTop: number | undefined;
+    let contentBottom: number | undefined;
+    for (const node of Array.from(list.children)) {
+      if (!(node instanceof HTMLElement)) continue;
+      const path = node.dataset.explorerPath;
+      if (path === undefined) continue;
+      const rect = node.getBoundingClientRect();
+      if (node.dataset.explorerRowKind === "folder" && path === key) { headingTop = rect.top; contentBottom = rect.bottom; }
+      else if (path.startsWith(`${key}/`) || (sourceInKey && node.dataset.explorerRowId === sourceId)) {
+        contentBottom = Math.max(contentBottom ?? rect.bottom, rect.bottom);
+      }
+    }
+    if (headingTop === undefined || contentBottom === undefined) return false;
+    const inScope = isPointerInExpansionScope({
+      pointerY: pointer.y, headingTop, contentBottom, previousContentBottom: expansionBottomRef.current.get(key),
+    });
+    expansionBottomRef.current.set(key, contentBottom);
+    return inScope;
+  }, []);
+
   const updateDragExpansion = useCallback((row: HTMLElement | null, targetId?: string) => {
     const source = dragRowRef.current;
     const sourceKey = source?.kind === "folder" ? (source.isRoot ? ROOT_FOLDER_ID : source.path) : null;
@@ -789,8 +846,13 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         : false;
       if (!isOutsideList) return;
     }
-    const path = row?.dataset.explorerPath;
+    const rawPath = row?.dataset.explorerPath;
     const kind = row?.dataset.explorerRowKind;
+    const isDraggedRow = Boolean(source && row?.dataset.explorerRowId === source.id);
+    const activeGroupContainer = isDraggedRow && isSortable(dragSourceRef.current)
+      ? fileGroupContainer(dragSourceRef.current.group)
+      : undefined;
+    const path = isDraggedRow && activeGroupContainer !== undefined ? activeGroupContainer : rawPath;
     const virtual = flatRowsRef.current.find(candidate => candidate.isRoot);
     const inVirtualFolder = path === "" || (kind === "file" && path !== undefined && getFileDirectory(path) === "")
       || (path !== undefined && isUnderVirtualFolder(orderRef.current, path));
@@ -800,29 +862,37 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         const leaving = Object.keys(current).filter(key => key !== sourceKey && (key === ROOT_FOLDER_ID
           ? !inVirtualFolder : path !== key && !path?.startsWith(`${key}/`)
             && !(inVirtualFolder && (virtual?.parent === key || virtual?.parent.startsWith(`${key}/`)))));
-        if (!leaving.length) return current;
+        const outside = leaving.filter(key => !pointerInFolderScope(key, activeGroupContainer));
+        if (!outside.length) return current;
         const next = { ...current };
-        for (const key of leaving) delete next[key];
+        for (const key of outside) { delete next[key]; expansionBottomRef.current.delete(key); }
         return next;
       });
     }
-    const id = typeof targetId === "string" && targetId.startsWith("drop-folder:")
-      ? targetId.slice("drop-folder:".length) : null;
-    if (id === hoverFolderRef.current) return;
-    clearFolderTimer();
-    hoverFolderRef.current = id;
+    // La carpeta bajo el puntero es el destino de expansión en cualquier zona de su fila (no solo
+    // el centro), así que la expansión no depende de un punto exacto.
+    const hoveredFolder = row?.dataset.explorerRowKind === "folder" && row.dataset.open === "1"
+      ? row.dataset.explorerRowId ?? null : null;
+    const id = hoveredFolder ?? (typeof targetId === "string" && targetId.startsWith("drop-folder:")
+      ? targetId.slice("drop-folder:".length) : null);
+    if (id !== hoverFolderRef.current) {
+      clearFolderTimer();
+      hoverFolderRef.current = id;
+    }
     if (!id) return;
     const folder = flatRowsRef.current.find(candidate => candidate.id === id && candidate.kind === "folder");
     if (!folder) return;
     const key = folder.isRoot ? ROOT_FOLDER_ID : folder.path;
     if (sourceKey && (key === sourceKey || (sourceKey !== ROOT_FOLDER_ID && key.startsWith(`${sourceKey}/`)))) return;
     if (effectiveExpandedRef.current[key] ?? true) return;
+    // El mismo destino conserva su temporizador entre eventos; uno nuevo solo si no hay ninguno.
+    if (folderTimerRef.current) return;
     folderTimerRef.current = setTimeout(() => {
       if (draggedFolderKeyRef.current === key) return;
       setTempExpanded(prev => ({ ...prev, [key]: true }));
       folderTimerRef.current = null;
     }, 500);
-  }, [clearFolderTimer]);
+  }, [clearFolderTimer, pointerInFolderScope]);
 
   function folderCenterTarget(hit: HTMLElement | null, y: number): string | undefined {
     if (hit?.dataset.explorerRowKind === "folder" && hit.dataset.open === "1" && hit.dataset.explorerRowId
@@ -924,7 +994,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     const canExplore = anchor?.kind === "folder" && anchor.id !== source.id
       && (source.isRoot || (anchorPath !== source.path && !anchorPath?.startsWith(`${source.path}/`)));
     const centerTarget = zone === "inside" && canExplore ? folderDropId(anchor.id) : undefined;
-    updateDragExpansion(centerTarget ? hit : pointerRow, centerTarget);
+    updateDragExpansion(hit, centerTarget);
     if (placement?.anchorId === previousPlacement?.anchorId && placement?.zone === previousPlacement?.zone) return;
     folderPlacementRef.current = placement;
     setFolderHover(placement);
@@ -1173,6 +1243,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         const sourceRowId = rowIdFromDndId(event.operation.source?.id);
         const row = flatRowsRef.current.find(candidate => candidate.id === sourceRowId);
         dragRowRef.current = row ?? null;
+        dragSourceRef.current = event.operation.source ?? null;
         dragPointerRef.current = null;
         if (row?.kind === "folder") {
           folderAnchorRef.current = null;
@@ -1216,14 +1287,18 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         if (!row) return;
         const { x, y } = event.operation.position.current;
         const pointerRow = explorerRowAt(listRef.current, x, y);
-        const centerTarget = folderCenterTarget(pointerRow, y);
+        const folderTarget = pointerRow?.dataset.explorerRowKind === "folder" && pointerRow.dataset.open === "1" && pointerRow.dataset.explorerRowId
+          ? folderDropId(pointerRow.dataset.explorerRowId)
+          : undefined;
         const collisionId = event.operation.target?.id;
         // A folder can overlap the drag shape while the pointer is still on
         // the source note. That collision cannot reorder the note at pickup.
         const folderTouchesSource = pointerRow?.dataset.explorerRowId === row.id
           && typeof collisionId === "string" && collisionId.startsWith("drop-folder:");
-        if (centerTarget || folderTouchesSource) event.preventDefault();
-        const targetId = centerTarget ?? collisionId;
+        const folderEdgeCollision = !folderTarget && typeof collisionId === "string" && collisionId.startsWith("drop-folder:");
+        // Los archivos no se reubican junto a subcarpetas: sin reordenamiento sobre sus bordes.
+        if (folderTarget || folderTouchesSource || folderEdgeCollision) event.preventDefault();
+        const targetId = folderTarget ?? collisionId;
         if (typeof targetId === "string" && targetId.startsWith("drop-folder:")) {
           const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === targetId);
           if (folder?.kind === "folder" && folder.open) {
@@ -1231,8 +1306,8 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
             dropPlacementRef.current = folder.path ? `${folder.path}/${base}` : base;
           }
         } else if (isSortable(event.operation.source)) {
-          const group = event.operation.source.group;
-          dropPlacementRef.current = group ? `${group}/${getFileBaseName(row.path)}` : getFileBaseName(row.path);
+          const group = fileGroupContainer(event.operation.source.group);
+          if (group !== undefined) dropPlacementRef.current = group ? `${group}/${getFileBaseName(row.path)}` : getFileBaseName(row.path);
         }
       }}
       onDragEnd={(event, manager) => {
@@ -1254,6 +1329,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
         manager.registry.plugins.get(AutoScroller)?.disable();
         lockDropScroll(event.operation.source);
         clearFolderTimer(); hoverFolderRef.current = null;
+        dragSourceRef.current = null;
         clickBlockUntilRef.current = Date.now() + 350;
         const row = dragRowRef.current;
         if (row?.kind === "folder") {
@@ -1261,7 +1337,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           return;
         }
         if (event.canceled || !row || !filesPropRef.current.includes(row.path)
-          || !isSortable(source) || initialGroup !== getFileDirectory(row.path)) {
+          || !isSortable(source) || initialGroup !== fileGroupKey(getFileDirectory(row.path))) {
           dropPlacementRef.current = row?.path ?? null;
           handleDragEndCleanup(null, true);
           stopWaitingForDropRowRef.current?.();
@@ -1277,7 +1353,10 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           ? { x: event.nativeEvent.clientX, y: event.nativeEvent.clientY }
           : event.operation.position.current;
         const pointerRow = explorerRowAt(listRef.current, pointer.x, pointer.y);
-        let resolvedTargetId = folderCenterTarget(pointerRow, pointer.y) ?? targetId;
+        const folderTarget = pointerRow?.dataset.explorerRowKind === "folder" && pointerRow.dataset.open === "1" && pointerRow.dataset.explorerRowId
+          ? folderDropId(pointerRow.dataset.explorerRowId)
+          : undefined;
+        let resolvedTargetId = folderTarget ?? targetId;
         if (resolvedTargetId === source.id) {
           const collisions = manager.collisionObserver.collisions
             .map(collision => collision.id)
@@ -1290,38 +1369,10 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
               const rect = folder ? fileFolderRectsRef.current.get(folder.id) : undefined;
               return rect && typeof pointerY === "number" && pointerY >= rect.top && pointerY <= rect.bottom;
             });
-            resolvedTargetId = underPointer.at(-1) ?? folderCollisions[0];
+            if (underPointer.length > 0) resolvedTargetId = underPointer.at(-1)!;
           }
         }
-        if (typeof resolvedTargetId === "string" && resolvedTargetId.startsWith("drop-folder:")) {
-          const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === resolvedTargetId);
-          if (folder?.kind === "folder" && folder.open) target = { type: "file-into-folder", folderPath: folder.path };
-        } else if (hasTarget && typeof sourceGroup === "string" && typeof sourceIndex === "number") {
-          // A listing update can change the visible slot without updating the source's sortable index.
-          const visiblePaths = sourceGroup !== initialGroup && listRef.current
-            ? readVisibleFilePlacement(listRef.current, row.id, sourceGroup)
-            : undefined;
-          target = { type: "file-insert", containerKey: sourceGroup, index: sourceIndex, visiblePaths };
-        }
-        if (!target) {
-          dropPlacementRef.current = row.path;
-          handleDragEndCleanup(null, true);
-          return;
-        }
-        if (target.type === "file-insert"
-          && initialGroup === sourceGroup && initialIndex === sourceIndex) {
-          dropPlacementRef.current = row.path;
-          handleDragEndCleanup(null, false);
-          return;
-        }
-        const item: DragItem = { kind: row.kind, id: row.id, path: row.path, isRoot: row.isRoot };
-        const baseName = getFileBaseName(row.path);
-        const destinationPath = target.type === "file-into-folder"
-          ? target.folderPath ? `${target.folderPath}/${baseName}` : baseName
-          : target.containerKey ? `${target.containerKey}/${baseName}` : baseName;
-        const listing = fileStore.getState();
-        if (destinationPath !== row.path
-          && (listing.files.includes(destinationPath) || listing.folders.includes(destinationPath))) {
+        const restoreDraggedNode = () => {
           // dnd-kit may have moved the DOM node between notes before the drop.
           // React's tree is unchanged, so restore the node and sortable positions here.
           if (sourceGroup !== initialGroup || sourceIndex !== initialIndex) {
@@ -1340,6 +1391,50 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
               }
             }
           }
+        };
+        if (typeof resolvedTargetId === "string" && resolvedTargetId.startsWith("drop-folder:")) {
+          const folder = flatRowsRef.current.find(candidate => folderDropId(candidate.id) === resolvedTargetId);
+          if (folder?.kind === "folder" && folder.open) target = { type: "file-into-folder", folderPath: folder.path };
+        } else if (hasTarget && fileGroupContainer(sourceGroup) !== undefined && typeof sourceIndex === "number") {
+          const sourceContainer = fileGroupContainer(sourceGroup)!;
+          // A listing update can change the visible slot without updating the source's sortable index.
+          const visiblePaths = sourceGroup !== initialGroup && listRef.current
+            ? readVisibleFilePlacement(listRef.current, row.id, sourceContainer)
+            : undefined;
+          target = { type: "file-insert", containerKey: sourceContainer, index: sourceIndex, visiblePaths };
+        }
+        if (!target) {
+          restoreDraggedNode();
+          dropPlacementRef.current = row.path;
+          handleDragEndCleanup(null, true);
+          return;
+        }
+        if (target.type === "file-insert"
+          && initialGroup === sourceGroup && initialIndex === sourceIndex) {
+          dropPlacementRef.current = row.path;
+          handleDragEndCleanup(null, false);
+          return;
+        }
+        if (target.type === "file-insert" && !isValidFileDropScope({
+          containerKey: target.containerKey,
+          folders: fileStore.getState().folders,
+          pointerInside: isPointerInside(listRef.current?.parentElement?.getBoundingClientRect(), pointer.x, pointer.y),
+        })) {
+          // Soltado fuera de toda carpeta válida: cancelar sin mover ni avisar.
+          restoreDraggedNode();
+          dropPlacementRef.current = row.path;
+          handleDragEndCleanup(null, true);
+          return;
+        }
+        const item: DragItem = { kind: row.kind, id: row.id, path: row.path, isRoot: row.isRoot };
+        const baseName = getFileBaseName(row.path);
+        const destinationPath = target.type === "file-into-folder"
+          ? target.folderPath ? `${target.folderPath}/${baseName}` : baseName
+          : target.containerKey ? `${target.containerKey}/${baseName}` : baseName;
+        const listing = fileStore.getState();
+        if (destinationPath !== row.path
+          && (listing.files.includes(destinationPath) || listing.folders.includes(destinationPath))) {
+          restoreDraggedNode();
           dropPlacementRef.current = row.path;
           notification("error", "El destino ya existe");
           handleDragEndCleanup(null, true);
@@ -1386,7 +1481,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           </SortableFolderRow>
         ) : (
           <SortableFileRow key={row.id} row={row}
-            group={fileContainerKeyForPath((folderDrag ? baseRowById.get(row.id) : row)?.path ?? row.path)}
+            group={fileGroupKey(fileContainerKeyForPath((folderDrag ? baseRowById.get(row.id) : row)?.path ?? row.path))}
             folderLayout={folderDrag || droppingRowId !== null || optimisticMove?.kind === "folder"}
             index={fileIndices.get(row.id)!} enabled={row.open} reducedMotion={noAnim}
             isDropping={droppingRowId === row.id}>

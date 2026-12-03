@@ -33,7 +33,6 @@ import {
 import { useToastStore } from "../store/toastStore.ts";
 import {
   checkAndApplyUpdate,
-  getIsCheckingUpdate,
   getPendingRestartVersion,
   restartInstalledUpdate,
 } from "../utils/updater.ts";
@@ -133,7 +132,7 @@ function Preferences(): Component {
         ? THEMES.clearNigth
         : THEMES.auto,
     [currentVersion, setCurrentVersion] = useState<string>(packageJson.version),
-    [checkingUpdate, setCheckingUpdate] = useState<boolean>(() => getIsCheckingUpdate()),
+    [checkingUpdate, setCheckingUpdate] = useState<boolean>(false),
     [releaseNotes, setReleaseNotes] = useState<{ version: string; items: readonly string[] }>(() => {
       try {
         const storedVersion = window.localStorage.getItem("lyra_release_version");
@@ -224,7 +223,7 @@ function Preferences(): Component {
       return;
     }
 
-    if (getIsCheckingUpdate() || checkingUpdate) return;
+    if (checkingUpdate) return;
     setCheckingUpdate(true);
     try {
       await checkAndApplyUpdate(true);

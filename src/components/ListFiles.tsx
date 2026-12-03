@@ -325,7 +325,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
                         : "border-zinc-700 text-zinc-300 shadow-2xl shadow-black/80"
                     }`}
                   >
-                    Los archivos eliminados de Lyra pueden recuperarse desde la papelera de tu sistema operativo.
+                    Los archivos y/o carpetas eliminados de Lyra pueden recuperarse desde la papelera de tu sistema operativo.
                   </div>
                 )}
               </div>
@@ -385,7 +385,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
         onClose={() => { if (!deletionBusy) setIsEmptyModalOpen(false); }}
         onConfirm={handleEmptyArchivedConfirm}
         title="¿Limpiar los archivados?"
-        description="Los archivos y carpetas archivados se quitarán de Lyra y se enviarán a la papelera de tu sistema operativo, desde donde podrás recuperarlos."
+        description="Los archivos y carpetas archivados serán eliminados de Lyra y enviados a la papelera de tu sistema operativo."
         confirmText="Limpiar"
         cancelText="Cancelar"
         variant="danger"

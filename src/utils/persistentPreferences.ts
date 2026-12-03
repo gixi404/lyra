@@ -5,6 +5,12 @@ import { configStore } from "../store/configStore.ts";
 import { logger } from "./logger.ts";
 
 const PREFERENCES_FILE_NAME = ".preferences.json";
+// The webview can only truncate-and-write files (no atomic rename is granted to
+// it), so every save first stores a complete copy here. A crash while the main
+// file is being rewritten therefore always leaves one complete, parseable copy.
+const PREFERENCES_BACKUP_FILE_NAME = ".preferences.json.bak";
+// Unreadable main files are preserved here before anything overwrites them.
+const PREFERENCES_CORRUPT_FILE_NAME = ".preferences.corrupt.json";
 
 export async function ensurePreferencesDirectory(): Promise<void> {
   try {
@@ -98,6 +104,62 @@ export async function getPreferencesFilePath(): Promise<string> {
   return join(MAIN_FOLDER, PREFERENCES_FILE_NAME);
 }
 
+async function getPreferencesBackupFilePath(): Promise<string> {
+  return join(MAIN_FOLDER, PREFERENCES_BACKUP_FILE_NAME);
+}
+
+function parsePreferencesObject(raw: string): PreferencesData | null {
+  if (!raw.trim()) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed !== null && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as PreferencesData : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Reads the preferences file. When the main file is empty or unreadable (for
+ * example after a crash during a write) the corrupt bytes are preserved and the
+ * last complete backup is used instead. The caller must rewrite the main file
+ * when `recovered` is true.
+ */
+async function readPreferencesWithRecovery(filePath: string): Promise<{ data: PreferencesData | null; recovered: boolean }> {
+  const content = await readTextFile(filePath, BASE_DIRECTORY);
+  const data = parsePreferencesObject(content);
+  if (data) return { data, recovered: false };
+
+  logger.error("El archivo de preferencias está vacío o dañado; se intentará restaurar la copia de respaldo");
+  if (content.length > 0) {
+    try {
+      await writeTextFile(await join(MAIN_FOLDER, PREFERENCES_CORRUPT_FILE_NAME), content, BASE_DIRECTORY);
+    } catch (err) {
+      logger.error("No se pudo conservar el archivo de preferencias dañado:", err);
+    }
+  }
+  try {
+    const backupPath = await getPreferencesBackupFilePath();
+    if (await exists(backupPath, BASE_DIRECTORY)) {
+      const backup = parsePreferencesObject(await readTextFile(backupPath, BASE_DIRECTORY));
+      if (backup) return { data: backup, recovered: true };
+    }
+  } catch (err) {
+    logger.error("No se pudo leer la copia de respaldo de preferencias:", err);
+  }
+  logger.error("No existe una copia de respaldo válida de las preferencias; se conservan los valores locales");
+  return { data: null, recovered: false };
+}
+
+async function writePreferencesFile(filePath: string, serialized: string): Promise<void> {
+  try {
+    await writeTextFile(await getPreferencesBackupFilePath(), serialized, BASE_DIRECTORY);
+  } catch (err) {
+    // The backup is a safety net; the main file is still written and reported on failure.
+    logger.warn("No se pudo actualizar la copia de respaldo de preferencias:", err);
+  }
+  await writeTextFile(filePath, serialized, BASE_DIRECTORY);
+}
+
 let initPreferencesPromise: Promise<void> | null = null;
 let startupPreferencesPromise: Promise<void> | null = null;
 
@@ -123,10 +185,9 @@ async function initPersistentPreferencesInternal(): Promise<void> {
     const hasFile = await exists(filePath, BASE_DIRECTORY);
 
     if (hasFile) {
-      const content = await readTextFile(filePath, BASE_DIRECTORY);
-      if (content.trim()) {
-        const fileData = JSON.parse(content) as PreferencesData;
-        let needsSave = false;
+      const { data: fileData, recovered } = await readPreferencesWithRecovery(filePath);
+      if (fileData) {
+        let needsSave = recovered;
 
         // 1. Sincronizar 'paper' (Archivados)
         const localPaperRaw = window.localStorage.getItem("paper");
@@ -191,7 +252,7 @@ async function initPersistentPreferencesInternal(): Promise<void> {
           const now = Date.now();
           fileData.updatedAt = now;
           window.localStorage.setItem("lyra_preferences_updated_at", String(now));
-          await writeTextFile(filePath, JSON.stringify(fileData, null, 2), BASE_DIRECTORY);
+          await writePreferencesFile(filePath, JSON.stringify(fileData, null, 2));
         }
 
         configStore.getState().bumpPrefTick();
@@ -266,7 +327,7 @@ async function processSaveQueue(): Promise<void> {
       }
     }
 
-    await writeTextFile(filePath, JSON.stringify(data, null, 2), BASE_DIRECTORY);
+    await writePreferencesFile(filePath, JSON.stringify(data, null, 2));
     window.localStorage.setItem("lyra_preferences_updated_at", String(now));
 
     for (const req of currentBatch) {

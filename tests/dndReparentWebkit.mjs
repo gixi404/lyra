@@ -966,7 +966,7 @@ async function scenario(name, spec, source, target, options = {}) {
     }
     assert.equal(visual.includes(expected), true, `${name}: visual model`);
     if (!options.reorder && !options.invalid && !virtualSource) assert.equal(visual.includes(options.cancel || options.fail ? options.destination : source), false, `${name}: no stale duplicate`);
-    if (options.reorder) assert.ok(after.rows.indexOf(source) < after.rows.indexOf(target.path),
+    if (options.reorder && !options.expectAfter) assert.ok(after.rows.indexOf(source) < after.rows.indexOf(target.path),
       `${name}: manual order changed (${JSON.stringify(after.rows)})`);
     if (options.expectAfter) {
       const destinationIndex = after.rows.indexOf(options.destination);
@@ -1145,6 +1145,17 @@ try {
     destination: "B/Source.md", centerHover: true, hoverMs: 850, cancel: true,
     leaveHover: { through: "B/Existing.md", outside: "C" },
   });
+  const sameParent = { folders: ["P", "P/S"], files: ["P/Archivo.md", "P/S/Existing.md"], expanded: { "P/S": false } };
+  await scenario("same-parent: center hover expands a folded subfolder", sameParent,
+    "P/Archivo.md", { kind: "folder", path: "P/S" }, {
+      destination: "P/S/Archivo.md", hoverMs: 850, centerHover: true,
+    });
+  for (const offset of [-9, 9]) {
+    await scenario(`same-parent: hovering ${offset < 0 ? "above" : "below"} the row center still expands and exposes the notes`, sameParent,
+      "P/Archivo.md", { kind: "folder", path: "P/S" }, {
+        destination: "P/S/Archivo.md", targetOffsetY: offset, hoverMs: 850, expand: "P/S/Existing.md",
+      });
+  }
   await scenario("collapsed destination", { folders: ["A", "B", "B/C"], files: ["A/Archivo.md", "B/C/Existing.md"], expanded: { "B/C": false } },
     "A/Archivo.md", { kind: "folder", path: "B/C" },
     { destination: "B/C/Archivo.md", expand: "B/C/Existing.md" });
@@ -1247,7 +1258,7 @@ try {
   }, "", { kind: "folder", path: "B" }, {
     sourceKind: "folder", destination: "", assertSourceOnlyCollapsed: true, expectedExpandedDuringDrag: ["B", "C"],
     restart: true, virtualDepth: 1,
-    settledPaths: ["B", "B/Nivel", "", "Root.md", "C", "C/Open.md", "Lyra", "Lyra/Physical.md"],
+    settledPaths: ["B", "", "Root.md", "B/Nivel", "C", "C/Open.md", "Lyra", "Lyra/Physical.md"],
   });
   await scenario("folder: unnesting virtual Lyra returns its notes to the top-level slot", {
     folders: ["A", "B", "B/Nivel"], files: ["Root.md", "B/Nivel/Existing.md"], folderOrder: { "B/Nivel": [""] },
@@ -1317,7 +1328,7 @@ try {
     assertSourceOnlyCollapsed: true,
     centerHover: true, skipCenterStability: true, followMovingTarget: true, followTargetMs: 100,
     folderVisual: true,
-    settledPaths: ["", "Relatos", "Relatos/Antes", "Relatos/Lyra", "Relatos/Lyra/one.md"],
+    settledPaths: ["", "Relatos", "Relatos/Lyra", "Relatos/Lyra/one.md", "Relatos/Antes"],
   });
   await scenario("folder: hovering across a collapsed folder preserves open siblings and restores on Escape", {
     folders: ["A", "B", "C"], files: ["A/Source.md", "B/Existing.md", "C/Open.md"], expanded: { B: false, C: true },
@@ -1410,6 +1421,11 @@ try {
   }, "A/Archivo.md", { kind: "file", path: "B/C/two.md" },
   { destination: "B/C/Archivo.md", expectAfter: "B/C/one.md", consecutive: { file: "A/two.md" }, visual: true });
 
+  await scenario("manual reorder first to last in same folder",
+    { folders: ["B", "C"], files: ["B/Archivo1.md", "B/Archivo2.md", "B/Archivo3.md", "C/Other.md"] },
+    "B/Archivo1.md", { kind: "file", path: "B/Archivo3.md" },
+    { destination: "B/Archivo1.md", reorder: true, targetOffsetY: 16, expectAfter: "B/Archivo3.md", restart: true });
+
   // Regresión del parpadeo: mientras la escritura definitiva del orden está en
   // curso, la proyección optimista debe seguir vigente. Si se retira antes, la
   // fila del archivo cambia de identidad y puede reaparecer en la carpeta de
@@ -1417,7 +1433,7 @@ try {
   await scenario("delayed persistence keeps the moved row stable until definitive order",
     { folders: ["A", "B"], files: ["A/Archivo1.md", "A/Archivo2.md", "B/Archivo3.md", "B/Archivo4.md"] },
     "A/Archivo1.md", { kind: "folder", path: "B" },
-    { destination: "B/Archivo1.md", visual: true, probeFolder: "B", delaySave: 500, centerHover: true, expectAfter: "B/Archivo4.md" });
+    { destination: "B/Archivo1.md", visual: true, probeFolder: "B", delaySave: 500, centerHover: true, expectBefore: "B/Archivo3.md" });
 
   // Nuevas pruebas WebKitGTK de carpetas: estabilidad de expansión, transiciones y profundidad.
   await scenario("folder: staying over auto-expanded folder causes zero repetitive flicker", {

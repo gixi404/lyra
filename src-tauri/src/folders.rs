@@ -1458,6 +1458,7 @@ fn folder_info_at(target: &Path, relative_path: &str) -> Result<FolderInfo, Stri
 #[tauri::command]
 pub async fn list_archived_folders(app: tauri::AppHandle) -> Result<Vec<String>, String> {
     let base = base_dir(&app)?;
+    let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _ = recover_pending_folder_delete_at(&base);
     archived_paths(&base)
 }
@@ -1473,6 +1474,7 @@ pub async fn set_folder_archived(app: tauri::AppHandle, relative_path: String, a
 #[tauri::command]
 pub async fn is_folder_explicitly_archived(app: tauri::AppHandle, relative_path: String) -> Result<bool, String> {
     let base = base_dir(&app)?;
+    let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _ = recover_pending_folder_delete_at(&base);
     let target = folder_path(&base, &relative_path)?;
     if !target.is_dir() { return Ok(false); }
@@ -3587,6 +3589,157 @@ mod tests {
         }));
         assert!(delete_archived_folder_permanently_at(base, "A", None).is_err());
         assert_eq!(std::fs::read(base.join("Sub-original/n.md")).unwrap(), b"old");
+    }
+
+    /// Verifiable inventory of every visible regular file: relative path -> (size, SHA-256).
+    fn audit_inventory(base: &Path) -> BTreeMap<String, (u64, String)> {
+        fn walk(base: &Path, dir: &Path, out: &mut BTreeMap<String, (u64, String)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') { continue; }
+                let path = entry.path();
+                if path.is_dir() {
+                    walk(base, &path, out);
+                } else {
+                    let bytes = std::fs::read(&path).unwrap();
+                    let rel = path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/");
+                    out.insert(rel, (bytes.len() as u64, crate::local_identity::content_sha256(&bytes)));
+                }
+            }
+        }
+        let mut out = BTreeMap::new();
+        walk(base, base, &mut out);
+        out
+    }
+
+    fn audit_dir_listing(base: &Path) -> Vec<String> {
+        fn walk(base: &Path, dir: &Path, out: &mut Vec<String>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_name().to_string_lossy().starts_with('.') { continue; }
+                let path = entry.path();
+                if path.is_dir() {
+                    out.push(path.strip_prefix(base).unwrap().to_string_lossy().replace('\\', "/"));
+                    walk(base, &path, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(base, base, &mut out);
+        out.sort();
+        out
+    }
+
+    /// AUDIT-2.1.x: combined rename -> move -> archive folder -> recover -> move -> restart
+    /// sequence over a fictitious dataset (empty, large, accented, duplicate-named and
+    /// over-long notes, nested and empty folders). Every step compares the full SHA-256
+    /// inventory so that a lost, altered, duplicated or stray file fails the test.
+    #[test]
+    fn audit_combined_rename_move_archive_recover_restart_preserves_every_byte() {
+        let root = tempfile::tempdir().unwrap();
+        let base = root.path();
+        let long_name = format!("{}.txt", "n".repeat(200));
+        let large: Vec<u8> = (0..2_000_000u32).map(|i| b'a' + (i % 23) as u8).collect();
+        let dataset: Vec<(&str, Vec<u8>)> = vec![
+            ("dup.md", b"root duplicate".to_vec()),
+            ("Proyectos/dup.md", b"nested duplicate, different bytes".to_vec()),
+            ("Proyectos/\u{c1}\u{f1}o 2026/grande.md", large),
+            ("Proyectos/\u{c1}\u{f1}o 2026/vac\u{ed}a.txt", Vec::new()),
+            ("Proyectos/\u{c1}\u{f1}o 2026/Q1/\u{d1}and\u{fa} \u{2014} \u{bf}qu\u{e9} #1 [x].txt", "l\u{ed}nea1\r\nl\u{ed}nea2\n\u{1f3b5}".as_bytes().to_vec()),
+            ("Proyectos/\u{c1}\u{f1}o 2026/Q1/larga.md", long_name.clone().into_bytes()),
+            ("suelta.txt", b"loose note".to_vec()),
+        ];
+        for folder in ["Proyectos", "Proyectos/\u{c1}\u{f1}o 2026", "Proyectos/\u{c1}\u{f1}o 2026/Q1", "Vac\u{ed}a"] {
+            create_folder_at(base, folder).unwrap();
+        }
+        let mut expected: BTreeMap<String, (u64, String)> = BTreeMap::new();
+        for (path, bytes) in &dataset {
+            crate::gdrive::provenance::create_local_note(base, path, bytes, None).unwrap();
+            expected.insert(path.to_string(), (bytes.len() as u64, crate::local_identity::content_sha256(bytes)));
+        }
+        assert_eq!(audit_inventory(base), expected, "initial inventory");
+        let folders_before = audit_dir_listing(base);
+
+        let step = |label: &str, expected: &BTreeMap<String, (u64, String)>| {
+            assert_eq!(&audit_inventory(base), expected, "inventory after {label}");
+        };
+        let rename_key = |expected: &mut BTreeMap<String, (u64, String)>, from: &str, to: &str| {
+            let entry = expected.remove(from).unwrap_or_else(|| panic!("{from} missing from expectation"));
+            expected.insert(to.to_string(), entry);
+        };
+
+        // 1. Rename a note; the same-named note in another folder must be untouched.
+        move_note_at(base, "dup.md", "dup-renombrada.md").unwrap();
+        remove_move_journal(base).unwrap();
+        rename_key(&mut expected, "dup.md", "dup-renombrada.md");
+        step("rename", &expected);
+
+        // 2. Moving a note onto an occupied destination is refused and loses nothing.
+        assert!(move_note_at(base, "dup-renombrada.md", "Proyectos/dup.md").is_err());
+        let _ = remove_move_journal(base);
+        step("refused collision", &expected);
+
+        // 3. Move a note into a nested folder.
+        move_note_at(base, "suelta.txt", "Proyectos/\u{c1}\u{f1}o 2026/Q1/suelta.txt").unwrap();
+        remove_move_journal(base).unwrap();
+        rename_key(&mut expected, "suelta.txt", "Proyectos/\u{c1}\u{f1}o 2026/Q1/suelta.txt");
+        step("move into nested folder", &expected);
+
+        // 4. Archive the folder that contains everything (logical only: no byte may move or change).
+        assert_eq!(set_folder_archived_at(base, "Proyectos", true).unwrap(), vec!["Proyectos".to_string()]);
+        step("archive folder", &expected);
+        assert_eq!(archived_paths(base).unwrap(), vec!["Proyectos".to_string()]);
+        // Creating inside an archived folder is blocked.
+        assert!(ensure_active_parent_at(base, "Proyectos/nueva.md").is_err());
+
+        // 5. Recover the archived folder to a new location chosen by the user.
+        move_folder_at_inner(base, "Proyectos", "Vac\u{ed}a/Recuperados", None, true).unwrap();
+        remove_move_journal(base).unwrap();
+        let moved: BTreeMap<String, (u64, String)> = expected.iter().map(|(path, value)| {
+            let new_path = match path.strip_prefix("Proyectos/") {
+                Some(rest) => format!("Vac\u{ed}a/Recuperados/{rest}"),
+                None => path.clone(),
+            };
+            (new_path, value.clone())
+        }).collect();
+        expected = moved;
+        step("recover folder", &expected);
+        assert!(archived_paths(base).unwrap().is_empty(), "recovered folder must leave Archivados");
+        assert!(!base.join("Proyectos").exists(), "no duplicate left at the original path");
+        assert!(ensure_active_parent_at(base, "Vac\u{ed}a/Recuperados/nueva.md").is_ok());
+
+        // 6. Move the note again, out of the recovered subtree.
+        let from = "Vac\u{ed}a/Recuperados/\u{c1}\u{f1}o 2026/Q1/suelta.txt";
+        move_note_at(base, from, "suelta.txt").unwrap();
+        remove_move_journal(base).unwrap();
+        rename_key(&mut expected, from, "suelta.txt");
+        step("move note out", &expected);
+
+        // 7. "Restart": run every startup recovery routine; nothing may change.
+        recover_move_at(base).unwrap();
+        crate::local_identity::recover_save(base).unwrap();
+        step("restart recovery", &expected);
+        assert!(read_move_journal(base).unwrap().is_none());
+        assert!(archived_paths(base).unwrap().is_empty());
+
+        // 8. Every note opens with its exact original content after the restart.
+        for (path, (size, hash)) in &expected {
+            let (_, text) = crate::local_identity::open_note(base, path).unwrap();
+            assert_eq!(text.len() as u64, *size, "size of {path}");
+            assert_eq!(&crate::local_identity::content_sha256(text.as_bytes()), hash, "hash of {path}");
+        }
+
+        // 9. The folder hierarchy matches the expected physical tree (empty folders included).
+        let mut expected_folders: Vec<String> = folders_before.iter().map(|folder| {
+            if folder == "Proyectos" || folder.starts_with("Proyectos/") {
+                format!("Vac\u{ed}a/Recuperados{}", &folder["Proyectos".len()..])
+            } else { folder.clone() }
+        }).collect();
+        expected_folders.push("Vac\u{ed}a/Recuperados".to_string());
+        expected_folders.sort();
+        expected_folders.dedup();
+        assert_eq!(audit_dir_listing(base), expected_folders, "physical hierarchy");
     }
 
 }

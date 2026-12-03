@@ -33,7 +33,7 @@ export function placeFolder(
   if (newPath !== source.path && rows.some(row => row.path === newPath)) return null;
   const siblings = rows.filter(row => row.kind === "folder"
     && row.id !== source.id && row.parent === parent).map(row => row.path);
-  const index = zone === "inside" ? siblings.length : siblings.indexOf(anchor.path);
+  const index = zone === "inside" ? 0 : siblings.indexOf(anchor.path);
   if (index < 0) return null;
   siblings.splice(zone === "after" ? index + 1 : index, 0, newPath);
   return { oldPath: source.path, newPath, parent, anchorId: anchor.id, zone, siblings };

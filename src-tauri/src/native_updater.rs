@@ -210,24 +210,46 @@ pub fn detect_installation_format() -> InstallationInfo {
     }
 }
 
-/// Compares two semver version strings. Returns 1 if a > b, -1 if a < b, 0 if equal.
-pub fn compare_semver(a: &str, b: &str) -> i32 {
-    let clean_a = a.trim_start_matches('v');
-    let clean_b = b.trim_start_matches('v');
-    let parts_a: Vec<u64> = clean_a.split('.').filter_map(|s| s.parse().ok()).collect();
-    let parts_b: Vec<u64> = clean_b.split('.').filter_map(|s| s.parse().ok()).collect();
+/// Parses a plain dotted numeric version ("2.1.1" or "v2.1.1").
+/// Rejects empty components, non-digit components and pre-release or build
+/// suffixes, so a malformed manifest version can never shift components and
+/// be mistaken for a newer release.
+pub fn parse_version(raw: &str) -> Result<Vec<u64>, String> {
+    let clean = raw.trim().trim_start_matches('v');
+    if clean.is_empty() {
+        return Err("Versión vacía".to_string());
+    }
+    let parts: Vec<&str> = clean.split('.').collect();
+    if parts.len() > 4 {
+        return Err(format!("Versión inválida: '{raw}'"));
+    }
+    parts
+        .into_iter()
+        .map(|part| {
+            if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(format!("Versión inválida: '{raw}'"));
+            }
+            part.parse::<u64>().map_err(|_| format!("Versión inválida: '{raw}'"))
+        })
+        .collect()
+}
 
+/// Compares two dotted numeric versions. Returns 1 if a > b, -1 if a < b, 0 if equal.
+/// Fails when either version is not strictly numeric.
+pub fn compare_versions(a: &str, b: &str) -> Result<i32, String> {
+    let parts_a = parse_version(a)?;
+    let parts_b = parse_version(b)?;
     let max_len = parts_a.len().max(parts_b.len());
     for i in 0..max_len {
         let val_a = parts_a.get(i).copied().unwrap_or(0);
         let val_b = parts_b.get(i).copied().unwrap_or(0);
         if val_a > val_b {
-            return 1;
+            return Ok(1);
         } else if val_a < val_b {
-            return -1;
+            return Ok(-1);
         }
     }
-    0
+    Ok(0)
 }
 
 fn base64_to_string(b64_string: &str) -> Result<String, String> {
@@ -331,7 +353,7 @@ pub async fn check_native_update(
         .await
         .map_err(|e| format!("Could not parse release manifest JSON: {e}"))?;
 
-    if compare_semver(&manifest.version, current_version) <= 0 {
+    if compare_versions(&manifest.version, current_version)? <= 0 {
         return Ok(None);
     }
 
@@ -613,13 +635,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_compare_semver() {
-        assert_eq!(compare_semver("2.0.18", "2.0.18"), 0);
-        assert_eq!(compare_semver("v2.0.19", "2.0.18"), 1);
-        assert_eq!(compare_semver("2.0.18", "v2.0.19"), -1);
-        assert_eq!(compare_semver("2.1.0", "2.0.19"), 1);
-        assert_eq!(compare_semver("3.0.0", "2.9.9"), 1);
-        assert_eq!(compare_semver("2.0.18", "2.0.18.1"), -1);
+    fn test_compare_versions() {
+        assert_eq!(compare_versions("2.0.18", "2.0.18"), Ok(0));
+        assert_eq!(compare_versions("v2.0.19", "2.0.18"), Ok(1));
+        assert_eq!(compare_versions("2.0.18", "v2.0.19"), Ok(-1));
+        assert_eq!(compare_versions("2.1.0", "2.0.19"), Ok(1));
+        assert_eq!(compare_versions("3.0.0", "2.9.9"), Ok(1));
+        assert_eq!(compare_versions("2.0.18", "2.0.18.1"), Ok(-1));
+        // Upgrade path 2.1.0 -> 2.1.1 -> 2.1.2, and no-update cases.
+        assert_eq!(compare_versions("2.1.1", "2.1.0"), Ok(1));
+        assert_eq!(compare_versions("2.1.1", "2.1.1"), Ok(0));
+        assert_eq!(compare_versions("2.1.0", "2.1.1"), Ok(-1));
+        assert_eq!(compare_versions("2.10.0", "2.9.0"), Ok(1));
+    }
+
+    #[test]
+    fn test_compare_versions_rejects_malformed_manifest_versions() {
+        // Regression: the old parser silently dropped non-numeric components,
+        // so "2.x.9" became [2, 9] and was offered as newer than 2.1.1.
+        for bad in ["2.x.9", "", "v", "2..1", "2.1.1-rc1", "2.1.1+build", "abc", "2.1.-1", "1.2.3.4.5", "2.1. 1"] {
+            assert!(compare_versions(bad, "2.1.1").is_err(), "{bad:?} must be rejected");
+            assert!(compare_versions("2.1.1", bad).is_err(), "{bad:?} must be rejected");
+        }
     }
 
     #[test]

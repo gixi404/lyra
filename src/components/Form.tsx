@@ -3,6 +3,7 @@ import useFile from "../hooks/useFile.ts";
 import usePreferences from "../hooks/usePreferences.ts";
 import ModalSort from "./ModalSort.tsx";
 import CreateNoteDialog from "./CreateNoteDialog.tsx";
+import Modal from "./Modal.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import { configStore } from "../store/configStore.ts";
 import { fileStore } from "../store/fileStore.ts";
@@ -87,6 +88,9 @@ function Form(): Component {
     ),
     [isModalOpen, setIsModalOpen] = useState<boolean>(false),
     [initialFolder, setInitialFolder] = useState(""),
+    [subfolderParent, setSubfolderParent] = useState<string | null>(null),
+    [subfolderBusy, setSubfolderBusy] = useState(false),
+    [subfolderError, setSubfolderError] = useState(""),
     [isSortModalOpen, setIsSortModalOpen] = useState<boolean>(false),
     { search, setSearch } = searchStore(
       useShallow(state => ({
@@ -112,9 +116,31 @@ function Form(): Component {
       setInitialFolder((event as CustomEvent<string>).detail ?? "");
       setIsModalOpen(true);
     };
+    const openSubfolder = (event: Event) => {
+      setSubfolderError("");
+      setSubfolderParent((event as CustomEvent<string>).detail ?? "");
+    };
     window.addEventListener("lyra:create-note-in-folder", openInFolder);
-    return () => window.removeEventListener("lyra:create-note-in-folder", openInFolder);
+    window.addEventListener("lyra:create-subfolder-in-folder", openSubfolder);
+    return () => {
+      window.removeEventListener("lyra:create-note-in-folder", openInFolder);
+      window.removeEventListener("lyra:create-subfolder-in-folder", openSubfolder);
+    };
   }, []);
+
+  async function handleCreateSubfolder(name: string): Promise<void> {
+    if (subfolderBusy || subfolderParent === null || !name) return;
+    setSubfolderBusy(true);
+    setSubfolderError("");
+    try {
+      await createFolder(subfolderParent, name);
+      setSubfolderParent(null);
+    } catch (reason) {
+      setSubfolderError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setSubfolderBusy(false);
+    }
+  }
 
   useEffect(() => {
     const handleGlobalShortcuts = (e: KeyboardEvent): void => {
@@ -402,6 +428,19 @@ function Form(): Component {
         onClose={() => setIsModalOpen(false)}
         onCreate={handleCreateConfirm}
         onCreateFolder={createFolder}
+      />
+
+      <Modal
+        isOpen={subfolderParent !== null}
+        onClose={() => { if (!subfolderBusy) { setSubfolderParent(null); setSubfolderError(""); } }}
+        onConfirm={(name) => void handleCreateSubfolder(name ?? "")}
+        title="Nueva subcarpeta"
+        hasInput
+        inputPlaceholder="Nombre de la carpeta"
+        confirmText="Crear"
+        cancelText="Cancelar"
+        busy={subfolderBusy}
+        error={subfolderError}
       />
     </>
   );

@@ -49,7 +49,7 @@ test("physical Lyra can be moved while cycles and occupied paths are rejected", 
   const descendant = rows.find(row => row.path === "Lyra/Sub")!;
   const parent = rows.find(row => row.path === "Relatos")!;
   const child = rows.find(row => row.path === "Relatos/Archivo")!;
-  assert.deepEqual(placeFolder(rows, root, parent, "inside")?.siblings, ["Relatos/Archivo", ""]);
+  assert.deepEqual(placeFolder(rows, root, parent, "inside")?.siblings, ["", "Relatos/Archivo"]);
   assert.deepEqual(placeFolder(rows, root, child, "before")?.siblings, ["", "Relatos/Archivo"]);
   assert.deepEqual(placeFolder(rows, root, parent, "after")?.siblings, ["Lyra", "Relatos", ""]);
   assert.deepEqual(placeFolder(rows, parent, root, "before")?.siblings, ["Relatos", "", "Lyra"]);
@@ -73,23 +73,23 @@ test("virtual Lyra changes explorer parents without moving its notes", () => {
   assert.equal(placement.newPath, "");
   assert.equal(placement.parent, "B/Nivel");
   const next = applyFolderPlacement(order, placement);
-  assert.deepEqual(next, { $top: ["A", "B"], "B/Nivel": ["B/Nivel/Una", "B/Nivel/Otra", ""] });
+  assert.deepEqual(next, { $top: ["A", "B"], "B/Nivel": ["", "B/Nivel/Una", "B/Nivel/Otra"] });
 
   const nested = flattenVisible(buildFolderTree(folders, files, next), {}, true, next);
   assert.deepEqual(nested.map(row => [row.path, row.depth]), [
-    ["A", 0], ["B", 0], ["B/Nivel", 1], ["B/Nivel/Una", 2], ["B/Nivel/Otra", 2],
-    ["", 2], ["Raiz.md", 3], ["B/Nivel/Nota.md", 2],
+    ["A", 0], ["B", 0], ["B/Nivel", 1], ["", 2], ["Raiz.md", 3], ["B/Nivel/Una", 2], ["B/Nivel/Otra", 2],
+    ["B/Nivel/Nota.md", 2],
   ]);
   const nestedRoot = nested.find(row => row.isRoot)!;
   assert.equal(nestedRoot.id, root.id);
   const aside = placeFolder(nested, nested.find(row => row.path === "A")!, nestedRoot, "before")!;
   assert.equal(aside.newPath, "B/Nivel/A");
-  assert.deepEqual(aside.siblings, ["B/Nivel/Una", "B/Nivel/Otra", "B/Nivel/A", ""]);
+  assert.deepEqual(aside.siblings, ["B/Nivel/A", "", "B/Nivel/Una", "B/Nivel/Otra"]);
   assert.equal(placeFolder(nested, host, nestedRoot, "inside"), null);
 
   const moveHost = placeFolder(nested, host, nested.find(row => row.path === "A")!, "inside")!;
   const moved = applyFolderPlacement(next, moveHost);
-  assert.deepEqual(moved["A/Nivel"], ["A/Nivel/Una", "A/Nivel/Otra", ""]);
+  assert.deepEqual(moved["A/Nivel"], ["", "A/Nivel/Una", "A/Nivel/Otra"]);
 });
 
 

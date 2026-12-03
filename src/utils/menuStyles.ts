@@ -14,7 +14,7 @@ export function menuBackgroundColor(isDay: boolean): string {
 
 export function menuPanelClass(isDay: boolean): string {
   return twMerge(
-    "w-44 rounded-xl border py-1 flex flex-col text-xs font-medium",
+    "w-44 h-auto rounded-xl border py-1 flex flex-col text-xs font-medium",
     isDay
       ? "border-neutral-200 text-neutral-700 shadow-xl shadow-neutral-400/30"
       : "border-zinc-700 text-zinc-200 shadow-2xl shadow-black/80"

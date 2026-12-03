@@ -4,6 +4,15 @@ import { fileStore } from "../store/fileStore.ts";
 import { savePersistentPreferencesNow } from "./persistentPreferences.ts";
 import { logger } from "./logger.ts";
 
+export function readPaperList(raw: string): string[] {
+  try {
+    const parsed: unknown = JSON.parse(raw || "[]");
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
 export interface ArchiveProjection {
   archivedNames: string[];
   conflictNames: string[];

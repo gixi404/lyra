@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { Archive, Calendar, FileText, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
+import { Archive, Calendar, FilePlus, FileText, FolderPlus, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { fileStore, publishAfterListExit } from "../store/fileStore.ts";
 import { configStore } from "../store/configStore.ts";
 import useStorage from "../hooks/useStorage.ts";
@@ -236,6 +236,10 @@ export default function FolderMenu({ path, archived = false, structural = false,
 
       {canRename && <>
         <MenuItem icon={Pencil} label="Renombrar" onSelect={() => { setMode("rename"); }} />
+        <MenuSeparator />
+        <MenuItem icon={FilePlus} label="Nuevo archivo" onSelect={() => { window.dispatchEvent(new CustomEvent<string>("lyra:create-note-in-folder", { detail: path })); }} />
+        <MenuSeparator />
+        <MenuItem icon={FolderPlus} label="Nueva subcarpeta" onSelect={() => { window.dispatchEvent(new CustomEvent<string>("lyra:create-subfolder-in-folder", { detail: path })); }} />
         <MenuSeparator />
       </>}
 

@@ -40,6 +40,8 @@ export type {
 export { compareVersions, categorizeUpdateError, isUpdateCancellation };
 
 let isChecking = false;
+let activeCheckPromise: Promise<boolean> | null = null;
+let activeCheckIsManual = false;
 let pendingRestartVersion: string | null = null;
 let restartInProgress = false;
 let activeUpdaterToastId: string | null = null;
@@ -368,8 +370,14 @@ export async function checkAndApplyUpdate(
     return true;
   }
 
-  // 2. Prevenir comprobaciones concurrentes
+  // 2. Prevenir comprobaciones concurrentes; si hay una comprobación silenciosa
+  // de fondo en curso y el usuario pulsa "Buscar", esperar a que termine y
+  // ejecutar la comprobación manual en lugar de ignorar el clic.
   if (isChecking) {
+    if (isManual && !activeCheckIsManual && activeCheckPromise) {
+      await activeCheckPromise;
+      return checkAndApplyUpdate(true, options);
+    }
     return false;
   }
 
@@ -382,7 +390,9 @@ export async function checkAndApplyUpdate(
   }
 
   isChecking = true;
+  activeCheckIsManual = isManual;
 
+  const run = (async (): Promise<boolean> => {
   try {
     let installInfo: InstallationInfo | null = null;
     try {
@@ -586,5 +596,11 @@ export async function checkAndApplyUpdate(
     }
   } finally {
     isChecking = false;
+    activeCheckIsManual = false;
+    activeCheckPromise = null;
   }
+  })();
+
+  activeCheckPromise = run;
+  return await run;
 }

@@ -415,6 +415,58 @@ test("coordination between background check and 'Actualizar ahora' action", asyn
   assert.equal(isChecking, false, "Lock must be released after manual install completes");
 });
 
+test("manual check while background check is in flight waits and executes manual flow", async () => {
+  if (typeof globalThis.window === "undefined") {
+    (globalThis as unknown as { window: unknown }).window = {
+      localStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
+      sessionStorage: { setItem: () => {}, getItem: () => null, removeItem: () => {} },
+    };
+  }
+  const notifications: string[] = [];
+  let pluginChecks = 0;
+
+  const slowBg = checkAndApplyUpdate(false, {
+    getInstallInfo: async () => ({
+      format: "windows",
+      is_package_managed: true,
+      bundle_type: "msi",
+      supports_official_updater: true,
+    }),
+    checkUpdaterPlugin: async () => {
+      pluginChecks++;
+      await new Promise(resolve => setTimeout(resolve, 25));
+      return null;
+    },
+    onNotification: (_type, msg) => {
+      notifications.push(msg);
+      return "bg";
+    },
+  });
+
+  const manual = checkAndApplyUpdate(true, {
+    getInstallInfo: async () => ({
+      format: "windows",
+      is_package_managed: true,
+      bundle_type: "msi",
+      supports_official_updater: true,
+    }),
+    checkUpdaterPlugin: async () => {
+      pluginChecks++;
+      return null;
+    },
+    onNotification: (_type, msg) => {
+      notifications.push(msg);
+      return "manual";
+    },
+  });
+
+  const [bgOk, manualOk] = await Promise.all([slowBg, manual]);
+  assert.equal(bgOk, true);
+  assert.equal(manualOk, true, "el clic manual no debe descartarse en silencio");
+  assert.equal(pluginChecks, 2, "la comprobación manual se ejecuta al terminar la de fondo");
+  assert.deepEqual(notifications, ["Lyra está en la última versión disponible."]);
+});
+
 test("AUD-UPD-001 regression: checkAndApplyUpdate(false) discovers update but NEVER calls download() or install()", async () => {
   let downloadCalled = false;
   let installCalled = false;
