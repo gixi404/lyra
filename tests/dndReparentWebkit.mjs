@@ -214,7 +214,7 @@ async function scenario(name, spec, source, target, options = {}) {
         await execute(`document.querySelector(${JSON.stringify(dialogSelector)}).querySelector('form button[type=button]').click();`);
         let destinations = [];
         for (let i = 0; i < 75 && destinations.length === 0; i++) {
-          destinations = await execute(`return [...document.querySelectorAll(${JSON.stringify(`${dialogSelector} [role="listbox"] button`)})].map(button => button.textContent.trim());`);
+          destinations = await execute(`const boxes = [...document.querySelectorAll('[role="listbox"]')]; const last = boxes.at(-1); return last ? [...last.querySelectorAll('button')].map(button => button.textContent.trim()) : [];`);
           if (!destinations.length) await sleep(40);
         }
         assert.deepEqual(destinations, ["Nueva carpeta", ...expectedOptions], `${name}: the picker lists valid destinations`);
