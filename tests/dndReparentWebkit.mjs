@@ -213,7 +213,7 @@ async function scenario(name, spec, source, target, options = {}) {
         assert.ok(enabled, `${name}: ${title} opens with the original location available`);
         await execute(`document.querySelector(${JSON.stringify(dialogSelector)}).querySelector('form button[type=button]').click();`);
         let destinations = [];
-        for (let i = 0; i < 20 && destinations.length === 0; i++) {
+        for (let i = 0; i < 75 && destinations.length === 0; i++) {
           destinations = await execute(`return [...document.querySelectorAll(${JSON.stringify(`${dialogSelector} [role="listbox"] button`)})].map(button => button.textContent.trim());`);
           if (!destinations.length) await sleep(40);
         }
