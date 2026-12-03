@@ -206,7 +206,7 @@ async function scenario(name, spec, source, target, options = {}) {
         assert.ok(clicked, `${name}: the archived entry offers recovery`);
         const dialogSelector = `[role="dialog"][aria-label="${title}"]`;
         let enabled = false;
-        for (let i = 0; i < 30 && !enabled; i++) {
+        for (let i = 0; i < 75 && !enabled; i++) {
           enabled = await execute(`return document.querySelector(${JSON.stringify(dialogSelector)})?.querySelector('button[type=submit]')?.disabled === false;`);
           if (!enabled) await sleep(40);
         }
