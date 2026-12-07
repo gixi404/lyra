@@ -8,6 +8,7 @@ import {
   ChevronDown,
   CaseSensitive as FontIcon,
   Command,
+  FileText,
   Folder as FolderIcon,
   Focus as FocusIcon,
   Mouse,
@@ -118,11 +119,15 @@ function Preferences(): Component {
       myFontValue,
       myAlign,
       myParagraphFocus,
+      myShowFileExtension,
+      myCaretParticles,
       myScrollSpeed,
     } = usePreferences(),
     { getItem, setItem } = useStorage(),
     toggleThemeTick = configStore(state => state.toggleThemeTick),
     paragraphFocus = myParagraphFocus(),
+    showFileExtension = myShowFileExtension(),
+    caretParticles = myCaretParticles(),
     currentScrollSpeed = myScrollSpeed(),
     savedTheme = getItem("theme", THEMES.auto),
     currentTheme =
@@ -249,6 +254,14 @@ function Preferences(): Component {
 
   function toggleParagraphFocus(): void {
     setItem("paragraph-focus", JSON.stringify(!paragraphFocus));
+  }
+
+  function toggleShowFileExtension(): void {
+    setItem("show-file-extension", JSON.stringify(!showFileExtension));
+  }
+
+  function toggleCaretParticles(): void {
+    setItem("caret-particles", JSON.stringify(!caretParticles));
   }
 
   function changeTheme(val: string): void {
@@ -435,6 +448,58 @@ function Preferences(): Component {
                   )}
                 >
                   {paragraphFocus ? (d.Enabled ?? "Activado") : (d.Disabled ?? "Desactivado")}
+                </button>
+              </div>
+            </div>
+
+            {/* Extensión de archivo */}
+            <div className="flex justify-between items-center w-full gap-x-2">
+              <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
+                <FileText size={22} className="sm:w-[25px] sm:h-[25px]" />
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Extensión de archivo</p>
+              </div>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={toggleShowFileExtension}
+                  className={twMerge(
+                    "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
+                    isDay
+                      ? showFileExtension
+                        ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
+                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                      : showFileExtension
+                        ? "bg-sky-500/20 text-sky-300 border-sky-400/50 font-semibold"
+                        : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
+                  )}
+                >
+                  {showFileExtension ? "Visible" : "Oculto"}
+                </button>
+              </div>
+            </div>
+
+            {/* Partículas al escribir */}
+            <div className="flex justify-between items-center w-full gap-x-2">
+              <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
+                <Sparkles size={22} className="sm:w-[25px] sm:h-[25px]" />
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Partículas al escribir</p>
+              </div>
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={toggleCaretParticles}
+                  className={twMerge(
+                    "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
+                    isDay
+                      ? caretParticles
+                        ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
+                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
+                      : caretParticles
+                        ? "bg-sky-500/20 text-sky-300 border-sky-400/50 font-semibold"
+                        : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
+                  )}
+                >
+                  {caretParticles ? (d.Enabled ?? "Activado") : (d.Disabled ?? "Desactivado")}
                 </button>
               </div>
             </div>

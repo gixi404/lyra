@@ -72,6 +72,14 @@ function usePreferences(): Preferences {
     return readBoolean("paragraph-focus", "true");
   }
 
+  function myShowFileExtension(): boolean {
+    return readBoolean("show-file-extension", "false");
+  }
+
+  function myCaretParticles(): boolean {
+    return readBoolean("caret-particles", "true");
+  }
+
   function myPaper(files: string[] = []): string[] {
     const paper: string[] = JSON.parse(getItem("paper", "[]")) as string[];
     return files.length > 0 ? normalizeStoredFileNames(paper, files) : paper;
@@ -101,6 +109,8 @@ function usePreferences(): Preferences {
     myFontSize,
     myTheme,
     myParagraphFocus,
+    myShowFileExtension,
+    myCaretParticles,
     myPaper,
     myScroll,
     myScrollSpeed,
@@ -120,6 +130,8 @@ interface Preferences {
   myFontSize: () => string;
   myTheme: () => string;
   myParagraphFocus: () => boolean;
+  myShowFileExtension: () => boolean;
+  myCaretParticles: () => boolean;
   myPaper: (files?: string[]) => string[];
   myScroll: (fileName: string) => number;
   myScrollSpeed: () => number;

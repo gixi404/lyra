@@ -1,5 +1,5 @@
 export const DEFAULT_SCROLL_SPEED = 1.0;
-export const MIN_SCROLL_SPEED = 0.5;
+export const MIN_SCROLL_SPEED = 0.25;
 export const MAX_SCROLL_SPEED = 3.0;
 export const SCROLL_SPEED_STEP = 0.25;
 export const SCROLL_SPEED_STORAGE_KEY = "scroll-speed";

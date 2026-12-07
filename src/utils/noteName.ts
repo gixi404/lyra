@@ -106,6 +106,11 @@ export function isReservedWindowsFileName(name: string): boolean {
   return RESERVED_WINDOWS_NAMES.has(stem);
 }
 
+export function isMarkdownFile(fileName?: string | null): boolean {
+  if (!fileName) return false;
+  return fileName.trim().toLowerCase().endsWith(".md");
+}
+
 export function noteLabel(fileName: string): string {
   return `«${noteTitle(fileName)}»`;
 }

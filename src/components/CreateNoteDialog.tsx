@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { animated, useTransition } from "@react-spring/web";
+import { ChevronDown } from "lucide-react";
 import { themes } from "../utils/helpers.ts";
+import { SUPPORTED_NOTE_EXTENSIONS } from "../utils/noteName.ts";
 import translations from "../utils/dictionary.ts";
 import FolderPicker from "./FolderPicker.tsx";
 
@@ -16,8 +18,12 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
   const d = translations();
   const { isDay } = themes();
   const [name, setName] = useState("");
+  const [extensionMode, setExtensionMode] = useState<".txt" | ".md" | "other">(".txt");
+  const [isExtMenuOpen, setIsExtMenuOpen] = useState(false);
+  const [customExtension, setCustomExtension] = useState("");
   const [folder, setFolder] = useState(initialFolder);
   const inputRef = useRef<HTMLInputElement>(null);
+  const extMenuRef = useRef<HTMLDivElement>(null);
 
   const transitions = useTransition(isOpen, {
     from: { opacity: 0, transform: "scale(0.96) translateY(6px)" },
@@ -29,6 +35,9 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
   useEffect(() => {
     if (!isOpen) return;
     setName("");
+    setExtensionMode(".txt");
+    setIsExtMenuOpen(false);
+    setCustomExtension("");
     setFolder(initialFolder);
 
     const focusInput = () => {
@@ -73,14 +82,43 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
     };
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!isExtMenuOpen) return;
+    const handleOutside = (e: globalThis.MouseEvent) => {
+      if (extMenuRef.current && !extMenuRef.current.contains(e.target as Node)) {
+        setIsExtMenuOpen(false);
+      }
+    };
+    window.addEventListener("mousedown", handleOutside);
+    return () => window.removeEventListener("mousedown", handleOutside);
+  }, [isExtMenuOpen]);
+
+  const normalizedCustomExt = customExtension.trim().replace(/^\.+/, "");
+  const isCustomExtEmpty = extensionMode === "other" && normalizedCustomExt.length === 0;
+  const isCustomExtValid =
+    extensionMode !== "other" ||
+    (normalizedCustomExt.length > 0 && /^[a-zA-Z0-9_-]+$/.test(normalizedCustomExt));
+  const resolvedExtension =
+    extensionMode === "other" ? `.${normalizedCustomExt}` : extensionMode;
+  const isUnsupportedCustomExt =
+    extensionMode === "other" &&
+    isCustomExtValid &&
+    !SUPPORTED_NOTE_EXTENSIONS.includes(
+      resolvedExtension.toLowerCase() as (typeof SUPPORTED_NOTE_EXTENSIONS)[number]
+    );
+
   const handleSubmit = (e: FormEvent) => {
     e.preventDefault();
     // Los formularios de diálogos anidados (como la creación de carpeta del
     // selector de destino) se montan por portal, pero sus eventos React siguen
     // burbujeando hasta este formulario. Solo este formulario debe crear el archivo.
     if (e.target !== e.currentTarget) return;
-    if (!name.trim()) return;
-    onCreate(name.trim(), folder);
+    const rawName = name.trim();
+    if (!rawName || !isCustomExtValid) return;
+    const finalName = rawName.toLowerCase().endsWith(resolvedExtension.toLowerCase())
+      ? rawName
+      : `${rawName}${resolvedExtension}`;
+    onCreate(finalName, folder);
   };
 
   const handleBackdropClick = (e: MouseEvent) => {
@@ -130,20 +168,119 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                   >
                     Nombre del nuevo archivo
                   </label>
-                  <input
-                    id="new-note-name"
-                    ref={inputRef}
-                    autoFocus
-                    type="text"
-                    value={name}
-                    onChange={e => setName(e.target.value)}
-                    placeholder="¿Cómo se llama la obra maestra?"
-                    className={`w-full px-4 py-2.5 text-sm rounded-xl border outline-none transition-all ${
-                      isDay
-                        ? "bg-neutral-50 border-neutral-300 text-neutral-900 focus:border-accent focus:bg-white focus:ring-2 focus:ring-accent/20"
-                        : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-sky-500 focus:bg-zinc-800 focus:ring-2 focus:ring-sky-500/20"
-                    }`}
-                  />
+                  <div className="flex items-center gap-2">
+                    <input
+                      id="new-note-name"
+                      ref={inputRef}
+                      autoFocus
+                      type="text"
+                      value={name}
+                      onChange={e => setName(e.target.value)}
+                      placeholder="¿Cómo se llama la obra maestra?"
+                      className={`flex-1 min-w-0 px-4 py-2.5 text-sm rounded-xl border outline-none transition-all ${
+                        isDay
+                          ? "bg-neutral-50 border-neutral-300 text-neutral-900 focus:border-accent focus:bg-white focus:ring-2 focus:ring-accent/20"
+                          : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-sky-500 focus:bg-zinc-800 focus:ring-2 focus:ring-sky-500/20"
+                      }`}
+                    />
+                    <div ref={extMenuRef} className="relative shrink-0">
+                      <button
+                        type="button"
+                        aria-label="Tipo de archivo"
+                        aria-haspopup="listbox"
+                        aria-expanded={isExtMenuOpen}
+                        onClick={() => setIsExtMenuOpen(prev => !prev)}
+                        className={`w-20 h-[42px] px-3 text-sm rounded-xl border outline-none transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                          isDay
+                            ? "bg-neutral-50 border-neutral-300 text-neutral-900 hover:bg-neutral-100 focus:border-accent"
+                            : "bg-zinc-800/80 border-zinc-700 text-zinc-100 hover:bg-zinc-800 focus:border-sky-500"
+                        }`}
+                      >
+                        <span>
+                          {extensionMode === ".txt" ? "TXT" : extensionMode === ".md" ? "MD" : "Otro"}
+                        </span>
+                        <ChevronDown
+                          size={15}
+                          className={`transition-transform duration-150 ${isExtMenuOpen ? "rotate-180" : ""}`}
+                        />
+                      </button>
+
+                      {isExtMenuOpen && (
+                        <div
+                          role="listbox"
+                          aria-label="Tipo de archivo"
+                          className={`absolute right-0 mt-1.5 w-28 rounded-xl border shadow-lg py-1 z-50 ${
+                            isDay
+                              ? "bg-white border-neutral-200 text-neutral-900"
+                              : "bg-zinc-900 border-zinc-700 text-zinc-100"
+                          }`}
+                        >
+                          {(
+                            [
+                              { value: ".txt", label: "TXT" },
+                              { value: ".md", label: "MD" },
+                              { value: "other", label: "Otro" },
+                            ] as const
+                          ).map(opt => {
+                            const selected = extensionMode === opt.value;
+                            return (
+                              <button
+                                key={opt.value}
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                onClick={() => {
+                                  setExtensionMode(opt.value);
+                                  setIsExtMenuOpen(false);
+                                }}
+                                className={`w-full text-left px-3 py-1.5 text-sm transition-colors cursor-pointer ${
+                                  selected
+                                    ? isDay
+                                      ? "bg-accent-subtle text-accent-text font-semibold"
+                                      : "bg-sky-500/20 text-sky-300 font-semibold"
+                                    : isDay
+                                      ? "hover:bg-neutral-100"
+                                      : "hover:bg-zinc-800"
+                                }`}
+                              >
+                                {opt.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  {extensionMode === "other" && (
+                    <div className="mt-4">
+                      <label className="block text-sm mb-2" htmlFor="custom-note-ext">
+                        Extensión personalizada
+                      </label>
+                      <input
+                        id="custom-note-ext"
+                        type="text"
+                        value={customExtension}
+                        onChange={e => setCustomExtension(e.target.value)}
+                        placeholder="Ejemplo: JSON"
+                        className={`w-full px-4 py-2.5 text-sm rounded-xl border outline-none transition-all ${
+                          isDay
+                            ? "bg-neutral-50 border-neutral-300 text-neutral-900 focus:border-accent focus:bg-white focus:ring-2 focus:ring-accent/20"
+                            : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-sky-500 focus:bg-zinc-800 focus:ring-2 focus:ring-sky-500/20"
+                        }`}
+                      />
+                      {!isCustomExtValid && !isCustomExtEmpty && (
+                        <p className="mt-1.5 text-xs text-red-500">
+                          Extensión inválida. Usa solo letras, números, guiones o guiones bajos.
+                        </p>
+                      )}
+                      {isUnsupportedCustomExt && (
+                        <p className={`mt-1.5 text-xs ${isDay ? "text-amber-700" : "text-amber-400"}`}>
+                          Lyra no admite la extensión {resolvedExtension}. El archivo se creará y podrá editarse como texto plano.
+                        </p>
+                      )}
+                    </div>
+                  )}
 
                   <div className="mt-4">
                     <FolderPicker

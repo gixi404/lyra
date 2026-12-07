@@ -18,7 +18,8 @@ import ContextMenu, { MenuItem, MenuSeparator } from "./ContextMenu.tsx";
 import { logger } from "../utils/logger.ts";
 import { displayNoteLabel, displayNoteName, editableNoteBaseName } from "../utils/visibleNames.ts";
 import { resolveRenamedNotePhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
-import { getFileBaseName } from "../utils/noteName.ts";
+import { getFileBaseName, isMarkdownFile } from "../utils/noteName.ts";
+import { exportMarkdownToPdf } from "../utils/markdownPdf.ts";
 
 function MenuFile({ fileName }: Props): Component {
   const d = translations(),
@@ -62,28 +63,28 @@ function MenuFile({ fileName }: Props): Component {
         format: "a4",
       });
 
-      doc.setFontSize(16);
-      doc.setFont("helvetica", "bold");
-      doc.text(sanitizePdfText(title), 20, 20);
+      if (isMarkdownFile(fileName)) {
+        exportMarkdownToPdf(doc, content || "");
+      } else {
+        doc.setFontSize(11);
+        doc.setFont("helvetica", "normal");
 
-      doc.setFontSize(11);
-      doc.setFont("helvetica", "normal");
+        const maxWidth = 170;
+        const sanitizedContent = sanitizePdfText(content || "");
+        const lines = doc.splitTextToSize(sanitizedContent, maxWidth);
 
-      const maxWidth = 170;
-      const sanitizedContent = sanitizePdfText(content || "");
-      const lines = doc.splitTextToSize(sanitizedContent, maxWidth);
+        let y = 20;
+        const lineHeight = 6;
+        const pageHeight = 280;
 
-      let y = 30;
-      const lineHeight = 6;
-      const pageHeight = 280;
-
-      for (let i = 0; i < lines.length; i++) {
-        if (y > pageHeight) {
-          doc.addPage();
-          y = 20;
+        for (let i = 0; i < lines.length; i++) {
+          if (y > pageHeight) {
+            doc.addPage();
+            y = 20;
+          }
+          doc.text(lines[i], 20, y);
+          y += lineHeight;
         }
-        doc.text(lines[i], 20, y);
-        y += lineHeight;
       }
 
       doc.save(`${title}.pdf`);

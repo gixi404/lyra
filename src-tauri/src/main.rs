@@ -156,15 +156,17 @@ fn list_note_files_with_stats_at(dir: &Path) -> Result<NoteListing, String> {
                     }
                 }
             } else if file_type.is_file() {
-                if !gdrive::sync::has_supported_extension(&file_name) {
-                    continue;
-                }
-
                 let rel_path = if rel_prefix.is_empty() {
-                    file_name
+                    file_name.clone()
                 } else {
                     format!("{rel_prefix}/{file_name}")
                 };
+
+                if !gdrive::sync::has_supported_extension(&file_name)
+                    && !local_identity::is_registered_note(dir, &rel_path)
+                {
+                    continue;
+                }
 
                 let stats = match entry.metadata() {
                     Ok(metadata) => {

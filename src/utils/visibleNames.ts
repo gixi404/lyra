@@ -179,9 +179,13 @@ export function getDisplaySegment(physicalPath: string, kind: VisibleNameKind): 
   return getVisibleSegment(physicalPath, kind) ?? getFileBaseName(physicalPath);
 }
 
-/** Display name for explorer/listing: hides .txt/.md for files, shows technical extensions. */
-export function displayNoteName(physicalPath: string): string {
+/** Display name for explorer/listing: hides .txt/.md for files by default, or shows full extension when enabled. */
+export function displayNoteName(physicalPath: string, showExtensions?: boolean): string {
   const seg = getDisplaySegment(physicalPath, "file");
+  const show =
+    showExtensions ??
+    (typeof window !== "undefined" && window.localStorage?.getItem("show-file-extension") === "true");
+  if (show) return seg;
   const lower = seg.toLowerCase();
   const ext = HIDDEN_NOTE_EXTENSIONS.find(e => lower.endsWith(e));
   return ext && seg.length > ext.length ? seg.slice(0, -ext.length) : seg;
@@ -267,7 +271,7 @@ export function isPhysicallySafeSegment(segment: string, kind: VisibleNameKind):
   if (kind === "file") {
     const { stem, ext } = splitFileSegment(segment);
     if (!stem || !ext) return false;
-    if (!hasSupportedNoteExtension(segment)) return false;
+    if (!/^\.[a-zA-Z0-9_-]+$/.test(ext)) return false;
     if (isReservedWindowsStem(stem)) return false;
   } else {
     if (isReservedWindowsStem(segment)) return false;
@@ -295,8 +299,8 @@ export function resolvePhysicalSegment(opts: ResolvePhysicalOptions): { physical
   if (kind === "file") {
     const { stem: vStem, ext: vExt } = splitFileSegment(visibleSegment);
     let ext = vExt;
-    if (!ext || !hasSupportedNoteExtension(`x${ext}`)) {
-      // default .txt if no supported ext (creation flow may also ensure)
+    if (!ext || !/^\.[a-zA-Z0-9_-]+$/.test(ext)) {
+      // default .txt if no valid ext
       ext = ".txt";
     }
     // normalize ext to lowercase form for physical safety consistency? keep as-is in visible; physical ext should be supported

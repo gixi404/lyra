@@ -477,11 +477,28 @@ pub(crate) fn open_note(base: &Path, name: &str) -> Result<(String, String), Str
     let mut file = open_regular(&path)?;
     let id = physical_id(&file)?;
     let dir = metadata_dir(base)?;
-    for note in registry.notes.values() {
+    let mut reconciled_from: Option<(String, NoteIdentity)> = None;
+    for (old_name, note) in &registry.notes {
         let anchor = dir.join(&note.anchor);
         if physical_id(&open_regular(&anchor)?)? == id {
-            return Err("This file already has a Lyra identity at another path; resolve the external move first".into());
+            let old_path = crate::gdrive::sync::resolve_safe_path(base, old_name).ok();
+            if old_path.as_ref().is_some_and(|p| p.exists()) {
+                return Err("This file already has a Lyra identity at another path; resolve the external move first".into());
+            }
+            reconciled_from = Some((old_name.clone(), note.clone()));
+            break;
         }
+    }
+    if let Some((old_name, note)) = reconciled_from {
+        let mut content = String::new();
+        file.read_to_string(&mut content).map_err(|e| format!("Cannot read note: {e}"))?;
+        if !same_physical(&path, &dir.join(&note.anchor))? {
+            return Err("Note path changed while opening; retry".into());
+        }
+        registry.notes.remove(&old_name);
+        registry.notes.insert(name.to_string(), note.clone());
+        write_registry(base, &registry)?;
+        return Ok((note.id, content));
     }
     let logical_id = format!("{:032x}", rand::random::<u128>());
     let anchor_name = format!("{logical_id}.anchor");
@@ -496,6 +513,12 @@ pub(crate) fn open_note(base: &Path, name: &str) -> Result<(String, String), Str
     registry.notes.insert(name.to_string(), NoteIdentity { id: logical_id.clone(), anchor: anchor_name });
     write_registry(base, &registry)?;
     Ok((logical_id, content))
+}
+
+pub(crate) fn is_registered_note(base: &Path, name: &str) -> bool {
+    read_registry(base)
+        .map(|registry| registry.notes.contains_key(name))
+        .unwrap_or(false)
 }
 
 pub(crate) fn registration_status(base: &Path, name: &str) -> Result<(bool, bool), String> {
@@ -781,5 +804,30 @@ mod tests {
         assert_eq!(open_note(base, "one.md").unwrap().0, id);
         fs::write(metadata_dir(base).unwrap().join("registry.json.bak"), b"{").unwrap();
         assert!(open_note(base, "one.md").is_err());
+    }
+
+    #[test]
+    fn external_extension_change_reconciles_existing_identity() {
+        let dir = fixture();
+        let base = dir.path();
+        fs::write(base.join("Cuaderno.txt"), "# Hola\n\nContenido").unwrap();
+        let (id_txt, content_txt) = open_note(base, "Cuaderno.txt").unwrap();
+        assert_eq!(content_txt, "# Hola\n\nContenido");
+
+        // External rename .txt -> .md
+        fs::rename(base.join("Cuaderno.txt"), base.join("Cuaderno.md")).unwrap();
+        let (id_md, content_md) = open_note(base, "Cuaderno.md").unwrap();
+        assert_eq!(id_md, id_txt);
+        assert_eq!(content_md, "# Hola\n\nContenido");
+
+        // External rename .md -> .json
+        fs::rename(base.join("Cuaderno.md"), base.join("Cuaderno.json")).unwrap();
+        let (id_json, _) = open_note(base, "Cuaderno.json").unwrap();
+        assert_eq!(id_json, id_txt);
+
+        // External rename .json -> .txt
+        fs::rename(base.join("Cuaderno.json"), base.join("Cuaderno.txt")).unwrap();
+        let (id_back, _) = open_note(base, "Cuaderno.txt").unwrap();
+        assert_eq!(id_back, id_txt);
     }
 }

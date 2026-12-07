@@ -6,8 +6,11 @@ import useStorage from "../hooks/useStorage.ts";
 import SearchReplaceModal, { type SearchState } from "./SearchReplaceModal.tsx";
 import { editorDebug } from "../utils/editorDebug.ts";
 import { navigation, themes } from "../utils/helpers.ts";
+import { isMarkdownFile } from "../utils/noteName.ts";
 import { PAGES } from "../utils/consts.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
+import { spawnCaretParticles } from "../utils/caretParticles.ts";
+import MarkdownPreview from "./MarkdownPreview.tsx";
 import type { Component } from "../utils/types.ts";
 
 interface TinyEditorProps {
@@ -68,10 +71,19 @@ function TinyEditor({
   onContentChange,
   initialCaretPos,
   readOnly = false,
+  fileName,
 }: TinyEditorProps): Component {
+  const isMarkdown = isMarkdownFile(fileName);
+  const [viewMode, setViewMode] = useState<"text" | "preview">("text");
+  const isPreview = isMarkdown && viewMode === "preview";
+  const previewRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null),
     displayRef = useRef<HTMLDivElement>(null),
     mirrorRef = useRef<HTMLDivElement | null>(null),
+    particlesLayerRef = useRef<HTMLDivElement | null>(null),
+    particleRafRef = useRef<number | null>(null),
+    caretHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
+    keepCaretVisibleRef = useRef<boolean>(false),
     contentRef = useRef<string>(content),
     rafIdRef = useRef<number | null>(null),
     caretRafRef = useRef<number | null>(null),
@@ -84,22 +96,50 @@ function TinyEditor({
     dragStartScrollTopRef = useRef<number>(0),
     { goTo } = navigation(),
     { isDay } = themes(),
-    { myFontSize, myAlign, mySpacing, myParagraphFocus, myFontValue, myScrollSpeed } = usePreferences(),
+    { myFontSize, myAlign, mySpacing, myParagraphFocus, myFontValue, myScrollSpeed, myCaretParticles } = usePreferences(),
     [fontSizeOverride, setFontSizeOverride] = useState<string | null>(null),
     fontSize: string = fontSizeOverride ?? myFontSize(),
     fontClass: string = myFontValue(),
     textAlign: string = myAlign(),
     letterSpacing: number = mySpacing(),
     isParagraphFocus: boolean = myParagraphFocus(),
+    isCaretParticlesEnabled: boolean = myCaretParticles(),
     scrollSpeed: number = myScrollSpeed(),
     [{ startIdx, endIdx }, setActiveParaRange] = useState<{
       startIdx: number;
       endIdx: number;
     }>({ startIdx: 0, endIdx: 0 }),
     [isSearchOpen, setIsSearchOpen] = useState<boolean>(false),
-    [searchState, setSearchState] = useState<SearchState | null>(null);
+    [searchState, setSearchState] = useState<SearchState | null>(null),
+    [isCaretHiddenWhileTyping, setIsCaretHiddenWhileTyping] = useState<boolean>(false);
 
   contentRef.current = content;
+
+  const handleViewModeChange = useCallback(
+    (nextMode: "text" | "preview") => {
+      if (nextMode === viewMode) return;
+
+      const sourceEl = viewMode === "text" ? textareaRef.current : previewRef.current;
+      const maxSourceScroll = sourceEl
+        ? Math.max(0, sourceEl.scrollHeight - sourceEl.clientHeight)
+        : 0;
+      const scrollRatio =
+        sourceEl && maxSourceScroll > 0 ? sourceEl.scrollTop / maxSourceScroll : 0;
+
+      setViewMode(nextMode);
+
+      requestAnimationFrame(() => {
+        const targetEl = nextMode === "text" ? textareaRef.current : previewRef.current;
+        if (!targetEl) return;
+        const maxTargetScroll = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+        targetEl.scrollTop = Math.round(scrollRatio * maxTargetScroll);
+        if (nextMode === "text") {
+          targetScrollTopRef.current = targetEl.scrollTop;
+        }
+      });
+    },
+    [viewMode]
+  );
 
   const stopSmoothScroll = useCallback(() => {
     if (smoothScrollRafRef.current !== null) {
@@ -109,6 +149,7 @@ function TinyEditor({
   }, []);
 
   useEffect(() => {
+    const particlesLayer = particlesLayerRef.current;
     return () => {
       if (wordTimerRef.current) {
         clearTimeout(wordTimerRef.current);
@@ -129,6 +170,17 @@ function TinyEditor({
       if (mirrorRef.current) {
         mirrorRef.current.remove();
         mirrorRef.current = null;
+      }
+      if (particleRafRef.current !== null) {
+        cancelAnimationFrame(particleRafRef.current);
+        particleRafRef.current = null;
+      }
+      if (caretHideTimerRef.current !== null) {
+        clearTimeout(caretHideTimerRef.current);
+        caretHideTimerRef.current = null;
+      }
+      if (particlesLayer) {
+        particlesLayer.replaceChildren();
       }
       document.body.classList.remove("is-typing");
     };
@@ -418,6 +470,63 @@ function TinyEditor({
       syncScrollPos();
     });
   }, [syncScrollPos, stopSmoothScroll]);
+
+  const triggerCaretParticles = useCallback(() => {
+    if (particleRafRef.current !== null) {
+      cancelAnimationFrame(particleRafRef.current);
+    }
+    particleRafRef.current = requestAnimationFrame(() => {
+      particleRafRef.current = null;
+      const textarea = textareaRef.current;
+      const layer = particlesLayerRef.current;
+      if (!textarea || !layer) return;
+
+      const position = textarea.selectionEnd ?? 0;
+      const style = window.getComputedStyle(textarea);
+      const lineHeight =
+        parseFloat(style.lineHeight) ||
+        parseFloat(style.fontSize) * 1.9;
+
+      let mirror = mirrorRef.current;
+      if (!mirror) {
+        mirror = document.createElement("div");
+        mirror.style.position = "absolute";
+        mirror.style.top = "-9999px";
+        mirror.style.left = "-9999px";
+        mirror.style.visibility = "hidden";
+        mirror.style.pointerEvents = "none";
+        document.body.appendChild(mirror);
+        mirrorRef.current = mirror;
+      }
+
+      mirror.style.whiteSpace = "pre-wrap";
+      mirror.style.wordBreak = "break-word";
+      mirror.style.overflowWrap = "break-word";
+      mirror.style.fontVariantLigatures = "none";
+      mirror.style.fontFeatureSettings = '"liga" 0, "clig" 0, "calt" 0';
+      mirror.style.boxSizing = "border-box";
+      mirror.style.width = `${textarea.clientWidth}px`;
+      mirror.style.fontFamily = style.fontFamily;
+      mirror.style.fontSize = style.fontSize;
+      mirror.style.lineHeight = style.lineHeight;
+      mirror.style.letterSpacing = style.letterSpacing;
+      mirror.style.textAlign = style.textAlign;
+      mirror.style.paddingLeft = style.paddingLeft;
+      mirror.style.paddingRight = style.paddingRight;
+      mirror.style.paddingTop = style.paddingTop;
+
+      mirror.textContent = textarea.value.substring(0, position);
+      const caretSpan = document.createElement("span");
+      caretSpan.textContent = "|";
+      mirror.appendChild(caretSpan);
+
+      const x = caretSpan.offsetLeft + 10;
+      const y = caretSpan.offsetTop - textarea.scrollTop + lineHeight * 0.45;
+      if (y >= 0 && y <= textarea.clientHeight) {
+        spawnCaretParticles(layer, x, y, isDay);
+      }
+    });
+  }, [isDay]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -874,10 +983,30 @@ function TinyEditor({
 
       onContentChange(newVal);
       markTyping();
+      if (keepCaretVisibleRef.current) {
+        keepCaretVisibleRef.current = false;
+        if (caretHideTimerRef.current !== null) {
+          clearTimeout(caretHideTimerRef.current);
+          caretHideTimerRef.current = null;
+        }
+        setIsCaretHiddenWhileTyping(false);
+      } else {
+        setIsCaretHiddenWhileTyping(true);
+        if (caretHideTimerRef.current !== null) {
+          clearTimeout(caretHideTimerRef.current);
+        }
+        caretHideTimerRef.current = setTimeout(() => {
+          setIsCaretHiddenWhileTyping(false);
+          caretHideTimerRef.current = null;
+        }, 1200);
+      }
+      if (isCaretParticlesEnabled) {
+        triggerCaretParticles();
+      }
       updateCaretState();
       keepCaretCentered();
     },
-    [content, onContentChange, markTyping, updateCaretState, keepCaretCentered]
+    [content, onContentChange, markTyping, isCaretParticlesEnabled, triggerCaretParticles, updateCaretState, keepCaretCentered]
   );
 
   const isSearchActive = searchState !== null && searchState.query.trim().length > 0;
@@ -934,6 +1063,9 @@ function TinyEditor({
         -webkit-text-fill-color: ${needsDisplayLayer ? "transparent !important" : isDay ? "#1f2937 !important" : "#e5e7eb !important"};
       }
 
+      .editor-textarea.editor-caret-hidden {
+        caret-color: transparent !important;
+      }
       .editor-textarea::selection {
         background: ${isDay ? "rgba(112, 201, 244, 0.35)" : "rgba(56, 189, 248, 0.3)"} !important;
         color: ${needsDisplayLayer ? "transparent" : isDay ? "#1f2937" : "#e5e7eb"} !important;
@@ -973,6 +1105,7 @@ function TinyEditor({
           fontClass
         )}
         style={{
+          display: isPreview ? "none" : undefined,
           boxSizing: "border-box",
           height: "100vh",
           maxHeight: "100vh",
@@ -1040,15 +1173,59 @@ function TinyEditor({
         readOnly={readOnly}
         onChange={handleChange}
         onInput={markTyping}
-        onKeyDown={handleKeyDown}
+        onKeyDown={(e) => {
+          const el = textareaRef.current;
+          const isSpaceInMiddle =
+            !isCaretHiddenWhileTyping &&
+            e.key === " " &&
+            el !== null &&
+            el.selectionStart < el.value.length &&
+            el.value[el.selectionStart] !== "\n";
+          const isShowCaretKey =
+            e.key === "ArrowLeft" ||
+            e.key === "ArrowRight" ||
+            e.key === "ArrowUp" ||
+            e.key === "ArrowDown" ||
+            e.key === "Backspace" ||
+            isSpaceInMiddle;
+          if (isShowCaretKey) {
+            keepCaretVisibleRef.current = e.key === "Backspace" || isSpaceInMiddle;
+            if (caretHideTimerRef.current !== null) {
+              clearTimeout(caretHideTimerRef.current);
+              caretHideTimerRef.current = null;
+            }
+            setIsCaretHiddenWhileTyping(false);
+          } else {
+            keepCaretVisibleRef.current = false;
+            const isEditingKey =
+              (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === "Delete" || e.key === "Enter" || e.key === "Tab")) ||
+              ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v");
+            if (isEditingKey) {
+              setIsCaretHiddenWhileTyping(true);
+              if (caretHideTimerRef.current !== null) {
+                clearTimeout(caretHideTimerRef.current);
+              }
+              caretHideTimerRef.current = setTimeout(() => {
+                setIsCaretHiddenWhileTyping(false);
+                caretHideTimerRef.current = null;
+              }, 1200);
+            }
+          }
+          handleKeyDown();
+        }}
         onKeyUp={handleKeyUp}
-        onMouseDown={(e) =>
+        onMouseDown={(e) => {
+          if (caretHideTimerRef.current !== null) {
+            clearTimeout(caretHideTimerRef.current);
+            caretHideTimerRef.current = null;
+          }
+          setIsCaretHiddenWhileTyping(false);
           editorDebug.log("EVENT", "mousedown", {
             target: (e.target as HTMLElement)?.tagName,
             selStart: textareaRef.current?.selectionStart,
             selEnd: textareaRef.current?.selectionEnd,
-          })
-        }
+          });
+        }}
         onMouseUp={(e) => {
           editorDebug.log("EVENT", "mouseup", {
             target: (e.target as HTMLElement)?.tagName,
@@ -1058,16 +1235,29 @@ function TinyEditor({
           handleInteraction();
         }}
         onClick={handleInteractionWithDebug}
-        onSelect={handleInteractionWithDebug}
+        onSelect={(e) => {
+          const el = textareaRef.current;
+          if (el && el.selectionStart !== el.selectionEnd) {
+            if (caretHideTimerRef.current !== null) {
+              clearTimeout(caretHideTimerRef.current);
+              caretHideTimerRef.current = null;
+            }
+            setIsCaretHiddenWhileTyping(false);
+          }
+          handleInteractionWithDebug(e);
+        }}
         onFocus={handleInteractionWithDebug}
         onScroll={syncScrollPos}
         spellCheck
         className={twMerge(
           "editor-textarea block h-screen w-full resize-none bg-transparent focus:outline-none overflow-x-hidden overflow-y-scroll relative z-10",
           needsDisplayLayer && "editor-textarea-transparent",
+          isCaretHiddenWhileTyping && "editor-caret-hidden",
+          isMarkdown && viewMode === "preview" && "hidden",
           fontClass
         )}
         style={{
+          display: isPreview ? "none" : undefined,
           boxSizing: "border-box",
           height: "100vh",
           maxHeight: "100vh",
@@ -1077,7 +1267,7 @@ function TinyEditor({
           backgroundColor: "transparent",
           color: needsDisplayLayer ? "transparent" : (isDay ? "#1f2937" : "#e5e7eb"),
           WebkitTextFillColor: needsDisplayLayer ? "transparent" : (isDay ? "#1f2937" : "#e5e7eb"),
-          caretColor: "#00a8ff",
+          caretColor: isCaretHiddenWhileTyping ? "transparent" : "#00a8ff",
           paddingTop: "70px",
           paddingBottom: "50vh",
           paddingLeft: "clamp(1.5rem, calc(50% - 374px), 50%)",
@@ -1099,16 +1289,85 @@ function TinyEditor({
         }}
       />
 
-      {/* Barra de desplazamiento con transición de opacidad sutil en modo Zen */}
-      <EditorScrollbar
-        isDay={isDay}
-        scrollTrackRef={scrollTrackRef}
-        scrollThumbRef={scrollThumbRef}
-        onTrackClick={handleTrackClick}
-        onThumbPointerDown={handleThumbPointerDown}
-        onThumbPointerMove={handleThumbPointerMove}
-        onThumbPointerUp={handleThumbPointerUp}
+      <div
+        ref={particlesLayerRef}
+        aria-hidden="true"
+        className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
       />
+
+      {isMarkdown && (
+        <div
+          role="tablist"
+          aria-label="Modo de visualización Markdown"
+          className={twMerge(
+            "auto-hide-ui fixed top-4 right-8 z-30 inline-flex items-center rounded-full p-0.5 border backdrop-blur-sm text-xs transition-opacity",
+            isDay
+              ? "bg-white/85 border-gray-200 text-gray-600 shadow-sm"
+              : "bg-zinc-900/85 border-zinc-700/80 text-zinc-400 shadow-sm"
+          )}
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "text"}
+            onClick={() => handleViewModeChange("text")}
+            className={twMerge(
+              "px-3 py-1 rounded-full font-medium transition-colors cursor-pointer",
+              viewMode === "text"
+                ? isDay
+                  ? "bg-gray-900 text-white"
+                  : "bg-zinc-100 text-zinc-900"
+                : isDay
+                  ? "hover:text-gray-900"
+                  : "hover:text-zinc-100"
+            )}
+          >
+            Texto
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === "preview"}
+            onClick={() => handleViewModeChange("preview")}
+            className={twMerge(
+              "px-3 py-1 rounded-full font-medium transition-colors cursor-pointer",
+              viewMode === "preview"
+                ? isDay
+                  ? "bg-gray-900 text-white"
+                  : "bg-zinc-100 text-zinc-900"
+                : isDay
+                  ? "hover:text-gray-900"
+                  : "hover:text-zinc-100"
+            )}
+          >
+            Vista previa
+          </button>
+        </div>
+      )}
+
+      {isPreview && (
+        <MarkdownPreview
+          content={content}
+          isDay={isDay}
+          fontClass={fontClass}
+          fontSize={fontSize}
+          letterSpacing={letterSpacing}
+          scrollRef={previewRef}
+        />
+      )}
+
+      {/* Barra de desplazamiento con transición de opacidad sutil en modo Zen */}
+      {!isPreview && (
+        <EditorScrollbar
+          isDay={isDay}
+          scrollTrackRef={scrollTrackRef}
+          scrollThumbRef={scrollThumbRef}
+          onTrackClick={handleTrackClick}
+          onThumbPointerDown={handleThumbPointerDown}
+          onThumbPointerMove={handleThumbPointerMove}
+          onThumbPointerUp={handleThumbPointerUp}
+        />
+      )}
     </div>
   );
 }

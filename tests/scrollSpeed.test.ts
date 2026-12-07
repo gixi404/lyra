@@ -154,12 +154,14 @@ test("2. Persistencia después de reiniciar la aplicación", () => {
 // ---------------------------------------------------------------------------
 // 3. Límites mínimo y máximo
 // ---------------------------------------------------------------------------
-test("3. Límites mínimo y máximo [0.5× a 3.0×, step 0.25×]", () => {
-  assert.strictEqual(MIN_SCROLL_SPEED, 0.5);
+test("3. Límites mínimo y máximo [0.25× a 3.0×, step 0.25×]", () => {
+  assert.strictEqual(MIN_SCROLL_SPEED, 0.25);
   assert.strictEqual(MAX_SCROLL_SPEED, 3.0);
   assert.strictEqual(SCROLL_SPEED_STEP, 0.25);
 
   // Límites exactos válidos
+  assert.strictEqual(normalizeScrollSpeed(0.25), 0.25);
+  assert.strictEqual(normalizeScrollSpeed("0.25"), 0.25);
   assert.strictEqual(normalizeScrollSpeed(0.5), 0.5);
   assert.strictEqual(normalizeScrollSpeed("0.5"), 0.5);
   assert.strictEqual(normalizeScrollSpeed(3.0), 3.0);
@@ -174,7 +176,7 @@ test("3. Límites mínimo y máximo [0.5× a 3.0×, step 0.25×]", () => {
   assert.strictEqual(normalizeScrollSpeed(2.75), 2.75);
 
   // Valores fuera de límites se restablecen a 1.0 (fallback seguro)
-  assert.strictEqual(normalizeScrollSpeed(0.49), 1.0, "Menor a 0.5 debe fallback a 1.0");
+  assert.strictEqual(normalizeScrollSpeed(0.24), 1.0, "Menor a 0.25 debe fallback a 1.0");
   assert.strictEqual(normalizeScrollSpeed(0), 1.0);
   assert.strictEqual(normalizeScrollSpeed(-2), 1.0);
   assert.strictEqual(normalizeScrollSpeed(3.01), 1.0, "Mayor a 3.0 debe fallback a 1.0");
