@@ -1,8 +1,9 @@
-import { useMemo } from "react";
+import { useMemo, useRef } from "react";
 import type { CSSProperties, RefObject } from "react";
 import { twMerge } from "tailwind-merge";
 import { parseMarkdown } from "../utils/markdown.ts";
 import { MarkdownContent } from "../utils/markdownRender.ts";
+import useScrollSpeed from "../hooks/useScrollSpeed.ts";
 import type { Component } from "../utils/types.ts";
 
 interface MarkdownPreviewProps {
@@ -22,6 +23,9 @@ export default function MarkdownPreview({
   letterSpacing,
   scrollRef,
 }: MarkdownPreviewProps): Component {
+  const internalRef = useRef<HTMLDivElement>(null);
+  const activeRef = scrollRef ?? internalRef;
+  useScrollSpeed(activeRef);
   const blocks = useMemo(() => parseMarkdown(content), [content]);
 
   const containerStyle: CSSProperties = {
@@ -40,7 +44,7 @@ export default function MarkdownPreview({
 
   return (
     <div
-      ref={scrollRef}
+      ref={activeRef}
       data-testid="markdown-preview"
       className={twMerge(
         "w-full h-screen select-text",

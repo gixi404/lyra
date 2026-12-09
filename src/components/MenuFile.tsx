@@ -17,7 +17,7 @@ import ModalInfo from "./ModalInfo.tsx";
 import MoveItemDialog from "./MoveItemDialog.tsx";
 import ContextMenu, { MenuItem, MenuSeparator } from "./ContextMenu.tsx";
 import { logger } from "../utils/logger.ts";
-import { displayNoteLabel, displayNoteName, editableNoteBaseName } from "../utils/visibleNames.ts";
+import { displayNoteLabel, displayNoteName, editableNoteBaseName, exportPdfBaseName } from "../utils/visibleNames.ts";
 import { resolveRenamedNotePhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
 import { getFileBaseName, isMarkdownFile } from "../utils/noteName.ts";
 import { exportMarkdownToPdf } from "../utils/markdownPdf.ts";
@@ -56,7 +56,7 @@ function MenuFile({ fileName }: Props): Component {
   async function handleExportPDF(): Promise<void> {
     try {
       const content = await readFile(fileName);
-      const title = displayNoteName(fileName);
+      const title = exportPdfBaseName(fileName);
 
       if (isMarkdownFile(fileName)) {
         const downloadsPath = await downloadDir();

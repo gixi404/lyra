@@ -209,6 +209,13 @@ export function editableNoteBaseName(physicalPath: string): string {
   return ext && seg.length > ext.length ? seg.slice(0, -ext.length) : seg;
 }
 
+/** Base file name for PDF export, always stripping the note extension regardless of display preference. */
+export function exportPdfBaseName(physicalPath: string): string {
+  const seg = getDisplaySegment(physicalPath, "file");
+  const { stem, ext } = splitFileSegment(seg);
+  return ext && stem ? stem : seg;
+}
+
 // --- Physical name generation / safety ---
 
 const WINDOWS_RESERVED = new Set([

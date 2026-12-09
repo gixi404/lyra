@@ -9,7 +9,7 @@ import { navigation, themes } from "../utils/helpers.ts";
 import { isMarkdownFile } from "../utils/noteName.ts";
 import { PAGES } from "../utils/consts.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
-import { spawnCaretParticles } from "../utils/caretParticles.ts";
+import { isTextInsertionChange, prefersReducedMotion, spawnCaretParticles } from "../utils/caretParticles.ts";
 import MarkdownPreview from "./MarkdownPreview.tsx";
 import type { Component } from "../utils/types.ts";
 
@@ -81,7 +81,14 @@ function TinyEditor({
     displayRef = useRef<HTMLDivElement>(null),
     mirrorRef = useRef<HTMLDivElement | null>(null),
     particlesLayerRef = useRef<HTMLDivElement | null>(null),
-    particleRafRef = useRef<number | null>(null),
+    pendingParticlesRef = useRef<boolean>(false),
+    savedTextStateRef = useRef<{
+      selectionStart: number;
+      selectionEnd: number;
+      selectionDirection: "forward" | "backward" | "none";
+      scrollTop: number;
+    } | null>(null),
+    previewInitialScrollRef = useRef<number>(0),
     caretHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     keepCaretVisibleRef = useRef<boolean>(false),
     contentRef = useRef<string>(content),
@@ -115,32 +122,6 @@ function TinyEditor({
 
   contentRef.current = content;
 
-  const handleViewModeChange = useCallback(
-    (nextMode: "text" | "preview") => {
-      if (nextMode === viewMode) return;
-
-      const sourceEl = viewMode === "text" ? textareaRef.current : previewRef.current;
-      const maxSourceScroll = sourceEl
-        ? Math.max(0, sourceEl.scrollHeight - sourceEl.clientHeight)
-        : 0;
-      const scrollRatio =
-        sourceEl && maxSourceScroll > 0 ? sourceEl.scrollTop / maxSourceScroll : 0;
-
-      setViewMode(nextMode);
-
-      requestAnimationFrame(() => {
-        const targetEl = nextMode === "text" ? textareaRef.current : previewRef.current;
-        if (!targetEl) return;
-        const maxTargetScroll = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
-        targetEl.scrollTop = Math.round(scrollRatio * maxTargetScroll);
-        if (nextMode === "text") {
-          targetScrollTopRef.current = targetEl.scrollTop;
-        }
-      });
-    },
-    [viewMode]
-  );
-
   const stopSmoothScroll = useCallback(() => {
     if (smoothScrollRafRef.current !== null) {
       cancelAnimationFrame(smoothScrollRafRef.current);
@@ -171,10 +152,7 @@ function TinyEditor({
         mirrorRef.current.remove();
         mirrorRef.current = null;
       }
-      if (particleRafRef.current !== null) {
-        cancelAnimationFrame(particleRafRef.current);
-        particleRafRef.current = null;
-      }
+      pendingParticlesRef.current = false;
       if (caretHideTimerRef.current !== null) {
         clearTimeout(caretHideTimerRef.current);
         caretHideTimerRef.current = null;
@@ -398,6 +376,73 @@ function TinyEditor({
     syncScrollPos();
   }, [syncScrollPos]);
 
+  const handleViewModeChange = useCallback(
+    (nextMode: "text" | "preview") => {
+      if (nextMode === viewMode) return;
+
+      if (nextMode === "preview") {
+        const textarea = textareaRef.current;
+        if (textarea) {
+          savedTextStateRef.current = {
+            selectionStart: textarea.selectionStart,
+            selectionEnd: textarea.selectionEnd,
+            selectionDirection: textarea.selectionDirection ?? "none",
+            scrollTop: textarea.scrollTop,
+          };
+        }
+        if (isSearchOpen) {
+          setIsSearchOpen(false);
+        }
+      }
+
+      const sourceEl = viewMode === "text" ? textareaRef.current : previewRef.current;
+      const maxSourceScroll = sourceEl
+        ? Math.max(0, sourceEl.scrollHeight - sourceEl.clientHeight)
+        : 0;
+      const scrollRatio =
+        sourceEl && maxSourceScroll > 0 ? sourceEl.scrollTop / maxSourceScroll : 0;
+      const previewScrolled =
+        nextMode === "text" &&
+        previewRef.current !== null &&
+        Math.abs(previewRef.current.scrollTop - previewInitialScrollRef.current) > 2;
+
+      setViewMode(nextMode);
+
+      requestAnimationFrame(() => {
+        const targetEl = nextMode === "text" ? textareaRef.current : previewRef.current;
+        if (!targetEl) return;
+
+        if (nextMode === "preview") {
+          const maxTargetScroll = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+          targetEl.scrollTop = Math.round(scrollRatio * maxTargetScroll);
+          previewInitialScrollRef.current = targetEl.scrollTop;
+          return;
+        }
+
+        const textarea = targetEl as HTMLTextAreaElement;
+        const saved = savedTextStateRef.current;
+        const maxTargetScroll = Math.max(0, textarea.scrollHeight - textarea.clientHeight);
+        textarea.scrollTop =
+          !previewScrolled && saved
+            ? Math.min(maxTargetScroll, saved.scrollTop)
+            : Math.round(scrollRatio * maxTargetScroll);
+        targetScrollTopRef.current = textarea.scrollTop;
+        syncScrollPos();
+        textarea.focus({ preventScroll: true });
+        if (saved) {
+          const maxIdx = textarea.value.length;
+          textarea.setSelectionRange(
+            Math.min(saved.selectionStart, maxIdx),
+            Math.min(saved.selectionEnd, maxIdx),
+            saved.selectionDirection
+          );
+        }
+        updateCaretState();
+      });
+    },
+    [viewMode, isSearchOpen, syncScrollPos, updateCaretState]
+  );
+
   const keepCaretCentered = useCallback(() => {
     if (caretRafRef.current !== null) {
       cancelAnimationFrame(caretRafRef.current);
@@ -468,65 +513,20 @@ function TinyEditor({
       }
 
       syncScrollPos();
-    });
-  }, [syncScrollPos, stopSmoothScroll]);
 
-  const triggerCaretParticles = useCallback(() => {
-    if (particleRafRef.current !== null) {
-      cancelAnimationFrame(particleRafRef.current);
-    }
-    particleRafRef.current = requestAnimationFrame(() => {
-      particleRafRef.current = null;
-      const textarea = textareaRef.current;
-      const layer = particlesLayerRef.current;
-      if (!textarea || !layer) return;
-
-      const position = textarea.selectionEnd ?? 0;
-      const style = window.getComputedStyle(textarea);
-      const lineHeight =
-        parseFloat(style.lineHeight) ||
-        parseFloat(style.fontSize) * 1.9;
-
-      let mirror = mirrorRef.current;
-      if (!mirror) {
-        mirror = document.createElement("div");
-        mirror.style.position = "absolute";
-        mirror.style.top = "-9999px";
-        mirror.style.left = "-9999px";
-        mirror.style.visibility = "hidden";
-        mirror.style.pointerEvents = "none";
-        document.body.appendChild(mirror);
-        mirrorRef.current = mirror;
-      }
-
-      mirror.style.whiteSpace = "pre-wrap";
-      mirror.style.wordBreak = "break-word";
-      mirror.style.overflowWrap = "break-word";
-      mirror.style.fontVariantLigatures = "none";
-      mirror.style.fontFeatureSettings = '"liga" 0, "clig" 0, "calt" 0';
-      mirror.style.boxSizing = "border-box";
-      mirror.style.width = `${textarea.clientWidth}px`;
-      mirror.style.fontFamily = style.fontFamily;
-      mirror.style.fontSize = style.fontSize;
-      mirror.style.lineHeight = style.lineHeight;
-      mirror.style.letterSpacing = style.letterSpacing;
-      mirror.style.textAlign = style.textAlign;
-      mirror.style.paddingLeft = style.paddingLeft;
-      mirror.style.paddingRight = style.paddingRight;
-      mirror.style.paddingTop = style.paddingTop;
-
-      mirror.textContent = textarea.value.substring(0, position);
-      const caretSpan = document.createElement("span");
-      caretSpan.textContent = "|";
-      mirror.appendChild(caretSpan);
-
-      const x = caretSpan.offsetLeft + 10;
-      const y = caretSpan.offsetTop - textarea.scrollTop + lineHeight * 0.45;
-      if (y >= 0 && y <= textarea.clientHeight) {
-        spawnCaretParticles(layer, x, y, isDay);
+      if (pendingParticlesRef.current) {
+        pendingParticlesRef.current = false;
+        const layer = particlesLayerRef.current;
+        if (layer && !prefersReducedMotion()) {
+          const x = caretSpan.offsetLeft;
+          const y = caretSpan.offsetTop - textarea.scrollTop + lineHeight * 0.45;
+          if (y >= 0 && y <= textarea.clientHeight) {
+            spawnCaretParticles(layer, x, y, isDay);
+          }
+        }
       }
     });
-  }, [isDay]);
+  }, [syncScrollPos, stopSmoothScroll, isDay]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -894,7 +894,9 @@ function TinyEditor({
 
       if (e.key === "f" || e.key === "F") {
         e.preventDefault();
-        setIsSearchOpen(prev => !prev);
+        if (!isPreview) {
+          setIsSearchOpen(prev => !prev);
+        }
         return;
       }
 
@@ -920,7 +922,7 @@ function TinyEditor({
     return () => {
       window.removeEventListener("keydown", handleShortcutsKeyDown);
     };
-  }, [fontSize, setItem, handleUndo, handleRedo, isSearchOpen, goTo]);
+  }, [fontSize, setItem, handleUndo, handleRedo, isSearchOpen, isPreview, goTo]);
 
   const handleChange = useCallback(
     (e: ChangeEvent<HTMLTextAreaElement>): void => {
@@ -1000,13 +1002,18 @@ function TinyEditor({
           caretHideTimerRef.current = null;
         }, 1200);
       }
-      if (isCaretParticlesEnabled) {
-        triggerCaretParticles();
+      const inputType = (e.nativeEvent as InputEvent | undefined)?.inputType;
+      if (
+        isCaretParticlesEnabled &&
+        !prefersReducedMotion() &&
+        isTextInsertionChange(oldVal, newVal, inputType)
+      ) {
+        pendingParticlesRef.current = true;
       }
       updateCaretState();
       keepCaretCentered();
     },
-    [content, onContentChange, markTyping, isCaretParticlesEnabled, triggerCaretParticles, updateCaretState, keepCaretCentered]
+    [content, onContentChange, markTyping, isCaretParticlesEnabled, updateCaretState, keepCaretCentered]
   );
 
   const isSearchActive = searchState !== null && searchState.query.trim().length > 0;

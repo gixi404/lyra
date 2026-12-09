@@ -20,6 +20,23 @@ export function prefersReducedMotion(): boolean {
 }
 
 /**
+ * Returns true only when an editor change represents text insertion (typing,
+ * newline, paste, composition, or replacing a selection with new text),
+ * excluding deletions such as Backspace, Delete, or Cut.
+ */
+export function isTextInsertionChange(
+  oldVal: string,
+  newVal: string,
+  inputType?: string
+): boolean {
+  if (newVal === oldVal) return false;
+  if (inputType) {
+    return inputType.startsWith("insert");
+  }
+  return newVal.length > oldVal.length;
+}
+
+/**
  * Spawns a small burst of lightweight DOM particles around the caret position
  * using the Web Animations API, without triggering React re-renders.
  */

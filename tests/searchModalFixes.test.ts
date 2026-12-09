@@ -90,7 +90,8 @@ test("El textarea del editor no muestra placeholder y conserva escritura, selecc
   for (const token of [
     "value={content}",
     "onChange={handleChange}",
-    "onSelect={handleInteractionWithDebug}",
+    "onSelect={",
+    "handleInteractionWithDebug(e)",
     "spellCheck",
     "editor-textarea",
   ]) {

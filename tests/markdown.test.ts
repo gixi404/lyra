@@ -1,13 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { parseMarkdown, parseInlines, sanitizeMarkdownUrl } from "../src/utils/markdown.ts";
 import { buildMarkdownPrintPayload, MARKDOWN_PRINT_CSS } from "../src/utils/markdownPrintHtml.ts";
 import { isMarkdownFile } from "../src/utils/noteName.ts";
-import { displayFolderName, displayNoteName } from "../src/utils/visibleNames.ts";
+import { displayFolderName, displayNoteName, exportPdfBaseName } from "../src/utils/visibleNames.ts";
+import { isTextInsertionChange } from "../src/utils/caretParticles.ts";
+import { PERSISTENT_KEYS } from "../src/utils/persistentPreferences.ts";
 
-test("isMarkdownFile identifies .md files only", () => {
+test("isMarkdownFile identifies .md and .markdown files", () => {
   assert.equal(isMarkdownFile("nota.md"), true);
   assert.equal(isMarkdownFile("carpeta/SUBNOTA.MD"), true);
+  assert.equal(isMarkdownFile("doc.markdown"), true);
+  assert.equal(isMarkdownFile("carpeta/guia.MARKDOWN"), true);
   assert.equal(isMarkdownFile("nota.txt"), false);
   assert.equal(isMarkdownFile("config.json"), false);
   assert.equal(isMarkdownFile(undefined), false);
@@ -186,4 +191,66 @@ test("displayNoteName respects showExtensions toggle while displayFolderName sta
 
   assert.equal(displayFolderName("Proyectos"), "Proyectos");
   assert.equal(displayFolderName(""), "Lyra");
+});
+
+test("exportPdfBaseName strips extension regardless of show-file-extension preference", () => {
+  const prevWindow = (globalThis as { window?: unknown }).window;
+  const makeWindow = (showExt: string) => ({
+    localStorage: {
+      getItem: (k: string) => (k === "show-file-extension" ? showExt : null),
+    },
+  });
+
+  try {
+    (globalThis as { window?: unknown }).window = makeWindow("false");
+    assert.equal(exportPdfBaseName("Notas.md"), "Notas");
+    assert.equal(exportPdfBaseName("Guia.markdown"), "Guia");
+    assert.equal(exportPdfBaseName("Borrador.txt"), "Borrador");
+    assert.equal(exportPdfBaseName("config.json"), "config");
+
+    (globalThis as { window?: unknown }).window = makeWindow("true");
+    assert.equal(exportPdfBaseName("Notas.md"), "Notas");
+    assert.equal(exportPdfBaseName("Guia.markdown"), "Guia");
+    assert.equal(exportPdfBaseName("Borrador.txt"), "Borrador");
+    assert.equal(exportPdfBaseName("config.json"), "config");
+  } finally {
+    (globalThis as { window?: unknown }).window = prevWindow;
+  }
+
+  const menuCode = fs.readFileSync(new URL("../src/components/MenuFile.tsx", import.meta.url), "utf8");
+  assert.ok(menuCode.includes("exportPdfBaseName(fileName)"), "MenuFile must use exportPdfBaseName for PDF output");
+});
+
+test("isTextInsertionChange triggers only for insertions and rejects deletions/cuts", () => {
+  assert.equal(isTextInsertionChange("hola", "hola!", "insertText"), true);
+  assert.equal(isTextInsertionChange("hola", "hola\n", "insertLineBreak"), true);
+  assert.equal(isTextInsertionChange("hola", "hola mundo", "insertFromPaste"), true);
+  assert.equal(isTextInsertionChange("hola", "á", "insertCompositionText"), true);
+  assert.equal(isTextInsertionChange("seleccion larga", "x", "insertText"), true);
+
+  assert.equal(isTextInsertionChange("hola", "hol", "deleteContentBackward"), false);
+  assert.equal(isTextInsertionChange("hola", "ola", "deleteContentForward"), false);
+  assert.equal(isTextInsertionChange("hola mundo", "hola", "deleteByCut"), false);
+  assert.equal(isTextInsertionChange("hola", "hol"), false);
+  assert.equal(isTextInsertionChange("hola", "hola", "insertText"), false);
+});
+
+test("show-file-extension and caret-particles are registered in persistentPreferences", () => {
+  assert.ok(PERSISTENT_KEYS.includes("show-file-extension"));
+  assert.ok(PERSISTENT_KEYS.includes("caret-particles"));
+
+  const prefsCode = fs.readFileSync(
+    new URL("../src/utils/persistentPreferences.ts", import.meta.url),
+    "utf8"
+  );
+  assert.ok(prefsCode.includes('"show-file-extension"?: string | boolean'));
+  assert.ok(prefsCode.includes('"caret-particles"?: string | boolean'));
+});
+
+test("MarkdownPreview applies useScrollSpeed to its scroll container", () => {
+  const previewCode = fs.readFileSync(
+    new URL("../src/components/MarkdownPreview.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.ok(previewCode.includes("useScrollSpeed(activeRef)"));
 });

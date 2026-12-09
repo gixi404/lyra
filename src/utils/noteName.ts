@@ -108,7 +108,8 @@ export function isReservedWindowsFileName(name: string): boolean {
 
 export function isMarkdownFile(fileName?: string | null): boolean {
   if (!fileName) return false;
-  return fileName.trim().toLowerCase().endsWith(".md");
+  const lower = fileName.trim().toLowerCase();
+  return lower.endsWith(".md") || lower.endsWith(".markdown");
 }
 
 export function noteLabel(fileName: string): string {

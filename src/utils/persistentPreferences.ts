@@ -60,6 +60,8 @@ export const PERSISTENT_KEYS = [
   "welcome_dismissed",
   "welcome_manually_restored",
   "scroll-speed",
+  "show-file-extension",
+  "caret-particles",
 ] as const;
 
 export type PersistentKey = (typeof PERSISTENT_KEYS)[number];
@@ -94,6 +96,8 @@ export interface PreferencesData {
   welcome_dismissed?: string | boolean;
   welcome_manually_restored?: string | boolean;
   "scroll-speed"?: string | number;
+  "show-file-extension"?: string | boolean;
+  "caret-particles"?: string | boolean;
   initialized?: boolean;
   updatedAt?: number;
 }
