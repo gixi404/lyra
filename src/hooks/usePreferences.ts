@@ -77,7 +77,7 @@ function usePreferences(): Preferences {
   }
 
   function myCaretParticles(): boolean {
-    return readBoolean("caret-particles", "true");
+    return readBoolean("caret-particles", "false");
   }
 
   function myPaper(files: string[] = []): string[] {

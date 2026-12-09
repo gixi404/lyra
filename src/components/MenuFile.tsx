@@ -1,8 +1,9 @@
 import { Edit2 as EditIcon, Archive as TrashIcon, Info, FileDown, Move as MoveIcon } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { downloadDir } from "@tauri-apps/api/path";
+import { downloadDir, join } from "@tauri-apps/api/path";
 import useFile from "../hooks/useFile.ts";
+import usePreferences from "../hooks/usePreferences.ts";
 import { setArchiveState } from "../utils/archiveState.ts";
 import { useSyncStore } from "../store/syncStore.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
@@ -28,6 +29,7 @@ function MenuFile({ fileName }: Props): Component {
     ),
     files: string[] = filesArr,
     { renameFile, readFile } = useFile(),
+    { myFontValue, myFontSize, mySpacing } = usePreferences(),
     [isInfoOpen, setIsInfoOpen] = useState<boolean>(false),
     [isMoveOpen, setIsMoveOpen] = useState<boolean>(false),
     [isEditOpen, setIsEditOpen] = useState<boolean>(false),
@@ -55,17 +57,31 @@ function MenuFile({ fileName }: Props): Component {
     try {
       const content = await readFile(fileName);
       const title = displayNoteName(fileName);
-      const { jsPDF } = await import("jspdf");
-
-      const doc = new jsPDF({
-        orientation: "portrait",
-        unit: "mm",
-        format: "a4",
-      });
 
       if (isMarkdownFile(fileName)) {
-        exportMarkdownToPdf(doc, content || "");
+        const downloadsPath = await downloadDir();
+        if (!downloadsPath) {
+          throw new Error("No se pudo determinar la carpeta de descargas");
+        }
+        const safeTitle = title.replace(/[/\\\0]/g, "_").trim() || "documento";
+        const outputPath = await join(downloadsPath, `${safeTitle}.pdf`);
+
+        await exportMarkdownToPdf({
+          content: content || "",
+          outputPath,
+          fontClass: myFontValue(),
+          fontSize: myFontSize(),
+          letterSpacing: mySpacing(),
+        });
       } else {
+        const { jsPDF } = await import("jspdf");
+
+        const doc = new jsPDF({
+          orientation: "portrait",
+          unit: "mm",
+          format: "a4",
+        });
+
         doc.setFontSize(11);
         doc.setFont("helvetica", "normal");
 
@@ -85,9 +101,10 @@ function MenuFile({ fileName }: Props): Component {
           doc.text(lines[i], 20, y);
           y += lineHeight;
         }
+
+        doc.save(`${title}.pdf`);
       }
 
-      doc.save(`${title}.pdf`);
       notification("success", `${displayNoteLabel(fileName)} se exportó a PDF`);
 
       try {

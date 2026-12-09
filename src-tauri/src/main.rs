@@ -12,6 +12,7 @@ mod gdrive;
 mod importer;
 mod local_identity;
 mod native_updater;
+mod pdf_export;
 
 #[derive(Default, Clone)]
 pub struct PendingOpenFiles(pub Arc<Mutex<Vec<String>>>);
@@ -1405,6 +1406,7 @@ fn main() {
             apply_native_update,
             create_internal_welcome,
             check_and_drain_recovered_notes,
+            pdf_export::export_markdown_pdf,
             gdrive::get_backend_build_info,
             gdrive::gdrive_login,
             gdrive::gdrive_logout,

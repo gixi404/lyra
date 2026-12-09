@@ -1,8 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { jsPDF } from "jspdf";
 import { parseMarkdown, parseInlines, sanitizeMarkdownUrl } from "../src/utils/markdown.ts";
-import { exportMarkdownToPdf } from "../src/utils/markdownPdf.ts";
+import { buildMarkdownPrintPayload, MARKDOWN_PRINT_CSS } from "../src/utils/markdownPrintHtml.ts";
 import { isMarkdownFile } from "../src/utils/noteName.ts";
 import { displayFolderName, displayNoteName } from "../src/utils/visibleNames.ts";
 
@@ -102,90 +101,78 @@ test("sanitizeMarkdownUrl and parseInlines block dangerous HTML and unsafe URLs"
   assert.ok(textContent.includes("click"));
 });
 
-test("exportMarkdownToPdf renders formatted Markdown and handles long multi-page documents", () => {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const longSection = Array.from(
-    { length: 60 },
-    (_, idx) => `Párrafo ${idx + 1} con **texto en negrita**, *cursiva* y \`código\`.`
-  ).join("\n\n");
-
+test("buildMarkdownPrintPayload renders shared Markdown HTML with preview classes, typography, and A4 print CSS", () => {
   const md = [
-    "# Documento extenso",
+    "# Título principal ñ áéíóú 🚀",
+    "## Subtítulo",
     "",
-    "| Columna A | Columna B |",
-    "| --- | --- |",
-    "| Valor 1 | Valor 2 |",
+    "Párrafo con **negrita**, *cursiva*, ***ambos***, ~~tachado~~, `código` y [enlace](https://lyra.app).",
     "",
-    "```js",
-    "console.log('hola');",
+    "- Elemento 1",
+    "- Elemento 2",
+    "  1. Subelemento",
+    "",
+    "> Una cita importante",
+    "",
+    "```ts",
+    "const x = 42;",
     "```",
     "",
-    longSection,
+    "| Nombre | Rol |",
+    "| :--- | ---: |",
+    "| Lyra | Editor |",
+    "",
+    "---",
   ].join("\n");
 
-  exportMarkdownToPdf(doc, md);
-  assert.ok(doc.getNumberOfPages() >= 2, "Expected multi-page PDF output for long Markdown");
-  const output = doc.output("arraybuffer");
-  assert.ok(output.byteLength > 1000, "Expected non-empty PDF binary");
+  const { headHtml, bodyHtml } = buildMarkdownPrintPayload(md, {
+    fontClass: "font-inter",
+    fontSize: "18px",
+    letterSpacing: 1,
+  });
+
+  assert.ok(headHtml.includes("@page"), "Expected @page A4 rule in print head");
+  assert.ok(MARKDOWN_PRINT_CSS.includes("size: A4"));
+  assert.ok(MARKDOWN_PRINT_CSS.includes("break-after: avoid"));
+  assert.ok(MARKDOWN_PRINT_CSS.includes("break-inside: avoid"));
+
+  assert.ok(bodyHtml.includes("font-inter"));
+  assert.ok(bodyHtml.includes("font-size:18px"));
+  assert.ok(bodyHtml.includes("letter-spacing:1px"));
+  assert.ok(bodyHtml.includes("text-gray-800"));
+
+  assert.ok(bodyHtml.includes("<h1"));
+  assert.ok(bodyHtml.includes("border-b border-gray-200 pb-1.5"));
+  assert.ok(bodyHtml.includes("Título principal ñ áéíóú 🚀"));
+  assert.ok(bodyHtml.includes("<strong"));
+  assert.ok(bodyHtml.includes("<em"));
+  assert.ok(bodyHtml.includes("<del"));
+  assert.ok(bodyHtml.includes("<code"));
+  assert.ok(bodyHtml.includes('href="https://lyra.app/"'));
+  assert.ok(bodyHtml.includes("<blockquote"));
+  assert.ok(bodyHtml.includes("<pre"));
+  assert.ok(bodyHtml.includes("<table"));
+  assert.ok(bodyHtml.includes("text-right"));
+  assert.ok(bodyHtml.includes("<hr"));
 });
 
-test("exportMarkdownToPdf renders '# Mi título' exactly once and adds no title when absent", () => {
-  const docWithHeading = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const printedWithHeading: string[] = [];
-  const origText1 = docWithHeading.text.bind(docWithHeading);
-  docWithHeading.text = ((text: string | string[], x: number, y: number, options?: unknown) => {
-    printedWithHeading.push(Array.isArray(text) ? text.join(" ") : text);
-    return origText1(text, x, y, options as never);
-  }) as typeof docWithHeading.text;
-
-  exportMarkdownToPdf(docWithHeading, "# Mi título\n\nContenido del documento.");
-  const titleOccurrences = printedWithHeading.filter(t => t.includes("Mi título"));
-  assert.equal(titleOccurrences.length, 1);
-
-  const docWithoutHeading = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const printedWithoutHeading: string[] = [];
-  const origText2 = docWithoutHeading.text.bind(docWithoutHeading);
-  docWithoutHeading.text = ((text: string | string[], x: number, y: number, options?: unknown) => {
-    printedWithoutHeading.push(Array.isArray(text) ? text.join(" ") : text);
-    return origText2(text, x, y, options as never);
-  }) as typeof docWithoutHeading.text;
-
-  exportMarkdownToPdf(docWithoutHeading, "Solo un párrafo.");
-  assert.deepEqual(
-    printedWithoutHeading.map(t => t.trim()).filter(Boolean),
-    ["Solo un párrafo."]
+test("buildMarkdownPrintPayload escapes dangerous HTML, blocks unsafe links, and adds no automatic title", () => {
+  const { bodyHtml } = buildMarkdownPrintPayload(
+    "# Mi título\n\n<script>alert(1)</script> [bad](javascript:alert(1))",
+    { fontClass: "font-duo", fontSize: "16px", letterSpacing: 0 }
   );
-});
 
-test("exportMarkdownToPdf places heading underlines immediately below text baseline", () => {
-  const doc = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
-  const textYs: Array<{ text: string; y: number }> = [];
-  const lineYs: number[] = [];
+  assert.equal(bodyHtml.match(/Mi título/g)?.length, 1);
+  assert.ok(!bodyHtml.includes("<script>"));
+  assert.ok(bodyHtml.includes("&lt;script&gt;alert(1)&lt;/script&gt;"));
+  assert.ok(!bodyHtml.includes("javascript:alert(1)"));
 
-  const origText = doc.text.bind(doc);
-  doc.text = ((text: string | string[], x: number, y: number, options?: unknown) => {
-    const str = Array.isArray(text) ? text.join(" ") : text;
-    textYs.push({ text: str, y });
-    return origText(text, x, y, options as never);
-  }) as typeof doc.text;
-
-  const origLine = doc.line.bind(doc);
-  doc.line = ((x1: number, y1: number, x2: number, y2: number) => {
-    if (y1 === y2) lineYs.push(y1);
-    return origLine(x1, y1, x2, y2);
-  }) as typeof doc.line;
-
-  exportMarkdownToPdf(doc, "# Título H1\n\n## Subtítulo H2\n\n### Sección H3\n\nPárrafo.");
-
-  const h1 = textYs.find(t => t.text.includes("Título H1"));
-  const h2 = textYs.find(t => t.text.includes("Subtítulo H2"));
-  assert.ok(h1 && h2, "Expected H1 and H2 to be rendered");
-  assert.equal(lineYs.length, 2, "Expected underlines only for H1 and H2");
-
-  const h1Gap = lineYs[0] - h1.y;
-  const h2Gap = lineYs[1] - h2.y;
-  assert.ok(h1Gap > 1.5 && h1Gap < 3.0, `H1 underline gap should be ~2.2mm, got ${h1Gap}`);
-  assert.ok(h2Gap > 1.5 && h2Gap < 3.0, `H2 underline gap should be ~2.2mm, got ${h2Gap}`);
+  const emptyDoc = buildMarkdownPrintPayload("", {
+    fontClass: "font-duo",
+    fontSize: "16px",
+    letterSpacing: 0,
+  });
+  assert.ok(!emptyDoc.bodyHtml.includes("Documento vacío"));
 });
 
 test("displayNoteName respects showExtensions toggle while displayFolderName stays unaffected", () => {
