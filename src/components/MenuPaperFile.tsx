@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import useFile from "../hooks/useFile.ts";
 import useStorage from "../hooks/useStorage.ts";
 import { fileStore } from "../store/fileStore.ts";
-import translations from "../utils/dictionary.ts";
+import { useTranslation } from "../i18n/index.ts";
 import { navigation, notification } from "../utils/helpers.ts";
 import { isWelcomeFileName, setWelcomeManuallyRestored } from "../utils/welcome.ts";
 import { setArchiveState, refreshArchiveState } from "../utils/archiveState.ts";
@@ -20,7 +20,7 @@ import { PAGES } from "../utils/consts.ts";
 import { logger } from "../utils/logger.ts";
 
 function MenuPaperFile({ fileName }: Props): Component {
-  const d = translations(),
+  const { t } = useTranslation(),
     { getItem } = useStorage(),
     { deleteFile } = useFile(),
     { editedFile, removeFileFromList } = fileStore(
@@ -74,7 +74,7 @@ function MenuPaperFile({ fileName }: Props): Component {
         catch (restoreError) { logger.warn("Could not restore welcome preference:", restoreError); }
       }
       if (mountedRef.current) setIsRestoreOpen(false);
-      notification("error", `No se pudo recuperar ${displayNoteLabel(restoringName)}`);
+      notification("error", t("explorer.cannotRecoverFile", { name: displayNoteLabel(restoringName) }));
     } finally {
       restoringRef.current = false;
     }
@@ -98,7 +98,7 @@ function MenuPaperFile({ fileName }: Props): Component {
       failed: error => {
         logger.error("Could not delete note:", error);
         if (mountedRef.current) setIsDeleteOpen(false);
-        notification("error", `No se pudo eliminar ${displayNoteLabel(fileName)}`);
+        notification("error", t("explorer.cannotDeleteFile", { name: displayNoteLabel(fileName) }));
       },
     });
   }
@@ -115,10 +115,10 @@ function MenuPaperFile({ fileName }: Props): Component {
 
   return (
     <div className="relative flex items-center">
-      <ContextMenu label="Opciones" title="Opciones" reveal="hover">
+      <ContextMenu label={t("explorer.options")} title={t("explorer.options")} reveal="hover">
         <MenuItem
           icon={RecoveryIcon}
-          label={d.Recover ?? "Recuperar"}
+          label={t("common.recover")}
           tone="success"
           onSelect={() => setIsRestoreOpen(true)}
         />
@@ -127,7 +127,7 @@ function MenuPaperFile({ fileName }: Props): Component {
 
         <MenuItem
           icon={RemoveIcon}
-          label={d.Delete ?? "Eliminar"}
+          label={t("common.delete")}
           tone="danger"
           onSelect={() => setIsDeleteOpen(true)}
         />
@@ -147,10 +147,10 @@ function MenuPaperFile({ fileName }: Props): Component {
         isOpen={isDeleteOpen}
         onClose={() => { if (!deletionBusy) setIsDeleteOpen(false); }}
         onConfirm={handleDeleteConfirm}
-        title={d.DeleteQuestion}
+        title={t("explorer.deleteFileQuestion")}
         description={`"${displayNoteName(fileName)}"`}
-        confirmText={d.Delete}
-        cancelText={d.Cancel}
+        confirmText={t("common.delete")}
+        cancelText={t("common.cancel")}
         variant="danger"
         busy={deletionBusy}
       />

@@ -7,6 +7,7 @@ import { PAGES } from "./consts.ts";
 import { navigateTo } from "./navigation.ts";
 import { flushActiveEditors } from "./editorPersistence.ts";
 import { logger } from "./logger.ts";
+import { t } from "../i18n/index.ts";
 import { rememberNoteIdentity } from "./noteIdentity.ts";
 import { clearVisibleName } from "./visibleNames.ts";
 import { getActiveWorkspaceEpoch, workspaceStore } from "../store/workspaceStore.ts";
@@ -176,10 +177,10 @@ export function enqueueExternalFileImport(paths: string[]): ImportJobHandle {
       jobId,
       status: "rejected",
       imported: [],
-      errors: [{ path: uniquePaths[0], error: "Cola de importación llena" }],
+      errors: [{ path: uniquePaths[0], error: t("importer.queueFullShort") }],
       reason: "queue_full",
     };
-    notification("error", "Cola de importación llena: no se pudo encolar el lote.");
+    notification("error", t("importer.queueFull"));
     resolveOutcome(outcome);
     notifyImportOutcome(outcome);
     return { jobId, promise };
@@ -252,7 +253,7 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
       jobId: job.id,
       status: "failed",
       imported: [],
-      errors: [{ path: candidatePaths[0], error: "Importación no disponible fuera de Tauri" }],
+      errors: [{ path: candidatePaths[0], error: t("importer.unavailableOutsideTauri") }],
     };
   }
 
@@ -352,11 +353,11 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
   if (provenanceFailures.length > 0) {
     // The error notification above is more accurate than a success toast.
   } else if (externalImported.length === 1) {
-    notification("success", `${noteLabel(externalImported[0].file_name)} se importó correctamente`);
+    notification("success", t("importer.importedSuccess", { name: noteLabel(externalImported[0].file_name) }));
   } else if (externalImported.length > 1) {
     notification(
       "success",
-      `Se importaron ${externalImported.length} archivos (abriendo ${noteLabel(firstItem.file_name)})`,
+      t("importer.importedMultipleOpening", { count: externalImported.length, name: noteLabel(firstItem.file_name) }),
     );
   }
 

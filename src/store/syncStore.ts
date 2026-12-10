@@ -18,6 +18,7 @@ import { noteLabel } from "../utils/noteName.ts";
 import { logger } from "../utils/logger.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import { getActiveWorkspaceEpoch, runWorkspaceTransition } from "./workspaceStore.ts";
+import { t } from "../i18n/index.ts";
 
 export interface SyncStatusPayload {
   is_connected: boolean;
@@ -190,7 +191,7 @@ function showSyncToast(): void {
   if (activeSyncToastId !== null && currentToasts.some(t => t.id === activeSyncToastId)) {
     return;
   }
-  activeSyncToastId = useToastStore.getState().addToast("loading", "Sincronizando...", undefined, 0);
+  activeSyncToastId = useToastStore.getState().addToast("loading", t("sync.syncing"), undefined, 0);
 }
 
 function dismissSyncToast(): void {
@@ -245,10 +246,10 @@ async function registerSyncListeners(): Promise<void> {
     dismissSyncToast();
     const res = event.payload;
     const hasErrors = Boolean(res && res.errors && res.errors.length > 0);
-    if (hasErrors && !isManualSyncActive) notification("error", "No se pudo completar la sincronización");
+    if (hasErrors && !isManualSyncActive) notification("error", t("sync.syncError"));
     else if (!isManualSyncActive && isVisibleSyncReason(completedReason) && !res.pending_authorization &&
       res && (res.uploaded.length + res.downloaded.length + res.deleted_remote.length > 0))
-      notification("success", "Sincronización completada");
+      notification("success", t("sync.syncCompleted"));
     useSyncStore.setState(state => ({
       isSyncing: false,
       lastSyncTimestamp: Date.now(),
@@ -285,7 +286,7 @@ async function registerSyncListeners(): Promise<void> {
       const fresh = projection.conflictNames.filter(name => !notifiedArchiveConflicts.has(name));
       notifiedArchiveConflicts = current;
       if (fresh.length > 0) {
-        notification("info", `Conflicto de archivado resuelto a favor de archivada: ${fresh.map(noteLabel).join(", ")}`);
+        notification("info", t("sync.archiveConflictResolved", { names: fresh.map(noteLabel).join(", ") }));
       }
     }).catch(error => logger.warn("Could not refresh archive state", error));
   }),
@@ -299,7 +300,7 @@ async function registerSyncListeners(): Promise<void> {
     activeBackendRequestId = null;
     activeBackendSyncReason = "background";
     dismissSyncToast();
-    if (!isManualSyncActive) notification("error", "No se pudo completar la sincronización");
+    if (!isManualSyncActive) notification("error", t("sync.syncError"));
     useSyncStore.setState({ isSyncing: false, lastError: event.payload.message });
   })];
   const results = await Promise.allSettled(registrations);
@@ -419,7 +420,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     set({ isSyncing: true, lastError: null });
     try {
       await initSyncListeners();
-      notification("info", "Preparando conexión segura con Google Drive...");
+      notification("info", t("sync.preparingConnection"));
       const user = await invoke<UserProfilePayload>("gdrive_login", { clientRequestId: loginRequestId });
       connectionGeneration += 1;
       dismissedPendingRequestIds.clear();
@@ -453,7 +454,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         notification("error", timeoutMsg, undefined, 7000);
       } else {
         set({ lastError: msg });
-        notification("error", "No se pudo conectar con Google Drive", undefined, 6000);
+        notification("error", t("sync.connectError"), undefined, 6000);
       }
     } finally {
       loginInProgress = false;
@@ -533,7 +534,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       if (remoteRevoked === false) {
         notification(
           "info",
-          "Cuenta desconectada de Lyra. No se pudo revocar el acceso en Google",
+          t("sync.disconnectedRevokeFailed"),
           undefined,
           6000
         );
@@ -545,7 +546,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       }
       return true;
     } catch {
-      notification("error", "No se pudo desconectar la cuenta");
+      notification("error", t("sync.disconnectError"));
       void get().fetchStatus();
       return false;
     } finally {
@@ -626,7 +627,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
           if (isManual) {
             isManualSyncActive = false;
             dismissSyncToast();
-            notification("error", "No se pudo guardar el archivo antes de sincronizar");
+            notification("error", t("sync.saveBeforeSyncError"));
           }
           return;
         }
@@ -678,7 +679,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         if (!silent) {
           notification(
             "error",
-            "No se pudo completar la sincronización",
+            t("sync.syncError"),
             undefined,
             7000
           );
@@ -687,15 +688,15 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         logger.warn(`[SyncStore ${reqId}] Conflictos detectados:`, res.conflicts);
         notification(
           "error",
-          "Se detectaron conflictos en archivos. Se guardaron copias para conservar los cambios",
+          t("sync.conflictsDetected"),
           undefined,
           7000
         );
       } else if (!silent && !res.pending_authorization) {
         if (totalChanges === 0) {
-          notification("success", "Todo está sincronizado");
+          notification("success", t("sync.allSynced"));
         } else {
-          notification("success", "Sincronización completada");
+          notification("success", t("sync.syncCompleted"));
         }
       }
 
@@ -710,7 +711,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       logger.error(`[SyncStore ${reqId}] Fallo al invocar 'gdrive_sync_now' (${durationMs}ms):`, err);
       set({ isSyncing: false, lastError: errMsg });
       if (!silent) {
-        notification("error", "No se pudo completar la sincronización");
+        notification("error", t("sync.syncError"));
       }
     } finally {
       frontendSyncInvokeActive = false;
@@ -796,8 +797,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       if (generation !== connectionGeneration) return;
       dismissedPendingRequestIds.delete(pendingAuthorization.requestId);
       set({ pendingAuthorization: null, isAuthorizingPending: false, managementNotes: null, managementAccountLabel: null });
-      const noun = authorized === 1 ? "nota autorizada" : "notas autorizadas";
-      notification("success", `${authorized} ${noun} para ${label}`, undefined, 6000);
+      notification("success", t("sync.authorizedNotes", { count: authorized, label }), undefined, 6000);
       if (authorized > 0) void get().syncNow(true, true, "authorization");
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -823,7 +823,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       set({ managementNotes: view.notes, managementAccountLabel: view.accountEmail || view.accountKey,
         pendingAuthorization: view.request, pendingAuthorizationError: null });
     } catch (err) {
-      notification("error", `No se pudieron consultar las notas locales: ${String(err)}`);
+      notification("error", t("sync.localNotesQueryError", { error: String(err) }));
     }
   },
 

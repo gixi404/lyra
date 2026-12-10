@@ -48,6 +48,7 @@ import {
   registerNoteEOL,
   type EOLMetadata,
 } from "../utils/eol.ts";
+import { t, useTranslation } from "../i18n/index.ts";
 
 const DRAFT_STORAGE_PREFIX = "lyra-draft";
 const TinyEditor = lazy(() => import("../components/TinyEditor"));
@@ -111,9 +112,9 @@ function reportSaveFailure(name: string, error: unknown): void {
   void (async () => {
     const protectedInStorage = getPersistedDraftProtection() === "protected_ls" || await flushDraftAsync(name);
     if (protectedInStorage) {
-      notification("error", `No se pudo guardar ${displayNoteLabel(name)} (${String(error)}). Tus cambios permanecen en un borrador recuperable.`);
+      notification("error", t("editor.saveErrorWithDraft", { name: displayNoteLabel(name), error: String(error) }));
     } else {
-      notification("error", `No se pudo guardar ni respaldar ${displayNoteLabel(name)}. Conserva esta ventana abierta y copia el texto antes de continuar.`);
+      notification("error", t("editor.saveErrorCritical", { name: displayNoteLabel(name) }));
     }
   })();
 }
@@ -138,6 +139,7 @@ function saveLastModified(fileName: string, previousContent: string, currentCont
 }
 
 function FileContentSession({ selectedFile }: { selectedFile: File }): Component {
+  const { t: translate } = useTranslation();
   const updateInstallInProgress = useSyncExternalStore(subscribeUpdateInstall, getUpdateInstallInProgress);
   const { goTo } = navigation(),
     { saveFileContent, getFileMtime, readFile, fileExists, createFile } = useFile(),
@@ -195,19 +197,22 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         fileStore.getState().editedFile();
         notification(
           "error",
-          `${displayNoteLabel(selectedFile.name)} se actualizó desde Google Drive. Tus cambios se conservaron en ${displayNoteLabel(conflictName)}`,
+          t("editor.updatedFromDriveConflict", {
+            name: displayNoteLabel(selectedFile.name),
+            conflictName: displayNoteLabel(conflictName),
+          }),
           undefined,
           8000
         );
       },
       onRemoteDeleted: (fileName, wasDirty) => {
         if (!wasDirty) {
-          notification("info", `${displayNoteLabel(fileName)} fue eliminado en Google Drive.`);
+          notification("info", t("editor.deletedInDrive", { name: displayNoteLabel(fileName) }));
           goTo(PAGES.list);
         } else {
           notification(
             "info",
-            `${displayNoteLabel(fileName)} se eliminó de Google Drive, pero tus cambios se conservaron en Lyra`
+            t("editor.deletedInDriveKeptLocal", { name: displayNoteLabel(fileName) })
           );
         }
       },
@@ -239,19 +244,22 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         fileStore.getState().editedFile();
         notification(
           "error",
-          `${displayNoteLabel(selectedFile.name)} se actualizó desde Google Drive. Tus cambios se conservaron en ${displayNoteLabel(conflictName)}`,
+          t("editor.updatedFromDriveConflict", {
+            name: displayNoteLabel(selectedFile.name),
+            conflictName: displayNoteLabel(conflictName),
+          }),
           undefined,
           8000
         );
       },
       onRemoteDeleted: (fileName, wasDirty) => {
         if (!wasDirty) {
-          notification("info", `${displayNoteLabel(fileName)} fue eliminado en Google Drive.`);
+          notification("info", t("editor.deletedInDrive", { name: displayNoteLabel(fileName) }));
           goTo(PAGES.list);
         } else {
           notification(
             "info",
-            `${displayNoteLabel(fileName)} se eliminó de Google Drive, pero tus cambios se conservaron en Lyra`
+            t("editor.deletedInDriveKeptLocal", { name: displayNoteLabel(fileName) })
           );
         }
       },
@@ -397,7 +405,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         takeDraftIdentityConflict(selectedFile.name);
         const recovered = new Set<string>();
         if (!orphaned.length) {
-          notification("error", `No se pudo leer el borrador de ${displayNoteLabel(selectedFile.name)}. Se conservó para recuperación manual.`);
+          notification("error", t("editor.draftReadError", { name: displayNoteLabel(selectedFile.name) }));
           return;
         }
         let rescueFailed = false;
@@ -415,13 +423,13 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
               }
               recovered.add(entry.content);
               fileStore.getState().editedFile();
-              notification("info", `Se recuperaron tus modificaciones pendientes en ${displayNoteLabel(rescueName)}.`, undefined, 9000);
+              notification("info", t("editor.draftRecovered", { name: displayNoteLabel(rescueName) }), undefined, 9000);
             }
             if (isCancelled) return;
             await entry.removeIfUnchanged();
           } catch (error) {
             rescueFailed = true;
-            notification("error", `No se pudo completar el rescate del borrador de ${displayNoteLabel(selectedFile.name)}. Se conservó para recuperación manual (${String(error)}).`);
+            notification("error", t("editor.draftRescueError", { name: displayNoteLabel(selectedFile.name), error: String(error) }));
           }
         }
         if (rescueFailed) return;
@@ -444,7 +452,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
           fileStore.getState().editedFile();
           notification(
             "info",
-            `Se recuperaron tus modificaciones pendientes en ${displayNoteLabel(conflictName)} debido a cambios más recientes en el archivo`,
+            t("editor.draftRecoveredConflict", { conflictName: displayNoteLabel(conflictName) }),
             undefined,
             9000
           );
@@ -452,7 +460,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         onConflictError: (err) => {
           notification(
             "error",
-            `No se pudo crear la copia de rescate del borrador (${String(err)}). Tus cambios permanecen en el almacenamiento local.`
+            t("editor.draftConflictCreateError", { error: String(err) })
           );
         },
       });
@@ -542,7 +550,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
             <p role="alert" className="text-sm opacity-80">
               {protection === "pending"
                 ? "Respaldando cambios…"
-                : "Cambios sin protección: no se pudo guardar el borrador."}
+                : translate("editor.unprotectedDraftError")}
             </p>
           )}
           <TinyEditor

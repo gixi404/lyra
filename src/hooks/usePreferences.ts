@@ -1,7 +1,7 @@
 import useStorage from "./useStorage.ts";
 import { getCompatibleStorageKeys, normalizeStoredFileNames } from "../utils/helpers.ts";
 import { TEXT_ALIGNS, TEXT_SIZES, THEMES } from "../utils/consts.ts";
-import { configStore } from "../store/configStore.ts";
+import { type AppLanguage, configStore, normalizeAppLanguage, type SpellcheckMode } from "../store/configStore.ts";
 import { DEFAULT_SCROLL_SPEED, normalizeScrollSpeed } from "../utils/scrollSpeed.ts";
 
 function usePreferences(): Preferences {
@@ -99,6 +99,18 @@ function usePreferences(): Preferences {
     return normalizeScrollSpeed(getItem("scroll-speed", String(DEFAULT_SCROLL_SPEED)));
   }
 
+  function mySpellcheckMode(): SpellcheckMode {
+    const raw = getItem("spellcheck-mode", "es");
+    if (raw === "off" || raw === "es" || raw === "en" || raw === "es+en") {
+      return raw;
+    }
+    return "es";
+  }
+
+  function myLanguage(): AppLanguage {
+    return normalizeAppLanguage(getItem("app-language", "es"));
+  }
+
   return {
     myLastModified,
     myFontLabel,
@@ -114,6 +126,8 @@ function usePreferences(): Preferences {
     myPaper,
     myScroll,
     myScrollSpeed,
+    mySpellcheckMode,
+    myLanguage,
     scrollSpeed: 1,
   };
 }
@@ -135,5 +149,7 @@ interface Preferences {
   myPaper: (files?: string[]) => string[];
   myScroll: (fileName: string) => number;
   myScrollSpeed: () => number;
+  mySpellcheckMode: () => SpellcheckMode;
+  myLanguage: () => AppLanguage;
   scrollSpeed: number;
 }

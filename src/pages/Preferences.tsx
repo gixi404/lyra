@@ -1,3 +1,4 @@
+import InfoTooltip from "../components/InfoTooltip.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { documentDir, join } from "@tauri-apps/api/path";
@@ -5,28 +6,33 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import {
   AlignLeft as AlignIcon,
   AppWindow,
-  ChevronDown,
   CaseSensitive as FontIcon,
   Command,
   FileText,
   Folder as FolderIcon,
   Focus as FocusIcon,
+  Languages,
   Mouse,
   RefreshCw as RefreshCwIcon,
+  SlidersHorizontal,
   Sparkles,
+  SpellCheck,
   SunMoon,
 } from "lucide-react";
 import { twMerge } from "tailwind-merge";
 import MainContainer from "../components/MainContainer.tsx";
 import DefaultAppModal from "../components/DefaultAppModal.tsx";
 import DriveBackupSection from "../components/DriveBackupSection.tsx";
+import VoiceModelsSection from "../components/VoiceModelsSection.tsx";
+import { DictionaryManager } from "../components/IgnoredWordsModal.tsx";
+import CustomSelect from "../components/CustomSelect.tsx";
 import usePreferences from "../hooks/usePreferences.ts";
 import useScrollSpeed from "../hooks/useScrollSpeed.ts";
 import useStorage from "../hooks/useStorage.ts";
 import { PAGES, THEMES } from "../utils/consts.ts";
 import { getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
-import translations from "../utils/dictionary.ts";
-import { navigation, scrollToNovedades, themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
+import { navigation, themes } from "../utils/helpers.ts";
 import {
   configureDefaultApp,
   getEffectiveOs,
@@ -41,7 +47,7 @@ import {
 } from "../utils/updater.ts";
 import type { Component } from "../utils/types.ts";
 import packageJson from "../../package.json";
-import { configStore } from "../store/configStore.ts";
+import { type AppLanguage, configStore, normalizeAppLanguage, type SpellcheckMode } from "../store/configStore.ts";
 import {
   formatScrollSpeed,
   MIN_SCROLL_SPEED,
@@ -54,55 +60,23 @@ import { compareVersions } from "../utils/updaterVersion.ts";
 
 const CHANGELOG_VERSION = "2.1.2";
 
-const d = translations(),
-  fontsOptions: Options[] = [
-    { value: "font-duo", label: "iA Writer Duo" },
-    { value: "font-inter", label: "Inter" },
-    { value: "font-fira", label: "Fira Code" },
-    { value: "font-jetbrains", label: "JetBrains Mono" },
-    { value: "font-roboto", label: "Roboto" },
-    { value: "font-lora", label: "Lora" },
-    { value: "font-merriweather", label: "Merriweather" },
-    { value: "font-opensans", label: "Open Sans" },
-    { value: "font-poppins", label: "Poppins" },
-    { value: "font-montserrat", label: "Montserrat" },
-    { value: "font-sourcecode", label: "Source Code Pro" },
-    { value: "font-spacemono", label: "Space Mono" },
-    { value: "font-playfair", label: "Playfair Display" },
-    { value: "font-nunito", label: "Nunito" },
-    { value: "font-cinzel", label: "Cinzel" },
-  ] as const,
-  alignsOptions: Options[] = [
-    { value: "start", label: d.Left },
-    { value: "center", label: d.Centered },
-    { value: "end", label: d.Right },
-  ] as const,
-  themesOptions: Options[] = [
-    { value: THEMES.auto, label: d.System ?? "Sistema" },
-    { value: THEMES.clearNigth, label: d.Night ?? "Noche" },
-    { value: THEMES.Day, label: d.Day ?? "Día" },
-  ] as const,
-  shortcutsList = [
-    { keys: "F11", label: "Pantalla completa" },
-    { keys: "Ctrl + Z", label: "Deshacer cambio" },
-    { keys: "Ctrl + Y", label: "Rehacer cambio" },
-    { keys: "Esc", label: "Volver a la lista / Cerrar popup / Limpiar" },
-    { keys: "Ctrl + F", label: "Buscar y reemplazar en editor" },
-    { keys: "Ctrl + +", label: "Aumentar tamaño de letra" },
-    { keys: "Ctrl + -", label: "Reducir tamaño de letra" },
-    { keys: "/  ó  Ctrl + F", label: "Buscar en lista de archivos" },
-    { keys: "Enter", label: "Abrir archivo único coincidente en búsqueda" },
-  ] as const,
-  // NOTA: Al agregar funcionalidades en esta lista o en notas de versión, NO usar formato
-  // markdown (**negrita**, cursiva, enlaces, etc.). Cada elemento se muestra como texto plano directo.
-  defaultChangelog = [
-    "Sistema de organización por carpetas.",
-    "Personaliza el icono y color de tus carpetas.",
-    "Configura Lyra como editor predeterminado.",
-    "Velocidad de desplazamiento configurable.",
-    "Arrastra y suelta tus archivos para ordenarlos.",
-    "Corrección de bugs.",
-  ] as const;
+const fontsOptions: Options[] = [
+  { value: "font-duo", label: "iA Writer Duo" },
+  { value: "font-inter", label: "Inter" },
+  { value: "font-fira", label: "Fira Code" },
+  { value: "font-jetbrains", label: "JetBrains Mono" },
+  { value: "font-roboto", label: "Roboto" },
+  { value: "font-lora", label: "Lora" },
+  { value: "font-merriweather", label: "Merriweather" },
+  { value: "font-opensans", label: "Open Sans" },
+  { value: "font-poppins", label: "Poppins" },
+  { value: "font-montserrat", label: "Montserrat" },
+  { value: "font-sourcecode", label: "Source Code Pro" },
+  { value: "font-spacemono", label: "Space Mono" },
+  { value: "font-playfair", label: "Playfair Display" },
+  { value: "font-nunito", label: "Nunito" },
+  { value: "font-cinzel", label: "Cinzel" },
+] as const;
 
 function parseChangelog(raw: string | null): string[] | null {
   if (!raw) return null;
@@ -115,7 +89,8 @@ function parseChangelog(raw: string | null): string[] | null {
 }
 
 function Preferences(): Component {
-  const { goTo } = navigation(),
+  const { t, language, setLanguage } = useTranslation(),
+    { goTo } = navigation(),
     { isDay } = themes(),
     {
       myFontValue,
@@ -124,6 +99,7 @@ function Preferences(): Component {
       myShowFileExtension,
       myCaretParticles,
       myScrollSpeed,
+      mySpellcheckMode,
     } = usePreferences(),
     { getItem, setItem } = useStorage(),
     toggleThemeTick = configStore(state => state.toggleThemeTick),
@@ -131,6 +107,7 @@ function Preferences(): Component {
     showFileExtension = myShowFileExtension(),
     caretParticles = myCaretParticles(),
     currentScrollSpeed = myScrollSpeed(),
+    spellcheckMode = mySpellcheckMode(),
     savedTheme = getItem("theme", THEMES.auto),
     currentTheme =
       savedTheme === THEMES.Day || savedTheme === "Day"
@@ -138,9 +115,52 @@ function Preferences(): Component {
         : savedTheme === THEMES.clearNigth || savedTheme === "dark-nigth"
         ? THEMES.clearNigth
         : THEMES.auto,
+    alignsOptions: Options[] = [
+      { value: "start", label: t("preferences.alignmentOptions.start") },
+      { value: "center", label: t("preferences.alignmentOptions.center") },
+      { value: "end", label: t("preferences.alignmentOptions.end") },
+    ],
+    themesOptions: Options[] = [
+      { value: THEMES.auto, label: t("preferences.themeOptions.auto") },
+      { value: THEMES.clearNigth, label: t("preferences.themeOptions.dark") },
+      { value: THEMES.Day, label: t("preferences.themeOptions.light") },
+    ],
+    spellcheckOptions: readonly { value: SpellcheckMode; label: string; selectedLabel?: string }[] = [
+      { value: "off", label: t("preferences.spellcheckOptions.off") },
+      { value: "es", label: t("preferences.spellcheckOptions.es") },
+      { value: "en", label: t("preferences.spellcheckOptions.en") },
+      { value: "es+en", label: "Español + English", selectedLabel: "ES + EN" },
+    ],
+    languageOptions: readonly { value: AppLanguage; label: string }[] = [
+      { value: "es", label: t("languages.es") },
+      { value: "en", label: t("languages.en") },
+    ],
+    shortcutsList = [
+      { keys: "F11", label: t("preferences.shortcuts.fullscreen") },
+      { keys: "Ctrl + Z", label: t("preferences.shortcuts.undo") },
+      { keys: "Ctrl + Y", label: t("preferences.shortcuts.redo") },
+      { keys: "Esc", label: t("preferences.shortcuts.escape") },
+      { keys: "Ctrl + F", label: t("preferences.shortcuts.findReplace") },
+      { keys: "Ctrl + +", label: t("preferences.shortcuts.increaseFont") },
+      { keys: "Ctrl + -", label: t("preferences.shortcuts.decreaseFont") },
+      { keys: `/  ${t("preferences.shortcuts.or")}  Ctrl + F`, label: t("preferences.shortcuts.searchList") },
+      { keys: "Enter", label: t("preferences.shortcuts.openSingleMatch") },
+      { keys: "Ctrl + M", label: t("preferences.shortcuts.voiceDictation") },
+    ],
+    // NOTA: Al agregar funcionalidades en esta lista o en notas de versión, NO usar formato
+    // markdown (**negrita**, cursiva, enlaces, etc.). Cada elemento se muestra como texto plano directo.
+    defaultChangelog = [
+      t("preferences.defaultChangelog.item1"),
+      t("preferences.defaultChangelog.item2"),
+      t("preferences.defaultChangelog.item3"),
+      t("preferences.defaultChangelog.item4"),
+      t("preferences.defaultChangelog.item5"),
+      t("preferences.defaultChangelog.item6"),
+      t("preferences.defaultChangelog.item7"),
+    ],
     [currentVersion, setCurrentVersion] = useState<string>(packageJson.version),
     [checkingUpdate, setCheckingUpdate] = useState<boolean>(false),
-    [releaseNotes, setReleaseNotes] = useState<{ version: string; items: readonly string[] }>(() => {
+    [customReleaseNotes, setCustomReleaseNotes] = useState<{ version: string; items: readonly string[] } | null>(() => {
       try {
         const storedVersion = window.localStorage.getItem("lyra_release_version");
         const raw = window.localStorage.getItem("lyra_release_notes");
@@ -149,12 +169,21 @@ function Preferences(): Component {
           return { version: storedVersion, items: parsed };
         }
       } catch {}
-      return { version: CHANGELOG_VERSION, items: defaultChangelog };
+      return null;
     }),
+    releaseNotes = customReleaseNotes ?? { version: CHANGELOG_VERSION, items: defaultChangelog },
     [showDefaultAppModal, setShowDefaultAppModal] = useState<boolean>(false),
     [currentOs, setCurrentOs] = useState<string>("linux"),
     [configuringDefaultApp, setConfiguringDefaultApp] = useState<boolean>(false),
-    [associationStatus, setAssociationStatus] = useState<DefaultAppAssociationStatus | null>(null);
+    [associationStatus, setAssociationStatus] = useState<DefaultAppAssociationStatus | null>(null),
+    [activeTab, setActiveTab] = useState<PreferencesTab>(() => {
+      try {
+        if (window.sessionStorage.getItem("scroll_to_novedades") === "true") {
+          return "novedades";
+        }
+      } catch {}
+      return "general";
+    });
 
   useScrollSpeed();
 
@@ -169,7 +198,7 @@ function Preferences(): Component {
         }
       } catch {
         if (isMounted) {
-          setAssociationStatus({ status: "unknown", reason: "Error al consultar estado" });
+          setAssociationStatus({ status: "unknown", reason: t("preferences.statusQueryError") });
         }
       }
     };
@@ -181,7 +210,7 @@ function Preferences(): Component {
       isMounted = false;
       window.removeEventListener("focus", queryStatus);
     };
-  }, []);
+  }, [t]);
 
   useEffect(() => {
     const handleEscape = (e: KeyboardEvent): void => {
@@ -207,21 +236,42 @@ function Preferences(): Component {
   }, []);
 
   useLayoutEffect(() => {
-    let shouldScrollToNovedades = false;
+    let shouldOpenNovedades = false;
     try {
-      shouldScrollToNovedades = window.sessionStorage.getItem("scroll_to_novedades") === "true";
+      shouldOpenNovedades = window.sessionStorage.getItem("scroll_to_novedades") === "true";
       window.sessionStorage.removeItem("scroll_to_novedades");
     } catch {}
 
-    if (shouldScrollToNovedades) {
-      window.scrollTo(0, 0);
-      scrollToNovedades();
-    } else {
-      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    if (shouldOpenNovedades) {
+      setActiveTab("novedades");
     }
+    window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, []);
+
+  useEffect(() => {
+    const handleOpenNovedades = () => {
+      setActiveTab("novedades");
+      window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    };
+    window.addEventListener("lyra:open-novedades", handleOpenNovedades);
+    return () => window.removeEventListener("lyra:open-novedades", handleOpenNovedades);
   }, []);
 
   const pendingVersion = getPendingRestartVersion();
+
+  async function handleOpenRelease(version: string): Promise<void> {
+    const clean = version.trim().replace(/^v/i, "");
+    try {
+      await invoke("open_github_release", { version: clean });
+    } catch (error) {
+      if (typeof window !== "undefined" && !("__TAURI_INTERNALS__" in window)) {
+        window.open(`https://github.com/gixi404/lyra/releases/tag/v${clean}`, "_blank", "noopener,noreferrer");
+        return;
+      }
+      logger.error("No se pudo abrir el release en GitHub:", error);
+      useToastStore.getState().addToast("error", t("preferences.githubOpenError"));
+    }
+  }
 
   async function handleCheckUpdate(): Promise<void> {
     const pending = getPendingRestartVersion();
@@ -238,7 +288,7 @@ function Preferences(): Component {
       const parsed = parseChangelog(raw);
       const version = window.localStorage.getItem("lyra_release_version");
       if (parsed && version && compareVersions(version, CHANGELOG_VERSION) > 0) {
-        setReleaseNotes({ version, items: parsed });
+        setCustomReleaseNotes({ version, items: parsed });
       }
     } catch {
     } finally {
@@ -266,9 +316,22 @@ function Preferences(): Component {
     setItem("caret-particles", JSON.stringify(!caretParticles));
   }
 
+  function changeSpellcheckMode(val: string): void {
+    const mode: SpellcheckMode =
+      val === "off" || val === "es" || val === "en" || val === "es+en" ? val : "es";
+    setItem("spellcheck-mode", mode);
+    configStore.getState().setSpellcheckMode(mode);
+  }
+
   function changeTheme(val: string): void {
     setItem("theme", val);
     toggleThemeTick();
+  }
+
+  function changeLanguage(val: string): void {
+    const next = normalizeAppLanguage(val);
+    setItem("app-language", next);
+    setLanguage(next);
   }
 
   function handleScrollSpeedChange(newSpeed: number): void {
@@ -299,23 +362,23 @@ function Preferences(): Component {
 
       switch (result.outcome.type) {
         case "already_default":
-          useToastStore.getState().addToast("info", result.outcome.message);
+          useToastStore.getState().addToast("info", t("preferences.defaultAppOutcomes.alreadyDefault"));
           break;
         case "configured_automatically":
-          useToastStore.getState().addToast("success", result.outcome.message);
+          useToastStore.getState().addToast("success", t("preferences.defaultAppOutcomes.configuredAutomatically"));
           break;
         case "partially_configured":
-          useToastStore.getState().addToast("info", result.outcome.message);
+          useToastStore.getState().addToast("info", t("preferences.defaultAppOutcomes.partiallyConfigured"));
           setShowDefaultAppModal(true);
           break;
         case "manual_settings_opened":
-          useToastStore.getState().addToast("success", result.outcome.message);
+          useToastStore.getState().addToast("success", t("preferences.defaultAppOutcomes.manualSettingsOpened"));
           break;
         case "instructions_needed":
           setShowDefaultAppModal(true);
           break;
         case "error":
-          useToastStore.getState().addToast("error", result.outcome.message);
+          useToastStore.getState().addToast("error", t("preferences.defaultAppOutcomes.error"));
           setShowDefaultAppModal(true);
           break;
       }
@@ -336,120 +399,106 @@ function Preferences(): Component {
     }
   }
 
+  const controlBaseClass =
+    "w-[144px] sm:w-[160px] shrink-0 h-10 rounded-md border text-xs sm:text-sm font-medium shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent";
+  const controlSurfaceClass = isDay
+    ? "bg-white text-gray-900 border-gray-300 enabled:hover:bg-gray-50"
+    : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 enabled:hover:bg-[#303030]";
+  const selectSurfaceClass = isDay
+    ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
+    : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]";
+
+  const panelHeaderClass = `text-base font-semibold tracking-tight pb-3 border-b ${
+    isDay ? "text-neutral-900 border-neutral-200" : "text-zinc-100 border-zinc-800/80"
+  }`;
+  const navItems: readonly { id: PreferencesTab; label: string; icon: typeof AppWindow }[] = [
+    { id: "general", label: t("preferences.tabs.general"), icon: AppWindow },
+    { id: "editor", label: t("preferences.tabs.editor"), icon: SlidersHorizontal },
+    { id: "dictionary", label: t("preferences.tabs.dictionary"), icon: SpellCheck },
+    { id: "shortcuts", label: t("preferences.tabs.shortcuts"), icon: Command },
+    { id: "novedades", label: t("preferences.tabs.changelog"), icon: Sparkles },
+  ];
+
   return (
     <MainContainer>
-      <div className="flex flex-col items-center justify-start w-full min-h-screen pt-14 sm:pt-20 px-4 pb-12">
-        <div className="flex-col lg:flex-row mb-14 flex justify-center items-center overflow-x-hidden w-full px-6 sm:px-10 gap-x-6 gap-y-12 sm:gap-y-20">
-          <div className="w-full px-4 sm:px-6 md:px-0 max-w-[540px] flex flex-col justify-center items-center gap-y-10 sm:gap-y-14">
-            {/* Actualizaciones */}
-            <div className="flex justify-between items-center w-full gap-x-2">
-              <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
-                <RefreshCwIcon size={24} className="sm:w-[28px] sm:h-[28px]" />
-                <div>
-                  <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Actualizaciones</p>
-                  <p className={`text-xs ${isDay ? "text-neutral-600" : "text-zinc-300"}`}>
-                    {pendingVersion
-                      ? `Versión ${currentVersion} (v${pendingVersion} lista)`
-                      : `Versión ${currentVersion}`}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={handleCheckUpdate}
-                disabled={checkingUpdate}
-                className={twMerge(
-                  "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
-                  isDay
-                    ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50 shadow-sm"
-                    : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030] shadow-sm",
-                  checkingUpdate && "opacity-40 cursor-not-allowed"
-                )}
-              >
-                <RefreshCwIcon size={14} className={checkingUpdate ? "animate-spin" : undefined} />
-                <span>
-                  {pendingVersion
-                    ? "Reiniciar"
-                    : checkingUpdate
-                    ? "Buscando..."
-                    : "Buscar"}
-                </span>
-              </button>
-            </div>
+      <div className="flex flex-col items-center justify-start w-full min-h-screen pt-14 sm:pt-20 px-6 pb-12">
+        <div className="w-full max-w-[820px] flex flex-row items-start gap-x-10 pt-2">
+          {/* Sidebar de categorías */}
+          <nav
+            aria-label={t("preferences.categoriesAria")}
+            className="w-[196px] shrink-0 sticky top-20 flex flex-col gap-y-1 select-none"
+          >
+            {navItems.map(item => {
+              const Icon = item.icon;
+              const isActive = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setActiveTab(item.id)}
+                  aria-current={isActive ? "page" : undefined}
+                  className={twMerge(
+                    "w-full px-3 py-2 rounded-lg flex items-center gap-x-2.5 text-sm text-left transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                    isActive
+                      ? isDay
+                        ? "bg-accent-subtle text-accent-text font-semibold"
+                        : "bg-accent/15 text-accent font-semibold"
+                      : isDay
+                        ? "text-neutral-600 font-medium hover:text-neutral-900 hover:bg-neutral-100"
+                        : "text-zinc-400 font-medium hover:text-zinc-100 hover:bg-zinc-800/70"
+                  )}
+                >
+                  <Icon size={16} className="shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </nav>
 
-            {/* Mis archivos */}
-            <div className="flex justify-between items-center w-full gap-x-2">
-              <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
-                <FolderIcon size={24} className="sm:w-[28px] sm:h-[28px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Mis archivos</p>
-              </div>
-              <button
-                type="button"
-                onClick={openFolder}
-                className={twMerge(
-                  "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm sm:text-base font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
-                  isDay
-                    ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50 shadow-sm"
-                    : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030] shadow-sm"
-                )}
-              >
-                <span>Abrir</span>
-              </button>
-            </div>
+          {/* Panel derecho de contenido */}
+          <div className="flex-1 min-w-0 max-w-[560px] flex flex-col gap-y-5">
+            {activeTab === "editor" && (
+              <>
+                <h2 className={panelHeaderClass}>{t("preferences.tabs.editor")}</h2>
 
-            {/* Fuente */}
+                {/* Fuente */}
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <FontIcon size={30} className="sm:w-[38px] sm:h-[38px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{d.Font}</p>
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.font")}</p>
               </div>
-              <div className="relative">
-                <select
-                  value={myFontValue()}
-                  onChange={e => changeFont(e.target.value)}
-                  className={twMerge(
-                    "appearance-none cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 pr-8 rounded-md border text-sm sm:text-base font-medium outline-none transition-colors",
-                    isDay
-                      ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
-                      : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
-                  )}
-                >
-                  {fontsOptions.map(opt => (
-                    <option
-                      key={opt.value}
-                      value={opt.value}
-                      className={isDay ? "bg-white text-gray-900" : "bg-[#1A1A1A] text-zinc-100"}
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none opacity-60" />
-              </div>
+              <CustomSelect
+                ariaLabel={t("preferences.font")}
+                value={myFontValue()}
+                options={fontsOptions}
+                onChange={changeFont}
+                isDay={isDay}
+                className={twMerge(controlBaseClass, selectSurfaceClass)}
+              />
             </div>
 
             {/* Enfoque en párrafo */}
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <FocusIcon size={22} className="sm:w-[25px] sm:h-[25px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{d.ParagraphFocus ?? "Enfoque en párrafo"}</p>
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.paragraphFocus")}</p>
+                <InfoTooltip text={t("preferences.tooltips.paragraphFocus")} />
               </div>
               <div className="relative">
                 <button
                   type="button"
                   onClick={toggleParagraphFocus}
                   className={twMerge(
-                    "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
-                    isDay
-                      ? paragraphFocus
+                    "cursor-pointer px-3 flex items-center justify-center gap-x-2",
+                    controlBaseClass,
+                    paragraphFocus
+                      ? isDay
                         ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
-                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-                      : paragraphFocus
-                        ? "bg-sky-500/20 text-sky-300 border-sky-400/50 font-semibold"
-                        : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
+                        : "bg-accent/15 text-accent border-accent/40 font-semibold"
+                      : controlSurfaceClass
                   )}
                 >
-                  {paragraphFocus ? (d.Enabled ?? "Activado") : (d.Disabled ?? "Desactivado")}
+                  {paragraphFocus ? t("common.enabled") : t("common.disabled")}
                 </button>
               </div>
             </div>
@@ -458,24 +507,24 @@ function Preferences(): Component {
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <FileText size={22} className="sm:w-[25px] sm:h-[25px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Extensión de archivo</p>
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.fileExtension")}</p>
+                <InfoTooltip text={t("preferences.tooltips.fileExtension")} />
               </div>
               <div className="relative">
                 <button
                   type="button"
                   onClick={toggleShowFileExtension}
                   className={twMerge(
-                    "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
-                    isDay
-                      ? showFileExtension
+                    "cursor-pointer px-3 flex items-center justify-center gap-x-2",
+                    controlBaseClass,
+                    showFileExtension
+                      ? isDay
                         ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
-                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-                      : showFileExtension
-                        ? "bg-sky-500/20 text-sky-300 border-sky-400/50 font-semibold"
-                        : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
+                        : "bg-accent/15 text-accent border-accent/40 font-semibold"
+                      : controlSurfaceClass
                   )}
                 >
-                  {showFileExtension ? "Visible" : "Oculto"}
+                  {showFileExtension ? t("common.visible") : t("common.hidden")}
                 </button>
               </div>
             </div>
@@ -484,24 +533,23 @@ function Preferences(): Component {
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <Sparkles size={22} className="sm:w-[25px] sm:h-[25px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Partículas al escribir</p>
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.caretParticles")}</p>
               </div>
               <div className="relative">
                 <button
                   type="button"
                   onClick={toggleCaretParticles}
                   className={twMerge(
-                    "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
-                    isDay
-                      ? caretParticles
+                    "cursor-pointer px-3 flex items-center justify-center gap-x-2",
+                    controlBaseClass,
+                    caretParticles
+                      ? isDay
                         ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
-                        : "bg-white text-gray-700 border-gray-300 hover:bg-gray-50"
-                      : caretParticles
-                        ? "bg-sky-500/20 text-sky-300 border-sky-400/50 font-semibold"
-                        : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
+                        : "bg-accent/15 text-accent border-accent/40 font-semibold"
+                      : controlSurfaceClass
                   )}
                 >
-                  {caretParticles ? (d.Enabled ?? "Activado") : (d.Disabled ?? "Desactivado")}
+                  {caretParticles ? t("common.enabled") : t("common.disabled")}
                 </button>
               </div>
             </div>
@@ -510,62 +558,32 @@ function Preferences(): Component {
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <AlignIcon size={22} className="sm:w-[25px] sm:h-[25px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{d.Aligment}</p>
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.alignment")}</p>
               </div>
-              <div className="relative">
-                <select
-                  value={myAlign()}
-                  onChange={e => changeAlign(e.target.value)}
-                  className={twMerge(
-                    "appearance-none cursor-pointer w-[140px] sm:w-[160px] h-10 px-8 text-center [text-align-last:center] rounded-md border text-sm sm:text-base font-medium outline-none transition-colors",
-                    isDay
-                      ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
-                      : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
-                  )}
-                >
-                  {alignsOptions.map(opt => (
-                    <option
-                      key={opt.value}
-                      value={opt.value}
-                      className={isDay ? "bg-white text-gray-900 text-center" : "bg-[#1A1A1A] text-zinc-100 text-center"}
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none opacity-60" />
-              </div>
+              <CustomSelect
+                ariaLabel={t("preferences.alignment")}
+                value={myAlign()}
+                options={alignsOptions}
+                onChange={changeAlign}
+                isDay={isDay}
+                className={twMerge(controlBaseClass, selectSurfaceClass)}
+              />
             </div>
 
             {/* Tema */}
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <SunMoon size={22} className="sm:w-[25px] sm:h-[25px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>Tema</p>
+                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.theme")}</p>
               </div>
-              <div className="relative">
-                <select
-                  value={currentTheme}
-                  onChange={e => changeTheme(e.target.value)}
-                  className={twMerge(
-                    "appearance-none cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 pr-8 rounded-md border text-sm sm:text-base font-medium outline-none transition-colors",
-                    isDay
-                      ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
-                      : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]"
-                  )}
-                >
-                  {themesOptions.map(opt => (
-                    <option
-                      key={opt.value}
-                      value={opt.value}
-                      className={isDay ? "bg-white text-gray-900" : "bg-[#1A1A1A] text-zinc-100"}
-                    >
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <ChevronDown className="absolute right-2.5 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none opacity-60" />
-              </div>
+              <CustomSelect
+                ariaLabel={t("preferences.theme")}
+                value={currentTheme}
+                options={themesOptions}
+                onChange={changeTheme}
+                isDay={isDay}
+                className={twMerge(controlBaseClass, selectSurfaceClass)}
+              />
             </div>
 
             {/* Velocidad de desplazamiento */}
@@ -573,10 +591,11 @@ function Preferences(): Component {
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
                 <Mouse size={22} className="sm:w-[25px] sm:h-[25px]" />
                 <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
-                  Velocidad de desplazamiento
+                  {t("preferences.scrollSpeed")}
                 </p>
+                <InfoTooltip text={t("preferences.tooltips.scrollSpeed")} />
               </div>
-              <div className="flex items-center justify-between w-[140px] sm:w-[160px] h-10 gap-x-2">
+              <div className="flex items-center justify-between w-[144px] sm:w-[160px] shrink-0 h-10 gap-x-2">
                 <input
                   type="range"
                   min={MIN_SCROLL_SPEED}
@@ -584,12 +603,12 @@ function Preferences(): Component {
                   step={SCROLL_SPEED_STEP}
                   value={currentScrollSpeed}
                   onChange={e => handleScrollSpeedChange(Number(e.target.value))}
-                  aria-label="Velocidad de desplazamiento"
+                  aria-label={t("preferences.scrollSpeed")}
                   className={twMerge(
-                    "w-full cursor-pointer h-1.5 rounded-lg outline-none transition-colors",
+                    "w-full cursor-pointer h-1.5 rounded-lg outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent",
                     isDay
                       ? "bg-neutral-200 accent-accent-text"
-                      : "bg-zinc-700 accent-sky-400"
+                      : "bg-zinc-700 accent-accent"
                   )}
                 />
                 <span
@@ -602,59 +621,172 @@ function Preferences(): Component {
                 </span>
               </div>
             </div>
+              </>
+            )}
 
+            {activeTab === "general" && (
+              <>
+                <h2 className={panelHeaderClass}>{t("preferences.tabs.general")}</h2>
 
+                {/* Actualizaciones */}
+                <div className="flex justify-between items-center w-full gap-x-2">
+                  <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
+                    <RefreshCwIcon size={24} className="sm:w-[28px] sm:h-[28px]" />
+                    <div>
+                      <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.updates")}</p>
+                      <p className={`text-xs ${isDay ? "text-neutral-600" : "text-zinc-400"}`}>
+                        {pendingVersion
+                          ? t("preferences.versionReady", { version: currentVersion, pending: pendingVersion })
+                          : t("preferences.version", { version: currentVersion })}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCheckUpdate}
+                    disabled={checkingUpdate}
+                    className={twMerge(
+                      "cursor-pointer px-3 flex items-center justify-center gap-x-2 disabled:opacity-40 disabled:cursor-not-allowed",
+                      controlBaseClass,
+                      controlSurfaceClass
+                    )}
+                  >
+                    {checkingUpdate && (
+                      <RefreshCwIcon size={14} className="animate-spin shrink-0" />
+                    )}
+                    <span>
+                      {pendingVersion
+                        ? t("preferences.restart")
+                        : checkingUpdate
+                        ? t("preferences.checking")
+                        : t("preferences.check")}
+                    </span>
+                  </button>
+                </div>
 
-            {/* Editor predeterminado */}
-            <div className="flex justify-between items-center w-full gap-x-2">
-              <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
-                <AppWindow size={24} className="sm:w-[28px] sm:h-[28px]" />
-                <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
-                  Editor predeterminado
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={handleConfigureDefaultApp}
-                disabled={isDefaultAppButtonDisabled}
-                className={twMerge(
-                  "cursor-pointer w-[140px] sm:w-[160px] h-10 px-3 rounded-md border text-sm sm:text-base font-medium outline-none transition-colors flex items-center justify-center gap-x-2",
-                  isDay
-                    ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50 shadow-sm"
-                    : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030] shadow-sm",
-                  isDefaultAppButtonDisabled && "opacity-40 cursor-not-allowed hover:bg-transparent"
-                )}
-              >
-                {configuringDefaultApp && (
-                  <RefreshCwIcon size={14} className="animate-spin shrink-0" />
-                )}
-                <span>
-                  {configuringDefaultApp ? "Configurando..." : "Configurar"}
-                </span>
-              </button>
-            </div>
+                {/* Idioma */}
+                <div className="flex justify-between items-center w-full gap-x-2">
+                  <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
+                    <Languages size={24} className="sm:w-[28px] sm:h-[28px]" />
+                    <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
+                      {t("preferences.language")}
+                    </p>
+                  </div>
+                  <CustomSelect
+                    ariaLabel={t("preferences.language")}
+                    value={language}
+                    options={languageOptions}
+                    onChange={changeLanguage}
+                    isDay={isDay}
+                    className={twMerge(controlBaseClass, selectSurfaceClass)}
+                  />
+                </div>
 
+                {/* Mis archivos */}
+                <div className="flex justify-between items-center w-full gap-x-2">
+                  <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
+                    <FolderIcon size={24} className="sm:w-[28px] sm:h-[28px]" />
+                    <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>{t("preferences.myFiles")}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openFolder}
+                    className={twMerge(
+                      "cursor-pointer px-3 flex items-center justify-center gap-x-2",
+                      controlBaseClass,
+                      controlSurfaceClass
+                    )}
+                  >
+                    <span>{t("common.open")}</span>
+                  </button>
+                </div>
 
-            {/* Copia de seguridad (Google Drive) */}
-            <DriveBackupSection isDay={isDay} />
+                {/* Editor predeterminado */}
+                <div className="flex justify-between items-center w-full gap-x-2">
+                  <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
+                    <AppWindow size={24} className="sm:w-[28px] sm:h-[28px]" />
+                    <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
+                      {t("preferences.defaultEditor")}
+                    </p>
+                    <InfoTooltip text={t("preferences.tooltips.defaultEditor")} />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleConfigureDefaultApp}
+                    disabled={isDefaultAppButtonDisabled}
+                    className={twMerge(
+                      "cursor-pointer px-3 flex items-center justify-center gap-x-2 disabled:opacity-40 disabled:cursor-not-allowed",
+                      controlBaseClass,
+                      controlSurfaceClass
+                    )}
+                  >
+                    {configuringDefaultApp && (
+                      <RefreshCwIcon size={14} className="animate-spin shrink-0" />
+                    )}
+                    <span>
+                      {/* "Configurar" */}
+                      {configuringDefaultApp ? t("preferences.configuring") : t("preferences.configure")}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Copia de seguridad (Google Drive) */}
+                <DriveBackupSection isDay={isDay} />
+
+                {/* Dictado por voz (modelos offline opcionales) */}
+                <VoiceModelsSection isDay={isDay} />
+              </>
+            )}
+
+            {activeTab === "dictionary" && (
+              <>
+                <h2 className={panelHeaderClass}>{t("preferences.tabs.dictionary")}</h2>
+
+                {/* Corrector ortográfico */}
+                <div className="flex justify-between items-center w-full gap-x-2">
+                  <div className="flex items-center gap-x-2 sm:gap-x-3 min-w-0">
+                    <SpellCheck size={22} className="shrink-0 sm:w-[25px] sm:h-[25px]" />
+                    <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
+                      {t("preferences.spellcheck")}
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <CustomSelect
+                      ariaLabel={t("preferences.spellcheck")}
+                      value={spellcheckMode}
+                      options={spellcheckOptions}
+                      onChange={changeSpellcheckMode}
+                      isDay={isDay}
+                      className={twMerge(controlBaseClass, selectSurfaceClass)}
+                    />
+                  </div>
+                </div>
+
+                {/* Diccionario personal y palabras ignoradas */}
+                <DictionaryManager isDay={isDay} />
+              </>
+            )}
 
             {/* Bloque inferior: Novedades y Atajos */}
-            <div className="w-full flex flex-col gap-y-4">
-              {/* Novedades / Cambios recientes */}
-              <div
-                id="novedades-section"
-                className={twMerge(
-                  "scroll-mt-20 w-full flex flex-col gap-y-2.5 pt-4 border-t",
-                  isDay ? "border-neutral-300" : "border-zinc-800"
-                )}
-              >
-                <div className="flex items-center gap-x-2">
-                  <Sparkles size={16} className={isDay ? "text-amber-500" : "text-amber-400"} />
-                  <h3 className={twMerge("text-xs sm:text-sm font-semibold", isDay ? "text-neutral-900" : "text-white")}>
-                    Novedades de la versión {releaseNotes.version}
-                  </h3>
-                </div>
-                <ul className={twMerge("flex flex-col gap-y-1 text-xs sm:text-[13px] pl-4 list-disc", isDay ? "text-neutral-700" : "text-zinc-200")}>
+            {activeTab === "novedades" && (
+              <div id="novedades-section" className="w-full flex flex-col gap-y-4">
+                <h2 className={panelHeaderClass}>
+                  {t("preferences.changelogTitle")}{" "}
+                  <button
+                    type="button"
+                    onClick={() => void handleOpenRelease(releaseNotes.version)}
+                    title={t("preferences.viewReleaseTitle", { version: releaseNotes.version.replace(/^v/i, "") })}
+                    className={twMerge(
+                      "inline cursor-pointer underline-offset-4 hover:underline outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:rounded-sm transition-colors",
+                      isDay
+                        ? "text-accent-text hover:text-accent-text/80"
+                        : "text-accent hover:text-accent-hover"
+                    )}
+                  >
+                    {releaseNotes.version}
+                  </button>
+                </h2>
+                <ul className={twMerge("flex flex-col gap-y-2 text-xs sm:text-sm pl-4 list-disc", isDay ? "text-neutral-700" : "text-zinc-200")}>
                   {releaseNotes.items.map((item, idx) => (
                     <li key={idx} className="leading-relaxed">
                       {item}
@@ -662,37 +794,30 @@ function Preferences(): Component {
                   ))}
                 </ul>
               </div>
+            )}
 
-              {/* Comandos / Atajos de teclado */}
-              <div
-                className={twMerge(
-                  "w-full flex flex-col gap-y-2.5 pt-4 border-t",
-                  isDay ? "border-neutral-300" : "border-zinc-800"
-                )}
-              >
-                <div className="flex items-center gap-x-2 pb-1">
-                  <Command size={16} className={isDay ? "text-neutral-700" : "text-zinc-300"} />
-                  <h3 className={twMerge("text-xs sm:text-sm font-semibold", isDay ? "text-neutral-900" : "text-white")}>
-                    Comandos
-                  </h3>
+            {activeTab === "shortcuts" && (
+              <div className="w-full flex flex-col gap-y-3">
+                <h2 className={panelHeaderClass}>{t("preferences.shortcutsTitle")}</h2>
+                <div className="flex flex-col gap-y-3 pt-1">
+                  {shortcutsList.map(sc => (
+                    <div key={sc.keys} className="flex items-center justify-between text-xs sm:text-sm gap-x-4">
+                      <span className={isDay ? "text-neutral-800 font-medium" : "text-zinc-200 font-medium"}>{sc.label}</span>
+                      <kbd
+                        className={twMerge(
+                          "px-2 py-1 rounded font-mono text-xs font-semibold shadow-sm border shrink-0",
+                          isDay
+                            ? "bg-white text-neutral-900 border-neutral-300"
+                            : "bg-zinc-800 text-white border-zinc-700"
+                        )}
+                      >
+                        {sc.keys}
+                      </kbd>
+                    </div>
+                  ))}
                 </div>
-                {shortcutsList.map(sc => (
-                  <div key={sc.keys} className="flex items-center justify-between text-xs sm:text-sm">
-                    <span className={isDay ? "text-neutral-800 font-medium" : "text-zinc-200 font-medium"}>{sc.label}</span>
-                    <kbd
-                      className={twMerge(
-                        "px-2 py-1 rounded font-mono text-xs font-semibold shadow-xs border",
-                        isDay
-                          ? "bg-white text-neutral-900 border-neutral-300"
-                          : "bg-zinc-800 text-white border-zinc-700"
-                      )}
-                    >
-                      {sc.keys}
-                    </kbd>
-                  </div>
-                ))}
               </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
@@ -706,6 +831,8 @@ function Preferences(): Component {
 }
 
 export default Preferences;
+
+type PreferencesTab = "general" | "editor" | "dictionary" | "shortcuts" | "novedades";
 
 type Options = {
   readonly value: string;

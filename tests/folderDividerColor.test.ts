@@ -93,10 +93,12 @@ test("el color del divisor se persiste y se limpia junto al resto de la aparienc
 
 test("el diálogo muestra 'Color' una sola vez junto al switch y aplica el color al borde de cada archivo", () => {
   const dialog = read("src/components/FolderAppearanceDialog.tsx");
-  assert.ok(dialog.includes("<p className={sectionTitleClass}>Color</p>"), "debe mostrar 'Color' una sola vez");
-  assert.ok(dialog.includes('label: "Carpeta"'), "el switch debe ofrecer Carpeta");
-  assert.ok(dialog.includes('label: "Titulo"'), "el switch debe ofrecer Titulo");
-  assert.ok(dialog.includes('label: "Divisor"'), "el switch debe ofrecer Divisor");
+  const es = read("src/i18n/es.ts");
+  assert.ok(dialog.includes('<p className={sectionTitleClass}>{t("explorer.appearanceDialog.colorTitle")}</p>'), "debe mostrar 'Color' una sola vez");
+  assert.ok(es.includes('colorTitle: "Color"'));
+  assert.ok(dialog.includes('t("explorer.appearanceDialog.targetFolder")') && es.includes('targetFolder: "Carpeta"'), "el switch debe ofrecer Carpeta");
+  assert.ok(dialog.includes('t("explorer.appearanceDialog.targetTitle")') && es.includes('targetTitle: "Titulo"'), "el switch debe ofrecer Titulo");
+  assert.ok(dialog.includes('t("explorer.appearanceDialog.targetDivider")') && es.includes('targetDivider: "Divisor"'), "el switch debe ofrecer Divisor");
   assert.ok(!dialog.includes('label: "Color '), "las opciones del switch no deben repetir la palabra Color");
   assert.ok(dialog.includes("setFolderDividerColor(folderPath, value)"), "la pestaña debe guardar el color elegido");
 

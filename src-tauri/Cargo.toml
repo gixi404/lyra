@@ -10,6 +10,9 @@ repository = "https://github.com/gixi404/lyra"
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+sha2 = "0.10"
+ureq = { version = "2", default-features = false, features = ["tls"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 
 [dependencies]
@@ -21,6 +24,7 @@ tauri-plugin-shell = "2"
 tauri-plugin-fs = "2"
 tauri-plugin-process = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-clipboard-manager = "2"
 reqwest = { version = "0.12", features = ["json", "multipart", "stream"] }
 tiny_http = "0.12"
 md-5 = "0.10"
@@ -39,11 +43,17 @@ tempfile = "3"
 log = "0.4"
 unicode-normalization = "0.1"
 trash = "5.4.0"
+spellbook = "0.4.2"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
 glib = "0.18"
 webkit2gtk = "2.0"
+
+[target.'cfg(all(any(target_os = "linux", target_os = "windows"), target_arch = "x86_64"))'.dependencies]
+cpal = "0.15"
+vosk = "0.3"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"

@@ -215,8 +215,10 @@ test("drop animation starts inside dragend instead of waiting for dnd-kit's rend
 
 test("archived header exposes the requested system-trash recovery guidance and clear action", () => {
   const source = read("src/components/ListFiles.tsx");
-  assert.ok(source.includes("Los archivos y/o carpetas eliminados de Lyra pueden recuperarse desde la papelera de tu sistema operativo."));
-  assert.match(source, /Limpiar/);
+  const es = read("src/i18n/es.ts");
+  assert.ok(source.includes('t("explorer.archivedTooltip")'));
+  assert.ok(es.includes("Los archivos y/o carpetas eliminados de Lyra pueden recuperarse desde la papelera de tu sistema operativo."));
+  assert.ok(source.includes('t("explorer.clearButton")') && es.includes('clearButton: "Limpiar"'));
   assert.ok(source.includes('onClick={() => setIsEmptyModalOpen(true)}'));
-  assert.ok(source.includes("papelera de tu sistema operativo"));
+  assert.ok(es.includes("papelera de tu sistema operativo"));
 });

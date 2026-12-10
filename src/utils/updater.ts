@@ -20,6 +20,7 @@ import {
   type UpdateFailureInfo,
 } from "./updaterVersion.ts";
 import { logger } from "./logger.ts";
+import { t } from "../i18n/index.ts";
 
 function notification(
   type: ToastType,
@@ -75,11 +76,11 @@ export async function restartInstalledUpdate(): Promise<void> {
       relaunch,
     );
     if (!restarted) {
-      updaterNotification("error", "No se pudo guardar todos los cambios. Revisa tus notas y vuelve a intentar el reinicio", undefined, 8000);
+      updaterNotification("error", t("updater.saveBeforeRestartError"), undefined, 8000);
     }
   } catch (error) {
     logger.error("Could not safely restart after update", error);
-    updaterNotification("error", "No se pudo reiniciar Lyra. Tus cambios permanecen disponibles", undefined, 8000);
+    updaterNotification("error", t("updater.restartError"), undefined, 8000);
   } finally {
     restartInProgress = false;
   }
@@ -143,9 +144,9 @@ export async function notifyIfJustUpdated(): Promise<void> {
 
       notification(
         "success",
-        "Actualización completada",
+        t("updater.updateCompleted"),
         {
-          label: "Ver novedades",
+          label: t("updater.viewChangelog"),
           onClick: openNovedades,
         },
         8000
@@ -177,8 +178,8 @@ async function executeNativePackageUpdate(
       if (isManual) {
         updaterNotification(
           "info",
-          "Lyra está en la última versión disponible.",
-          { label: "Ver novedades", onClick: openNovedades },
+          t("updater.latestVersion"),
+          { label: t("updater.viewChangelog"), onClick: openNovedades },
           5000
         );
       }
@@ -222,7 +223,7 @@ async function executeNativePackageUpdate(
     }
 
     // Flujo manual explícito: reemplazar cualquier notificación previa del actualizador por el progreso
-    updaterNotification("info", `Actualizando a v${update.version}...`, undefined, 120000);
+    updaterNotification("info", t("updater.updatingTo", { version: update.version }), undefined, 120000);
 
     const installed = await runPreparedInstall(
       () => prepareEditorsForRelaunch(),
@@ -252,7 +253,7 @@ async function executeNativePackageUpdate(
     if (!installed) {
       updaterNotification(
         "error",
-        "No se pudo guardar todos los cambios. Revisa tus notas y vuelve a intentar la actualización",
+        t("updater.saveBeforeUpdateError"),
         undefined,
         8000
       );
@@ -265,8 +266,8 @@ async function executeNativePackageUpdate(
     } catch {}
     updaterNotification(
       "success",
-      "Actualización completada",
-      { label: "Reiniciar Lyra", onClick: restartInstalledUpdate },
+      t("updater.updateCompleted"),
+      { label: t("updater.restartLyra"), onClick: restartInstalledUpdate },
       8000
     );
     return true;
@@ -277,7 +278,7 @@ async function executeNativePackageUpdate(
     if (failure.category === "cancelled") {
       updaterNotification(
         "info",
-        "Actualización cancelada",
+        t("updater.updateCancelled"),
         undefined,
         5000
       );
@@ -311,7 +312,7 @@ export async function checkAndApplyNativePackageUpdate(
   }
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     if (isManual) {
-      notification("info", "No hay conexión a internet.", undefined, 5000);
+      notification("info", t("updater.noInternet"), undefined, 5000);
     }
     return false;
   }
@@ -384,7 +385,7 @@ export async function checkAndApplyUpdate(
   // 3. Si no hay conexión a internet, salir silenciosamente (o avisar si fue clic manual)
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     if (isManual) {
-      notification("info", "No hay conexión a internet.", undefined, 5000);
+      notification("info", t("updater.noInternet"), undefined, 5000);
     }
     return false;
   }
@@ -412,9 +413,9 @@ export async function checkAndApplyUpdate(
       if (isManual) {
         notification(
           "info",
-          "Lyra se está ejecutando en modo independiente. Descarga las actualizaciones desde GitHub Releases.",
+          t("updater.standaloneMode"),
           {
-            label: "Ver novedades",
+            label: t("updater.viewChangelog"),
             onClick: openNovedades,
           },
           7000
@@ -434,9 +435,9 @@ export async function checkAndApplyUpdate(
         if (isManual) {
           notify(
             "info",
-            "Lyra está en la última versión disponible.",
+            t("updater.latestVersion"),
             {
-              label: "Ver novedades",
+              label: t("updater.viewChangelog"),
               onClick: openNovedades,
             },
             5000
@@ -525,7 +526,7 @@ export async function checkAndApplyUpdate(
       );
 
       if (!installed) {
-        updaterNotification("error", "No se pudo guardar todos los cambios. Revisa tus notas y vuelve a intentar la actualización", undefined, 8000);
+        updaterNotification("error", t("updater.saveBeforeUpdateError"), undefined, 8000);
         return false;
       }
 
@@ -536,9 +537,9 @@ export async function checkAndApplyUpdate(
 
       updaterNotification(
         "success",
-        "Actualización completada",
+        t("updater.updateCompleted"),
         {
-          label: "Reiniciar Lyra",
+          label: t("updater.restartLyra"),
           onClick: restartInstalledUpdate,
         },
         8000
@@ -555,7 +556,7 @@ export async function checkAndApplyUpdate(
       const failure = categorizeUpdateError(officialError);
 
       if (failure.category === "cancelled") {
-        updaterNotification("info", "Actualización cancelada", undefined, 5000);
+        updaterNotification("info", t("updater.updateCancelled"), undefined, 5000);
         return false;
       }
 
@@ -574,9 +575,9 @@ export async function checkAndApplyUpdate(
         if (isManual) {
           updaterNotification(
             "info",
-            "Lyra está en la última versión disponible.",
+            t("updater.latestVersion"),
             {
-              label: "Ver novedades",
+              label: t("updater.viewChangelog"),
               onClick: openNovedades,
             },
             5000
@@ -584,7 +585,7 @@ export async function checkAndApplyUpdate(
         }
         return true;
       } else if (isManual) {
-        updaterNotification("error", `No se pudo actualizar Lyra: ${failure.message}`, undefined, 6000);
+        updaterNotification("error", t("updater.updateError", { reason: failure.message }), undefined, 6000);
       } else {
         logger.warn("Comprobación automática de fondo falló silenciosamente:", errorMsg);
       }

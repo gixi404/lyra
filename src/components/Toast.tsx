@@ -1,8 +1,10 @@
 import { useToastStore } from "../store/toastStore.ts";
 import { CheckCircle2, AlertCircle, Info, Loader2, X } from "lucide-react";
 import { themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 function Toast(): JSX.Element | null {
+  const { t: translate } = useTranslation();
   const toasts = useToastStore(state => state.toasts);
   const removeToast = useToastStore(state => state.removeToast);
   const { isDay } = themes();
@@ -52,7 +54,7 @@ function Toast(): JSX.Element | null {
                     isDay
                       ? "text-accent-text hover:text-accent-text decoration-accent-text/50 hover:decoration-accent-text"
                       : "text-sky-400 hover:text-sky-300 decoration-sky-400/50 hover:decoration-sky-300"
-                  } underline underline-offset-2 font-semibold cursor-pointer transition-all duration-150 outline-none hover:brightness-110 active:scale-95 inline-block`}
+                  } underline underline-offset-2 font-semibold cursor-pointer transition-all duration-150 outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:rounded-sm hover:brightness-110 active:scale-95 inline-block`}
                 >
                   {t.action.label}
                 </button>
@@ -67,8 +69,8 @@ function Toast(): JSX.Element | null {
                 ? "text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100"
                 : "text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
             }`}
-            title="Cerrar notificación"
-            aria-label="Cerrar notificación"
+            title={translate("common.closeNotification")}
+            aria-label={translate("common.closeNotification")}
           >
             <X className="w-3.5 h-3.5" />
           </button>

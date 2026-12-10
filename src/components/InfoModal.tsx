@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { animated, useTransition } from "@react-spring/web";
 import { X, type LucideIcon } from "lucide-react";
 import { themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 interface InfoModalProps {
   isOpen: boolean;
@@ -19,6 +20,7 @@ interface InfoModalProps {
  * de modo que ambos popups sean visualmente indistinguibles.
  */
 export default function InfoModal({ isOpen, onClose, title, icon: Icon, name, children }: InfoModalProps) {
+  const { t } = useTranslation();
   const { isDay } = themes();
 
   const transitions = useTransition(isOpen, {
@@ -72,7 +74,7 @@ export default function InfoModal({ isOpen, onClose, title, icon: Icon, name, ch
         createPortal(
           <animated.div
             style={{ opacity: styles.opacity }}
-            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+            className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70"
             onMouseDown={handleBackdropEvent}
             onMouseUp={handleBackdropEvent}
             onClick={handleBackdropClick}
@@ -100,7 +102,7 @@ export default function InfoModal({ isOpen, onClose, title, icon: Icon, name, ch
                 <button
                   type="button"
                   onClick={onClose}
-                  aria-label="Cerrar"
+                  aria-label={t("common.close")}
                   className={`p-1 rounded-lg transition-all duration-150 active:scale-95 cursor-pointer ${
                     isDay
                       ? "text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100"

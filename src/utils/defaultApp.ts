@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { t } from "../i18n/index.ts";
 
 export type DefaultAppOutcome =
   | { type: "already_default"; message: string }
@@ -101,36 +102,36 @@ export function getDefaultAppInstructions(os: string): DefaultAppInstructions {
 
   if (normalized === "macos") {
     return {
-      title: "Configurar Lyra como editor predeterminado",
+      title: t("preferences.defaultAppInstructions.title"),
       steps: [
-        "Selecciona en el Finder cualquier archivo de texto compatible (por ejemplo .txt, .md, .json, .py).",
-        "Abre la ventana de información pulsando Cmd + I (o haz clic derecho y selecciona «Obtener información»).",
-        "En la sección «Abrir con:», selecciona Lyra en la lista desplegable.",
-        "Pulsa el botón «Cambiar todo...» y confirma la acción para aplicar la asociación a todos los archivos de ese tipo.",
+        t("preferences.defaultAppInstructions.macosStep1"),
+        t("preferences.defaultAppInstructions.macosStep2"),
+        t("preferences.defaultAppInstructions.macosStep3"),
+        t("preferences.defaultAppInstructions.macosStep4"),
       ],
     };
   }
 
   if (normalized === "linux") {
     return {
-      title: "Configurar Lyra como editor predeterminado",
+      title: t("preferences.defaultAppInstructions.title"),
       steps: [
-        "En tu gestor de archivos (Nautilus, Dolphin, Nemo, Thunar, etc.), haz clic derecho sobre un archivo compatible.",
-        "Selecciona «Abrir con...» o «Abrir con otra aplicación...» (o en «Propiedades» > pestaña «Abrir con»).",
-        "Elige Lyra en la lista de aplicaciones del sistema.",
-        "Marca la casilla «Establecer como predeterminada» o «Recordar esta aplicación para este tipo de archivos».",
+        t("preferences.defaultAppInstructions.linuxStep1"),
+        t("preferences.defaultAppInstructions.linuxStep2"),
+        t("preferences.defaultAppInstructions.linuxStep3"),
+        t("preferences.defaultAppInstructions.linuxStep4"),
       ],
     };
   }
 
   // Windows
   return {
-    title: "Configurar Lyra como editor predeterminado",
+    title: t("preferences.defaultAppInstructions.title"),
     steps: [
-      "Abre la Configuración de Windows presionando la combinación de teclas Win + I.",
-      "Dirígete al apartado «Aplicaciones» y selecciona «Aplicaciones predeterminadas».",
-      "Busca Lyra en la lista de aplicaciones o escribe la extensión que deseas asociar (por ejemplo .txt o .md).",
-      "Selecciona Lyra y establécela como tu aplicación predeterminada.",
+      t("preferences.defaultAppInstructions.windowsStep1"),
+      t("preferences.defaultAppInstructions.windowsStep2"),
+      t("preferences.defaultAppInstructions.windowsStep3"),
+      t("preferences.defaultAppInstructions.windowsStep4"),
     ],
   };
 }

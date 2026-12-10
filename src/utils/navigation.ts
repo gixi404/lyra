@@ -83,6 +83,8 @@ export function scrollToNovedades(): void {
     window.sessionStorage.removeItem("scroll_to_novedades");
   } catch {}
 
+  window.dispatchEvent(new CustomEvent("lyra:open-novedades"));
+
   const tryScroll = (attempts = 0) => {
     const el = document.getElementById("novedades-section");
     if (el) {

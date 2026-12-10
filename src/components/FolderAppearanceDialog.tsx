@@ -20,6 +20,7 @@ import {
   type FolderColorKey,
   type FolderIconKey,
 } from "../utils/folderAppearance.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 interface Props {
   isOpen: boolean;
@@ -34,6 +35,7 @@ type ColorTarget = "folder" | "text" | "divider";
  * Permite elegir icono y, mediante un selector, el color de carpeta, de texto o de divisor.
  */
 export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: Props) {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const [colorTarget, setColorTarget] = useState<ColorTarget>("folder");
   const [textColor, setTextColor] = useState<string>("default");
@@ -141,7 +143,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
             style={{ transform: styles.transform }}
             role="dialog"
             aria-modal="true"
-            aria-label="Personalizar carpeta"
+            aria-label={t("explorer.appearanceDialog.ariaLabel")}
             className={twMerge(
               "relative w-[700px] max-w-[94vw] max-h-[calc(100dvh-2rem)] overflow-y-auto modal-scrollable p-5 pt-4 rounded-2xl shadow-2xl border select-none",
               isDay ? "bg-white border-neutral-200 text-neutral-900" : "bg-zinc-900 border-zinc-800 text-zinc-100"
@@ -153,10 +155,10 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
             <button
               type="button"
               onClick={onClose}
-              aria-label="Cerrar"
-              title="Cerrar"
+              aria-label={t("common.close")}
+              title={t("common.close")}
               className={twMerge(
-                "absolute top-3 right-3 p-1.5 rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
+                "absolute top-3 right-3 p-1.5 rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent",
                 isDay ? "text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900" : "text-zinc-300 hover:bg-zinc-800 hover:text-zinc-100"
               )}
             >
@@ -166,9 +168,9 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
             <div className="mt-2 flex flex-col sm:flex-row gap-6">
               <div className="min-w-0 flex-1">
                 <div className="mb-3 flex h-9 items-center">
-                  <p className={sectionTitleClass}>Icono</p>
+                  <p className={sectionTitleClass}>{t("explorer.appearanceDialog.iconTitle")}</p>
                 </div>
-                <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label="Icono de carpeta">
+                <div className="grid grid-cols-5 gap-1.5" role="radiogroup" aria-label={t("explorer.appearanceDialog.iconAria")}>
                   {FOLDER_ICONS.map(def => {
                     const selected = icon === def.key;
                     const Icon = def.Icon;
@@ -182,9 +184,9 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
                         title={def.label}
                         onClick={() => applyIcon(def.key)}
                         className={twMerge(
-                          "relative w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition-all outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
+                          "relative w-10 h-10 mx-auto rounded-xl flex items-center justify-center transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent",
                           selected
-                            ? (isDay ? "bg-neutral-900 text-white" : "bg-sky-500 text-white")
+                            ? (isDay ? "bg-neutral-900 text-white" : "bg-accent text-ink")
                             : (isDay ? "bg-neutral-100 text-neutral-700 hover:bg-neutral-200" : "bg-zinc-800 text-zinc-300 hover:bg-zinc-700"),
                         )}
                       >
@@ -197,19 +199,19 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
 
               <div className="min-w-0 flex-1">
                 <div className="mb-3 flex h-9 items-center gap-2">
-                  <p className={sectionTitleClass}>Color</p>
+                  <p className={sectionTitleClass}>{t("explorer.appearanceDialog.colorTitle")}</p>
                   <div
                     className={twMerge(
                       "inline-flex flex-wrap rounded-xl p-1 gap-1",
                       isDay ? "bg-neutral-100" : "bg-zinc-800"
                     )}
                     role="tablist"
-                    aria-label="Color [Carpeta/Titulo/Divisor]"
+                    aria-label={t("explorer.appearanceDialog.colorGroupAria")}
                   >
                     {([
-                      { key: "folder" as const, label: "Carpeta" },
-                      { key: "text" as const, label: "Titulo" },
-                      { key: "divider" as const, label: "Divisor" },
+                      { key: "folder" as const, label: t("explorer.appearanceDialog.targetFolder") },
+                      { key: "text" as const, label: t("explorer.appearanceDialog.targetTitle") },
+                      { key: "divider" as const, label: t("explorer.appearanceDialog.targetDivider") },
                     ]).map(opt => {
                       const selected = colorTarget === opt.key;
                       return (
@@ -220,7 +222,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
                           aria-selected={selected}
                           onClick={() => setColorTarget(opt.key)}
                           className={twMerge(
-                            "px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-sky-500",
+                            "px-2.5 py-1.5 text-xs font-medium rounded-lg transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent",
                             selected
                               ? (isDay ? "bg-white text-neutral-900 shadow-sm" : "bg-zinc-700 text-zinc-100")
                               : (isDay ? "text-neutral-700 hover:text-neutral-900" : "text-zinc-300 hover:text-zinc-100")
@@ -247,7 +249,7 @@ export default function FolderAppearanceDialog({ isOpen, folderPath, onClose }: 
                         title={c.label}
                         onClick={() => applyColor(c.key)}
                         className={twMerge(
-                          "relative w-10 h-10 mx-auto rounded-xl border-2 flex items-center justify-center transition-all outline-none focus-visible:ring-2 focus-visible:ring-sky-500 focus-visible:ring-offset-2",
+                          "relative w-10 h-10 mx-auto rounded-xl border-2 flex items-center justify-center transition-all outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2",
                           selected
                             ? (isDay ? "border-neutral-900 ring-2 ring-offset-2 ring-neutral-900/20" : "border-white ring-2 ring-offset-2 ring-white/20 ring-offset-zinc-900")
                             : "border-transparent hover:scale-105",

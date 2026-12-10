@@ -112,6 +112,14 @@ export function isMarkdownFile(fileName?: string | null): boolean {
   return lower.endsWith(".md") || lower.endsWith(".markdown");
 }
 
+export const SPELLCHECK_PROSE_EXTENSIONS = [".txt", ".md", ".markdown"] as const;
+
+export function isSpellcheckableFile(fileName?: string | null): boolean {
+  if (!fileName) return false;
+  const lower = fileName.trim().toLowerCase();
+  return SPELLCHECK_PROSE_EXTENSIONS.some(ext => lower.endsWith(ext));
+}
+
 export function noteLabel(fileName: string): string {
   return `«${noteTitle(fileName)}»`;
 }

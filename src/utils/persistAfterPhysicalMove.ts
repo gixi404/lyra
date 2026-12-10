@@ -1,4 +1,5 @@
 import { notification } from "./helpers.ts";
+import { t } from "../i18n/index.ts";
 import { logger } from "./logger.ts";
 import { savePersistentPreferencesNow } from "./persistentPreferences.ts";
 import { configStore } from "../store/configStore.ts";
@@ -28,7 +29,7 @@ export async function persistOrderAfterPhysicalMove(
     return true;
   } catch (error) {
     logger.error("No se pudo guardar la preferencia de orden en disco:", error);
-    notification("error", "El archivo se movió, pero no se pudo guardar la colocación");
+    notification("error", t("explorer.movePlacementWarning"));
     return false;
   }
 }

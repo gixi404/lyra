@@ -8,12 +8,14 @@ import {
 } from "../store/syncStore.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import Modal from "./Modal.tsx";
+import { useTranslation } from "../i18n/index.ts";
 
 interface DriveBackupSectionProps {
   isDay: boolean;
 }
 
 export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
+  const { t, locale } = useTranslation();
   const isConnected = useSyncStore(state => state.isConnected);
   const isSyncing = useSyncStore(state => state.isSyncing);
   const userEmail = useSyncStore(state => state.userEmail);
@@ -39,11 +41,12 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
   const labelClass = isDay ? "text-neutral-900" : "text-white";
   const mutedClass = isDay ? "text-neutral-600" : "text-zinc-400";
   const borderClass = isDay ? "border-neutral-300" : "border-zinc-800";
+  const dangerTextClass = isDay ? "text-danger-text" : "text-danger";
   const btnClass = twMerge(
-    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer disabled:opacity-40",
+    "inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium border transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed",
     isDay
-      ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50 shadow-sm"
-      : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030] shadow-sm"
+      ? "bg-white text-gray-900 border-gray-300 enabled:hover:bg-gray-50 shadow-sm"
+      : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 enabled:hover:bg-[#303030] shadow-sm"
   );
 
   async function handleResolve(conflict: ConflictRecordView, resolution: ConflictResolutionAction): Promise<void> {
@@ -61,38 +64,38 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
       case "Healthy":
         return (
           <span className="inline-flex items-center gap-1 text-xs text-emerald-500 font-medium">
-            <CheckCircle2 size={13} /> Respaldo al día
+            <CheckCircle2 size={13} /> {t("sync.healthHealthy")}
           </span>
         );
       case "PartialWithSkipped":
         return (
           <span className="inline-flex items-center gap-1 text-xs text-amber-500 font-medium">
-            <AlertTriangle size={13} /> Respaldo parcial ({skippedItems.length} omitidos)
+            <AlertTriangle size={13} /> {t("sync.healthPartial", { count: skippedItems.length })}
           </span>
         );
       case "QuotaExceeded":
         return (
-          <span className="inline-flex items-center gap-1 text-xs text-red-500 font-medium">
-            <AlertTriangle size={13} /> Sin espacio en Google Drive
+          <span className={twMerge("inline-flex items-center gap-1 text-xs font-medium", dangerTextClass)}>
+            <AlertTriangle size={13} /> {t("sync.healthQuota")}
           </span>
         );
       case "ProtocolUnsupported":
         return (
-          <span className="inline-flex items-center gap-1 text-xs text-red-500 font-medium">
-            <AlertTriangle size={13} /> Versión de respaldo incompatible (actualiza Lyra)
+          <span className={twMerge("inline-flex items-center gap-1 text-xs font-medium", dangerTextClass)}>
+            <AlertTriangle size={13} /> {t("sync.healthProtocol")}
           </span>
         );
       case "HasConflicts":
         return (
-          <span className="inline-flex items-center gap-1 text-xs text-amber-500 font-medium">
-            <AlertTriangle size={13} /> {unresolvedConflicts.length} conflicto(s) pendiente(s)
+          <span className={twMerge("inline-flex items-center gap-1 text-xs font-medium", isDay ? "text-amber-700" : "text-amber-400")}>
+            <AlertTriangle size={13} /> {t("sync.healthConflicts", { count: unresolvedConflicts.length })}
           </span>
         );
       case "NeedsAttention":
       default:
         return (
-          <span className="inline-flex items-center gap-1 text-xs text-red-500 font-medium">
-            <AlertTriangle size={13} /> Requiere atención
+          <span className={twMerge("inline-flex items-center gap-1 text-xs font-medium", dangerTextClass)}>
+            <AlertTriangle size={13} /> {t("sync.healthNeedsAttention")}
           </span>
         );
     }
@@ -102,9 +105,9 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
     <div className={twMerge("w-full flex flex-col gap-y-3 pt-4 border-t", borderClass)}>
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-x-2">
-          <Cloud size={16} className="text-sky-500" />
+          <Cloud size={16} className={isDay ? "text-accent-text" : "text-accent"} />
           <h3 className={twMerge("text-xs sm:text-sm font-semibold", labelClass)}>
-            Copia de seguridad (Google Drive)
+            {t("sync.googleDriveBackup")}
           </h3>
         </div>
         {isConnected && renderHealthBadge()}
@@ -113,7 +116,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
       {!isConnected ? (
         <div className="flex items-center justify-between gap-3">
           <p className={twMerge("text-xs leading-relaxed", mutedClass)}>
-            Respalda tus notas, carpetas y estilos en una carpeta privada de tu Google Drive.
+            {t("sync.backupIntro")}
           </p>
           <button
             type="button"
@@ -122,7 +125,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
             className={btnClass}
           >
             <Cloud size={14} />
-            <span>{isSyncing ? "Conectando..." : "Conectar cuenta"}</span>
+            <span>{isSyncing ? t("sync.connecting") : t("sync.connectAccount")}</span>
           </button>
         </div>
       ) : (
@@ -130,12 +133,12 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-col">
               <span className={twMerge("text-xs font-medium", labelClass)}>
-                {userEmail ?? "Cuenta conectada"}
+                {userEmail ?? t("sync.connectedAccountFallback")}
               </span>
               <span className={twMerge("text-[11px]", mutedClass)}>
                 {lastSyncTimestamp
-                  ? `Último respaldo: ${new Date(lastSyncTimestamp).toLocaleString()}`
-                  : "Sin respaldos completados aún"}
+                  ? t("sync.lastBackup", { date: new Date(lastSyncTimestamp).toLocaleString(locale) })
+                  : t("sync.noBackupsYet")}
               </span>
             </div>
 
@@ -147,7 +150,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                 className={btnClass}
               >
                 <RefreshCw size={13} className={isSyncing ? "animate-spin" : ""} />
-                <span>{isSyncing ? "Respaldando..." : "Respaldar ahora"}</span>
+                <span>{isSyncing ? t("sync.backingUp") : t("sync.backupNow")}</span>
               </button>
               <button
                 type="button"
@@ -156,40 +159,56 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                 className={btnClass}
               >
                 <LogOut size={13} />
-                <span>Desconectar</span>
+                <span>{t("sync.disconnect")}</span>
               </button>
             </div>
           </div>
 
           <label className="flex items-center justify-between gap-2 cursor-pointer">
             <span className={twMerge("text-xs", labelClass)}>
-              Respaldo automático (20 s tras editar)
+              {t("sync.autoBackupLabel")}
             </span>
             <input
               type="checkbox"
               checked={autoBackupEnabled}
               onChange={e => setAutoBackupEnabled(e.target.checked)}
-              className="accent-sky-500 cursor-pointer"
+              className={twMerge(
+                "cursor-pointer",
+                isDay ? "accent-accent-text" : "accent-accent"
+              )}
             />
           </label>
 
           <p className={twMerge("text-[11px] leading-relaxed", mutedClass)}>
-            Tus notas locales son la fuente principal de verdad. Lyra solo accede a los
-            archivos creados por la aplicación en tu Drive.
+            {t("sync.localTruthNotice")}
           </p>
 
           {lastError && (
-            <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
+            <div
+              className={twMerge(
+                "rounded-lg border px-3 py-2 text-xs",
+                isDay
+                  ? "border-danger/40 bg-danger-subtle text-danger-text"
+                  : "border-danger/40 bg-danger/10 text-danger"
+              )}
+            >
               {lastError}
             </div>
           )}
 
           {skippedItems.length > 0 && (
-            <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 flex flex-col gap-1">
-              <span className="text-xs font-medium text-amber-500">
-                Elementos omitidos del respaldo ({skippedItems.length})
+            <div
+              className={twMerge(
+                "rounded-lg border px-3 py-2 flex flex-col gap-1",
+                isDay
+                  ? "border-amber-300 bg-amber-50 text-amber-900"
+                  : "border-amber-500/40 bg-amber-500/10 text-amber-400"
+              )}
+            >
+              <span className={twMerge("text-xs font-medium", isDay ? "text-amber-800" : "text-amber-400")}>
+                {t("sync.skippedItemsTitle", { count: skippedItems.length })}
               </span>
-              <ul className="text-[11px] list-disc pl-4 text-amber-400/90">
+              <ul className={twMerge("text-[11px] list-disc pl-4", isDay ? "text-amber-800" : "text-amber-300/90")}>
                 {skippedItems.map(item => (
                   <li key={item.rel_path}>
                     {item.rel_path} — {item.reason}
@@ -210,10 +229,10 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                   )}
                 >
                   <div className="text-xs font-medium">
-                    Conflicto en {conflict.rel_path}
+                    {t("sync.conflictIn", { path: conflict.rel_path })}
                   </div>
                   <div className={twMerge("text-[11px]", mutedClass)}>
-                    Copia de respaldo: {conflict.conflict_copy_path}
+                    {t("sync.backupCopyLabel", { path: conflict.conflict_copy_path })}
                   </div>
                   <div className="flex flex-wrap gap-2">
                     {conflict.kind === "DualVersion" ? (
@@ -224,7 +243,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                           onClick={() => void handleResolve(conflict, { type: "dual_version", action: "KeepLocal" })}
                           className={btnClass}
                         >
-                          Conservar local
+                          {t("sync.keepLocal")}
                         </button>
                         <button
                           type="button"
@@ -232,7 +251,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                           onClick={() => void handleResolve(conflict, { type: "dual_version", action: "KeepRemote" })}
                           className={btnClass}
                         >
-                          Conservar Drive
+                          {t("sync.keepRemote")}
                         </button>
                         <button
                           type="button"
@@ -240,7 +259,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                           onClick={() => void handleResolve(conflict, { type: "dual_version", action: "KeepBoth" })}
                           className={btnClass}
                         >
-                          Conservar ambas
+                          {t("sync.keepBoth")}
                         </button>
                       </>
                     ) : (
@@ -251,7 +270,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                           onClick={() => void handleResolve(conflict, { type: "remote_deleted", action: "KeepLocal" })}
                           className={btnClass}
                         >
-                          Conservar local como nota nueva
+                          {t("sync.keepLocalAsNew")}
                         </button>
                         <button
                           type="button"
@@ -259,7 +278,7 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
                           onClick={() => void handleResolve(conflict, { type: "remote_deleted", action: "DiscardLocal" })}
                           className={btnClass}
                         >
-                          Descartar edición local
+                          {t("sync.discardLocalEdit")}
                         </button>
                       </>
                     )}
@@ -273,10 +292,10 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
 
       <Modal
         isOpen={showDisconnectModal}
-        title="Desconectar Google Drive"
-        description="Tus notas en esta cuenta permanecerán guardadas en tu equipo y en Google Drive. ¿Quieres volver a tu espacio local?"
-        confirmText="Desconectar"
-        cancelText="Cancelar"
+        title={t("sync.disconnectTitle")}
+        description={t("sync.disconnectDescription")}
+        confirmText={t("sync.disconnect")}
+        cancelText={t("common.cancel")}
         onConfirm={() => {
           setShowDisconnectModal(false);
           void logoutV3(false);

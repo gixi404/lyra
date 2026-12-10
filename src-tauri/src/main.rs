@@ -13,6 +13,9 @@ mod importer;
 mod local_identity;
 mod native_updater;
 mod pdf_export;
+mod spellcheck;
+#[cfg(lyra_voice)]
+mod voice;
 mod workspace;
 
 #[derive(Default, Clone)]
@@ -294,6 +297,49 @@ async fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> 
             }
         }
         os => Err(format!("Unsupported OS for open_folder: {os}")),
+    }
+}
+
+#[tauri::command]
+async fn open_github_release(version: String) -> Result<(), String> {
+    let trimmed = version.trim().trim_start_matches(['v', 'V']);
+    if trimmed.is_empty()
+        || trimmed.len() > 32
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-')
+    {
+        return Err("Invalid release version".to_string());
+    }
+
+    let url = format!("https://github.com/gixi404/lyra/releases/tag/v{trimmed}");
+
+    match std::env::consts::OS {
+        "windows" => {
+            Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", &url])
+                .spawn()
+                .map_err(|e| format!("Failed to open release URL on Windows: {e}"))?;
+            Ok(())
+        }
+        "macos" => {
+            Command::new("open")
+                .arg(&url)
+                .spawn()
+                .map_err(|e| format!("Failed to open release URL on macOS: {e}"))?;
+            Ok(())
+        }
+        "linux" => {
+            if Command::new("xdg-open").arg(&url).spawn().is_ok() {
+                return Ok(());
+            }
+            Command::new("gio")
+                .args(["open", &url])
+                .spawn()
+                .map_err(|e| format!("Failed to open release URL on Linux: {e}"))?;
+            Ok(())
+        }
+        os => Err(format!("Unsupported OS for open_github_release: {os}")),
     }
 }
 
@@ -1257,6 +1303,14 @@ async fn check_and_drain_recovered_notes(app: tauri::AppHandle) -> Result<Vec<St
 fn main() {
     #[cfg(target_os = "linux")]
     {
+        // Evita fallos/stuttering del compositor DMA-BUF de WebKitGTK (AppImage, Wayland/NVIDIA).
+        if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
         // En distribuciones Wayland modernas (Fedora, Arch, etc.), los paquetes AppImage
         // construidos en CI pueden incorporar librerías antiguas de Wayland incompatibles
         // con el compositor del host y drivers Mesa recientes, provocando el fallo
@@ -1316,6 +1370,7 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(pending_files)
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(move |app, args, cwd| {
             if let Some(window) = app.get_webview_window("main") {
                 reveal_main_window(&window, true);
@@ -1424,15 +1479,47 @@ fn main() {
                 });
             });
 
+            app.manage(spellcheck::init_spellcheck_state(app.handle()));
+            #[cfg(lyra_voice)]
+            app.manage(voice::init_voice_state(app.handle()));
+
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            #[cfg(lyra_voice)]
+            if matches!(
+                event,
+                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+            ) {
+                if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
+                    let _ = voice_state.stop_dictation();
+                }
+            }
+            #[cfg(not(lyra_voice))]
+            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
             open_folder,
+            open_github_release,
             open_default_apps_settings,
             get_default_app_status,
             get_platform_os,
             show_main_window,
             is_start_minimized,
+            #[cfg(lyra_voice)]
+            voice::get_voice_backend_info,
+            #[cfg(lyra_voice)]
+            voice::models::get_voice_models_status,
+            #[cfg(lyra_voice)]
+            voice::models::download_voice_model,
+            #[cfg(lyra_voice)]
+            voice::models::cancel_voice_model_download,
+            #[cfg(lyra_voice)]
+            voice::models::delete_voice_model,
+            #[cfg(lyra_voice)]
+            voice::dictation::start_dictation,
+            #[cfg(lyra_voice)]
+            voice::dictation::stop_dictation,
             save_note_atomic,
             open_note_identity,
             metadata_identity,
@@ -1466,6 +1553,17 @@ fn main() {
             create_internal_welcome,
             check_and_drain_recovered_notes,
             pdf_export::export_markdown_pdf,
+            spellcheck::check_text,
+            spellcheck::suggest_word,
+            spellcheck::add_to_personal_dict,
+            spellcheck::get_personal_dict,
+            spellcheck::remove_from_personal_dict,
+            spellcheck::add_to_ignored_words,
+            spellcheck::get_ignored_words,
+            spellcheck::remove_from_ignored_words,
+            spellcheck::add_ignored_occurrence,
+            spellcheck::get_ignored_occurrences,
+            spellcheck::remove_ignored_occurrence,
             gdrive::get_backend_build_info,
             gdrive::gdrive_login,
             gdrive::gdrive_logout,

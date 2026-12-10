@@ -111,7 +111,7 @@ test("5. MenuFile: handleTrashConfirm no emite toast de éxito pero conserva el 
     "handleTrashConfirm debe conservar notification('error', ...)"
   );
   assert.ok(
-    handleTrashCode.includes("No se pudo archivar"),
+    handleTrashCode.includes('t("explorer.cannotArchiveFile"'),
     "handleTrashConfirm debe conservar el mensaje de error"
   );
 });
@@ -142,7 +142,7 @@ test("6. MenuPaperFile: handleRestoreConfirm no emite toast de éxito pero conse
     "handleRestoreConfirm debe conservar notification('error', ...)"
   );
   assert.ok(
-    handleRestoreCode.includes("No se pudo recuperar"),
+    handleRestoreCode.includes('t("explorer.cannotRecoverFile"'),
     "handleRestoreConfirm debe conservar el mensaje de error"
   );
 

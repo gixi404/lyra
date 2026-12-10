@@ -113,13 +113,21 @@ details summary {
 }
 
 ::selection {
-  @apply bg-sky-500/30 text-sky-200;
+  background-color: rgb(var(--color-accent) / 0.28);
+  color: inherit;
 }
 
 html.light ::selection {
   background-color: rgb(var(--color-accent) / 0.35);
   color: #1f2937;
   -webkit-text-fill-color: #1f2937;
+}
+
+/* Reserva siempre el espacio de la barra en la lista (evita saltos de ancho al desplegar carpetas).
+   both-edges mantiene el contenido centrado; con scrollbars overlay (macOS) no reserva nada. */
+.lyra-scroll-container {
+  box-sizing: border-box;
+  scrollbar-gutter: stable both-edges;
 }
 
 ::-webkit-scrollbar {

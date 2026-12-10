@@ -9,7 +9,7 @@ import { initStartupPreferences } from "./utils/persistentPreferences.ts";
 import { initializeArchiveState } from "./utils/archiveState.ts";
 import { initRecoveryNotifier } from "./utils/recoveryNotifier.ts";
 import { useSyncStore } from "./store/syncStore.ts";
-import { configStore } from "./store/configStore.ts";
+import { applyDocumentLanguage, configStore } from "./store/configStore.ts";
 import { router } from "./router.tsx";
 import { initExternalFileListener } from "./utils/fileImporter.ts";
 import { logger } from "./utils/logger.ts";
@@ -24,6 +24,8 @@ if (typeof window !== "undefined" && "scrollRestoration" in window.history) {
 }
 
 try {
+  applyDocumentLanguage(configStore.getState().language);
+
   const isThemeMigrated = window.localStorage.getItem("lyra_theme_migrated_v2") === "true";
   if (!isThemeMigrated) {
     window.localStorage.setItem("lyra_theme_migrated_v2", "true");

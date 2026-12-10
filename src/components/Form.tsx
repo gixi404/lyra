@@ -1,4 +1,4 @@
-import translations from "../utils/dictionary.ts";
+import { useTranslation } from "../i18n/index.ts";
 import useFile from "../hooks/useFile.ts";
 import usePreferences from "../hooks/usePreferences.ts";
 import ModalSort from "./ModalSort.tsx";
@@ -73,7 +73,7 @@ function ArchiveIcon({ size = 18, strokeWidth = 2, filled = false }: ArchiveIcon
 }
 
 function Form(): Component {
-  const d = translations(),
+  const { t } = useTranslation(),
     { goTo } = navigation(),
     { isDay } = themes(),
     { myPaper } = usePreferences(),
@@ -218,7 +218,7 @@ function Form(): Component {
             setSelectedFile({ name: fileName, content: fileContent });
             goTo(PAGES.file);
           } catch {
-            notification("error", `No se pudo abrir ${displayNoteLabel(matches[0])}`);
+            notification("error", t("explorer.cannotOpenNote", { name: displayNoteLabel(matches[0]) }));
           }
         })();
       }
@@ -246,7 +246,7 @@ function Form(): Component {
       await editorReady;
       await transitionToEditor(() => goTo(PAGES.file));
     } catch {
-      notification("error", `No se pudo crear ${displayNoteLabel(file.name)}`);
+      notification("error", t("explorer.cannotCreateNote", { name: displayNoteLabel(file.name) }));
     }
   }
 
@@ -254,13 +254,13 @@ function Form(): Component {
     if (value === undefined || value === null) return;
     const validation = validateVisibleEntryName(value, "file");
     if (!validation.ok) {
-      notification("error", validation.reason ?? d.InvalidName);
+      notification("error", validation.reason ?? t("validation.invalidName"));
       return;
     }
 
     const { physicalPath, visibleSegment } = resolveNewNotePhysicalPath(value, folder);
     if (files.includes(physicalPath)) {
-      notification("error", `${displayNoteLabel(physicalPath)} ya existe`);
+      notification("error", t("explorer.alreadyExists", { name: displayNoteLabel(physicalPath) }));
       return;
     }
 
@@ -288,7 +288,7 @@ function Form(): Component {
 
   async function createFolder(parent: string, name: string): Promise<string> {
     const validation = validateVisibleEntryName(name, "folder");
-    if (!validation.ok) throw new Error(validation.reason ?? d.InvalidName);
+    if (!validation.ok) throw new Error(validation.reason ?? t("validation.invalidName"));
     const { physicalPath, visibleSegment } = resolveNewFolderPhysicalPath(name, parent);
     await invoke("create_folder", { relativePath: physicalPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
     fileStore.getState().setFolders([...fileStore.getState().folders, physicalPath]);
@@ -327,13 +327,16 @@ function Form(): Component {
             <input
               ref={searchInputRef}
               type="text"
+              spellCheck={false}
+              autoCorrect="off"
+              autoCapitalize="off"
               className={twMerge(
                 isDay
                   ? "bg-transparent text-neutral-900 placeholder:text-neutral-600 text-sm outline-none w-full"
                   : "bg-transparent text-zinc-100 placeholder:text-zinc-400 text-sm outline-none w-full"
               )}
-              placeholder={d.Search + "... (/)"}
-              title="Buscar (Ctrl+F o /)"
+              placeholder={t("explorer.searchWithShortcut", { label: t("common.search") })}
+              title={t("explorer.searchTitle")}
               value={search}
               onChange={e => setSearch(e.target.value)}
               onKeyDown={handleSearchKeyDown}
@@ -342,11 +345,12 @@ function Form(): Component {
               <button
                 type="button"
                 onClick={() => setSearch("")}
-                title="Limpiar búsqueda (Esc)"
-                className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded transition-colors active:scale-95 ${
+                title={t("explorer.clearSearchTitle")}
+                aria-label={t("explorer.clearSearch")}
+                className={`absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded cursor-pointer transition-colors active:scale-95 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   isDay
-                    ? "text-neutral-400 hover:text-neutral-600"
-                    : "text-zinc-500 hover:text-zinc-300"
+                    ? "text-neutral-500 hover:text-neutral-800"
+                    : "text-zinc-400 hover:text-zinc-200"
                 }`}
               >
                 <ClearIcon size={14} />
@@ -355,18 +359,19 @@ function Form(): Component {
           </div>
 
           {/* Grupo de Iconos de Acción Derecha */}
-          <div className="flex items-center gap-x-3 sm:gap-x-4 shrink-0">
+          <div className="flex items-center gap-x-2 sm:gap-x-3 shrink-0">
             <button
               type="button"
               onClick={() => setIsSortModalOpen(true)}
-              title="Ordenar archivos"
-              className={`p-1.5 transition-all duration-150 rounded-lg cursor-pointer active:scale-95 ${
+              title={t("explorer.sortFiles")}
+              aria-label={t("explorer.sortFiles")}
+              className={`w-9 h-9 flex items-center justify-center transition-all duration-150 rounded-lg cursor-pointer active:scale-95 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 isDay
                   ? "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
                   : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
               }`}
             >
-              <SlidersHorizontal size={19} strokeWidth={2} />
+              <SlidersHorizontal size={18} strokeWidth={2} />
             </button>
 
             <button
@@ -387,14 +392,14 @@ function Form(): Component {
                 }
                 setPaperIsOpen(!paperIsOpen);
               }}
-              title={paperIsOpen ? "Ver documentos" : "Archivados"}
-              aria-label={paperIsOpen ? "Ver documentos" : "Archivados"}
+              title={paperIsOpen ? t("explorer.viewDocuments") : t("explorer.archivedTitle")}
+              aria-label={paperIsOpen ? t("explorer.viewDocuments") : t("explorer.archivedTitle")}
               className={twMerge(
-                "p-1.5 transition-all duration-150 rounded-lg cursor-pointer active:scale-95",
+                "w-9 h-9 flex items-center justify-center transition-all duration-150 rounded-lg cursor-pointer active:scale-95 outline-none focus-visible:ring-2 focus-visible:ring-accent",
                 isDay
                   ? "text-neutral-600 hover:text-accent-text hover:bg-accent-subtle"
-                  : "text-zinc-400 hover:text-sky-400 hover:bg-sky-500/10",
-                paperIsOpen && (isDay ? "text-accent-text bg-accent-subtle" : "text-sky-400 bg-sky-500/10")
+                  : "text-zinc-400 hover:text-accent hover:bg-accent/15",
+                paperIsOpen && (isDay ? "text-accent-text bg-accent-subtle" : "text-accent bg-accent/15")
               )}
             >
               <ArchiveIcon
@@ -408,8 +413,9 @@ function Form(): Component {
             <button
               type="button"
               onClick={() => { setInitialFolder(""); setIsModalOpen(true); }}
-              title="Crear nuevo archivo"
-              className="w-10 h-10 rounded-xl bg-accent hover:bg-accent-hover text-ink font-semibold flex items-center justify-center transition-all duration-150 active:scale-95 ml-1 cursor-pointer shadow-sm"
+              title={t("explorer.createNewFile")}
+              aria-label={t("explorer.createNewFile")}
+              className="w-10 h-10 rounded-xl bg-accent hover:bg-accent-hover text-ink font-semibold flex items-center justify-center transition-all duration-150 active:scale-95 ml-1 cursor-pointer shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-2"
             >
               <AddIcon size={20} strokeWidth={2.5} />
             </button>
@@ -435,11 +441,11 @@ function Form(): Component {
         isOpen={subfolderParent !== null}
         onClose={() => { if (!subfolderBusy) { setSubfolderParent(null); setSubfolderError(""); } }}
         onConfirm={(name) => void handleCreateSubfolder(name ?? "")}
-        title="Nueva subcarpeta"
+        title={t("explorer.newSubfolder")}
         hasInput
-        inputPlaceholder="Nombre de la carpeta"
-        confirmText="Crear"
-        cancelText="Cancelar"
+        inputPlaceholder={t("explorer.folderNamePlaceholder")}
+        confirmText={t("common.create")}
+        cancelText={t("common.cancel")}
         busy={subfolderBusy}
         error={subfolderError}
       />

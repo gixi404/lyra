@@ -8,7 +8,7 @@ import { setArchiveState } from "../utils/archiveState.ts";
 import { useSyncStore } from "../store/syncStore.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import { fileStore } from "../store/fileStore.ts";
-import translations from "../utils/dictionary.ts";
+import { useTranslation } from "../i18n/index.ts";
 import { notification } from "../utils/helpers.ts";
 import type { Component } from "../utils/types.ts";
 import { useShallow } from "zustand/react/shallow";
@@ -23,7 +23,7 @@ import { getFileBaseName, isMarkdownFile } from "../utils/noteName.ts";
 import { exportMarkdownToPdf } from "../utils/markdownPdf.ts";
 
 function MenuFile({ fileName }: Props): Component {
-  const d = translations(),
+  const { t } = useTranslation(),
     { files: filesArr, editedFile } = fileStore(
       useShallow(state => ({ files: state.files, editedFile: state.editedFile }))
     ),
@@ -105,7 +105,7 @@ function MenuFile({ fileName }: Props): Component {
         doc.save(`${title}.pdf`);
       }
 
-      notification("success", `${displayNoteLabel(fileName)} se exportó a PDF`);
+      notification("success", t("editor.exportedPdf", { name: displayNoteLabel(fileName) }));
 
       try {
         const downloadsPath = await downloadDir();
@@ -117,14 +117,14 @@ function MenuFile({ fileName }: Props): Component {
       }
     } catch (err) {
       logger.error("Error exporting PDF:", err);
-      notification("error", `No se pudo exportar ${displayNoteLabel(fileName)} a PDF`);
+      notification("error", t("editor.exportPdfError", { name: displayNoteLabel(fileName) }));
     }
   }
 
   function handleEditConfirm(value?: string): void {
-    if (value === undefined || value === null) return notification("error", d.InvalidName);
+    if (value === undefined || value === null) return notification("error", t("validation.invalidName"));
     const validation = validateVisibleEntryName(value, "file");
-    if (!validation.ok) return notification("error", validation.reason ?? d.InvalidName);
+    if (!validation.ok) return notification("error", validation.reason ?? t("validation.invalidName"));
 
     const physicalBase = getFileBaseName(fileName);
     const lower = physicalBase.toLowerCase();
@@ -153,13 +153,13 @@ function MenuFile({ fileName }: Props): Component {
     const { physicalPath: nextPhysicalPath, visibleSegment } = resolveRenamedNotePhysicalPath(visibleInput, fileName);
 
     if (nextPhysicalPath !== fileName && files.includes(nextPhysicalPath)) {
-      notification("error", `${displayNoteLabel(nextPhysicalPath)} ya existe`);
+      notification("error", t("explorer.alreadyExists", { name: displayNoteLabel(nextPhysicalPath) }));
       return;
     }
 
     setIsEditOpen(false);
     renameFile(fileName, nextPhysicalPath, visibleSegment)
-      .catch(() => notification("error", `No se pudo renombrar ${displayNoteLabel(fileName)}`));
+      .catch(() => notification("error", t("explorer.cannotRenameFile", { name: displayNoteLabel(fileName) })));
   }
 
   async function handleTrashConfirm(): Promise<void> {
@@ -187,7 +187,7 @@ function MenuFile({ fileName }: Props): Component {
       logger.error("Error al persistir archivado de nota:", err);
       fileStore.getState().releaseRetainedExit(archivedName);
       if (mountedRef.current) setIsTrashOpen(false);
-      notification("error", `No se pudo archivar ${displayNoteLabel(archivedName)}`);
+      notification("error", t("explorer.cannotArchiveFile", { name: displayNoteLabel(archivedName) }));
     } finally {
       archivingRef.current = false;
       if (mountedRef.current) setIsArchiving(false);
@@ -196,10 +196,10 @@ function MenuFile({ fileName }: Props): Component {
 
   return (
     <div className="relative flex items-center">
-      <ContextMenu label="Opciones" title="Opciones" reveal="hover">
+      <ContextMenu label={t("explorer.options")} title={t("explorer.options")} reveal="hover">
         <MenuItem
           icon={Info}
-          label="Información"
+          label={t("common.info")}
           onSelect={() => setIsInfoOpen(true)}
         />
 
@@ -207,7 +207,7 @@ function MenuFile({ fileName }: Props): Component {
 
         <MenuItem
           icon={EditIcon}
-          label={d.EditName ?? "Renombrar"}
+          label={t("common.rename")}
           onSelect={() => setIsEditOpen(true)}
         />
 
@@ -215,7 +215,7 @@ function MenuFile({ fileName }: Props): Component {
 
         <MenuItem
           icon={MoveIcon}
-          label="Mover a…"
+          label={t("common.moveTo")}
           onSelect={() => setIsMoveOpen(true)}
         />
 
@@ -223,7 +223,7 @@ function MenuFile({ fileName }: Props): Component {
 
         <MenuItem
           icon={FileDown}
-          label="Exportar"
+          label={t("explorer.export")}
           onSelect={() => void handleExportPDF()}
         />
 
@@ -231,7 +231,7 @@ function MenuFile({ fileName }: Props): Component {
 
         <MenuItem
           icon={TrashIcon}
-          label={d.MoveToTrashLabel ?? "Archivar"}
+          label={t("common.archive")}
           tone="danger"
           onSelect={() => setIsTrashOpen(true)}
         />
@@ -253,21 +253,21 @@ function MenuFile({ fileName }: Props): Component {
         isOpen={isEditOpen}
         onClose={() => setIsEditOpen(false)}
         onConfirm={handleEditConfirm}
-        title={d.EnterNewName}
+        title={t("explorer.enterNewName")}
         hasInput
         initialValue={editableNoteBaseName(fileName)}
-        confirmText={d.Change}
-        cancelText={d.Cancel}
+        confirmText={t("common.save")}
+        cancelText={t("common.cancel")}
       />
 
       <Modal
         isOpen={isTrashOpen}
         onClose={() => { if (!isArchiving) setIsTrashOpen(false); }}
         onConfirm={handleTrashConfirm}
-        title={d.MoveToTrash}
+        title={t("explorer.archiveFileQuestion")}
         description={`"${displayNoteName(fileName)}"`}
-        confirmText={d.Confirm}
-        cancelText={d.Cancel}
+        confirmText={t("common.confirm")}
+        cancelText={t("common.cancel")}
         variant="danger"
         busy={isArchiving}
       />

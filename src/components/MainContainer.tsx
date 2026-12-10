@@ -117,6 +117,7 @@ import { twJoin, twMerge } from "tailwind-merge";
 import usePreferences from "../hooks/usePreferences.ts";
 import { PAGES } from "../utils/consts.ts";
 import { pathIs, themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
 import type { Component } from "../utils/types.ts";
 import Header from "./Header.tsx";
 import DropOverlay from "./DropOverlay.tsx";
@@ -134,6 +135,7 @@ async function checkIsFullscreen(): Promise<boolean> {
 }
 
 function MainContainer({ children }: PropsWithChildren): Component {
+  const { t } = useTranslation();
   const { myFontValue } = usePreferences(),
     { isDay } = themes(),
     [isFullscreen, setIsFullscreen] = useState<boolean>(false),
@@ -407,10 +409,10 @@ function MainContainer({ children }: PropsWithChildren): Component {
       >
         <button
           onClick={handleExitFullscreen}
-          title="Salir de pantalla completa (F11)"
-          aria-label="Salir de pantalla completa (F11)"
+          title={t("nav.exitFullscreen")}
+          aria-label={t("nav.exitFullscreen")}
           className={twMerge(
-            "flex items-center justify-center p-2 rounded-full shadow-lg border backdrop-blur-md transition-all duration-150 hover:scale-110 active:scale-95 cursor-pointer",
+            "flex items-center justify-center p-2 rounded-full shadow-lg border transition-transform duration-150 hover:scale-110 active:scale-95 cursor-pointer",
             isDay
               ? "bg-white/90 text-gray-800 border-gray-300 hover:bg-white"
               : "bg-neutral-800/90 text-gray-200 border-neutral-700 hover:bg-neutral-800"

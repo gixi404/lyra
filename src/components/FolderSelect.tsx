@@ -8,6 +8,7 @@ import { computeMenuPosition, isSameMenuPosition, type MenuPlacement } from "../
 import { folderListDepthPx } from "../utils/folderIndent.ts";
 import { displayFolderName } from "../utils/visibleNames.ts";
 import { getFolderIconColors, getFolderIcons, getFolderTextColors, resolveFolderColor, resolveFolderIcon } from "../utils/folderAppearance.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 const FALLBACK_LIST_HEIGHT = 240;
 
@@ -20,6 +21,7 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
   allowRoot?: boolean;
   rootLabel?: string;
 }): JSX.Element {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const prefTick = configStore(state => state.prefTick);
   // eslint-disable-next-line react-hooks/exhaustive-deps -- re-read appearance on preference changes
@@ -184,7 +186,7 @@ export default function FolderSelect({ folders, value, onChange, onNewFolder, di
                   }`}
                 >
                   <Plus size={16} />
-                  Nueva carpeta
+                  {t("explorer.newFolder")}
                 </button>
               </li>
               {allowRoot && (

@@ -32,6 +32,7 @@ sudo dnf install \
   pango-devel \
   openssl-devel \
   dbus-devel \
+  alsa-lib-devel \
   pkg-config \
   gcc
 ```
@@ -172,6 +173,33 @@ pnpm run tauri dev      # desarrollo con hot-reload
 - Alcanza a los caminos de revelado inicial (`show_main_window` y el fallback de `main.rs`). Las aperturas explícitas por el usuario (segundo lanzamiento vía single-instance, «Abrir con» / doble clic de archivo) siempre traen la ventana al frente.
 - Cuando lances la app para pruebas (`pnpm tauri dev`, binario de prueba, etc.), usa `LYRA_START_MINIMIZED=1 pnpm run tauri dev` para no interrumpir al usuario con popups en pantalla.
 - Implementado en `src-tauri/src/main.rs` (`start_minimized` / `reveal_main_window`, comando `is_start_minimized`) y en `src/utils/window.ts` (fallback del frontend).
+
+## Diseño UI y uso de Impeccable
+
+- El proyecto cuenta con contexto de producto y diseño en `PRODUCT.md` y `DESIGN.md`, y con la skill `impeccable` en `.agent/skills/impeccable/SKILL.md` (más hooks en `.agents/hooks.json`).
+- **Cuándo usar `impeccable`**: en cualquier tarea que cree, modifique, audite o corrija interfaz de usuario (`src/pages/*`, `src/components/*`, `src/styles.css`, `tailwind.config.js`).
+  1. Cargar `.agent/skills/impeccable/SKILL.md` y ejecutar `.agent/skills/impeccable/scripts/impeccable context` una vez por sesión para cargar `PRODUCT.md` y `DESIGN.md`.
+  2. Elegir el playbook adecuado según el objetivo:
+     - `audit` (+ `.agent/skills/impeccable/scripts/impeccable detect src`): detectar fallos de contraste, accesibilidad (`focus-visible`, `aria-label`), theming (`isDay` / `html.light` / `html.dark`) o clases inválidas.
+     - `critique`: evaluar jerarquía visual, densidad y usabilidad de una vista o flujo.
+     - `polish` (cargando `reference/craft-floor.md`): pasada final de consistencia antes de entregar cambios de UI.
+     - `harden`: validar textos largos, rutas profundas, desbordamientos y estados de error/vacío.
+     - `layout` / `typeset`: ajustar ritmo, espaciado, alineación y escala tipográfica.
+     - `shape`: planificar UX/UI antes de implementar una vista o flujo nuevo.
+     - `document`: sincronizar `DESIGN.md` si cambian tokens, componentes compartidos o reglas visuales.
+  3. **Restricciones del sistema**: usar Tailwind CSS v3 (`shadow-sm`, `backdrop-blur-sm`; nunca `shadow-xs` ni `backdrop-blur-xs`) y respetar los tokens de `src/styles.css` y las reglas de `AGENTS.md`.
+
+## Dictado por Voz Offline (`cpal` + Vosk)
+
+- **Arquitectura Backend (`src-tauri/src/voice/`):**
+  - `mod.rs`: Define `VoiceState`, el trait `SpeechEngine` (para mantener desacoplado el motor Vosk de un eventual reemplazo por Sherpa-ONNX) y el comando `get_voice_backend_info`.
+  - `models.rs`: Catálogo fijo para `es` (`vosk-model-small-es-0.42`) y `en` (`vosk-model-small-en-us-0.15`) en `app_data_dir()/voice-models/<lang>/`. Cero descargas automáticas; comandos `get_voice_models_status`, `download_voice_model`, `cancel_voice_model_download` y `delete_voice_model` (con progreso `lyra://voice-model-progress`, verificación SHA-256 fija, extracción anti zip-slip y rename atómico).
+  - `dictation.rs`: Captura de micrófono con `cpal` y `AudioResampler` continuo a 16 kHz mono PCM16, canal acotado (`sync_channel(64)`) desde el callback de audio y hilo dedicado con `VoskEngine`. Comandos `start_dictation` y `stop_dictation`; eventos `lyra://voice-partial`, `lyra://voice-final` y `lyra://voice-state`. Se detiene automáticamente al eliminar el modelo activo o al cerrar/destruir la ventana principal.
+- **Empaquetado nativo (`src-tauri/build.rs`, `tauri.linux.conf.json`, `tauri.windows.conf.json`):** Descarga `libvosk` (`0.3.45`) a `OUT_DIR` con SHA-256 fijo (o desde `LYRA_VOSK_DIR` sin red), configura `rpath` en Linux y copia las librerías nativas a `src-tauri/native/` para `bundle.resources`.
+- **Frontend:**
+  - `src/utils/voiceDictation.ts` y `src/hooks/useVoiceDictation.ts`: Suscripción a eventos, persistencia de idioma (`lyra-voice-lang`), formateo de inserción inteligente y mapeo de errores i18n (`voice.*` en `es.ts` y `en.ts`).
+  - `src/components/EditorToolsPopover.tsx` + `src/components/TinyEditor.tsx`: Popover unificado en esquina discreta (vista Markdown + dictado por voz con `ES`/`EN` y descarga opcional por idioma), escritura en vivo del texto parcial en el `<textarea>` rastreado por `dictationAnchorRef`, consolidación final con `document.execCommand("insertText")` preservando `Ctrl+Z`, `displayRef` y `scrollTop`, y atajo `Ctrl+M`.
+  - `src/components/VoiceModelsSection.tsx` + `src/pages/Preferences.tsx`: Gestión individual de modelos en Preferencias (General).
 
 ## Post-Task: Auto-Doc Sync
 

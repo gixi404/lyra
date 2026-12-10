@@ -3,6 +3,7 @@ import { animated, useTransition } from "@react-spring/web";
 import { ChevronUp, ChevronDown, Replace, ReplaceAll, X, CaseSensitive } from "lucide-react";
 import { twMerge } from "tailwind-merge";
 import { themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
 import type { Component } from "../utils/types.ts";
 
 export interface SearchState {
@@ -29,6 +30,7 @@ function SearchReplaceModal({
   textareaRef,
   onSearchStateChange,
 }: SearchReplaceModalProps): Component {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const [searchQuery, setSearchQuery] = useState("");
   const [replaceQuery, setReplaceQuery] = useState("");
@@ -301,7 +303,7 @@ function SearchReplaceModal({
               ? "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-800"
               : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           )}
-          aria-label="Cerrar búsqueda"
+          aria-label={t("search.close")}
         >
           <X size={15} />
         </button>
@@ -311,7 +313,10 @@ function SearchReplaceModal({
         <input
           ref={searchInputRef}
           type="text"
-          placeholder="Buscar..."
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          placeholder={t("search.placeholder")}
           value={searchQuery}
           onChange={e => setSearchQuery(e.target.value)}
           className={twMerge(
@@ -337,8 +342,8 @@ function SearchReplaceModal({
                 ? "bg-white border-neutral-300 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100"
                 : "bg-zinc-800/80 border-zinc-700 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-700"
           )}
-          title={matchCase ? "Coincidir mayúsculas y minúsculas: activado" : "Coincidir mayúsculas y minúsculas: desactivado"}
-          aria-label="Coincidir mayúsculas y minúsculas"
+          title={matchCase ? t("search.matchCaseOn") : t("search.matchCaseOff")}
+          aria-label={t("search.matchCaseAria")}
         >
           <CaseSensitive size={15} strokeWidth={matchCase ? 2.5 : 2} />
         </button>
@@ -347,12 +352,13 @@ function SearchReplaceModal({
           onClick={handlePrev}
           disabled={matchIndices.length === 0}
           className={twMerge(
-            "p-1.5 rounded-lg border disabled:opacity-30 transition-colors cursor-pointer",
+            "p-1.5 rounded-lg border disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent",
             isDay
-              ? "bg-white border-neutral-300 hover:bg-neutral-100 text-neutral-700"
-              : "bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700 text-zinc-200"
+              ? "bg-white border-neutral-300 enabled:hover:bg-neutral-100 text-neutral-700"
+              : "bg-zinc-800/80 border-zinc-700 enabled:hover:bg-zinc-700 text-zinc-200"
           )}
-          title="Anterior (Shift+Enter)"
+          title={t("search.prevTitle")}
+          aria-label={t("search.prevAria")}
         >
           <ChevronUp size={15} />
         </button>
@@ -361,12 +367,13 @@ function SearchReplaceModal({
           onClick={handleNext}
           disabled={matchIndices.length === 0}
           className={twMerge(
-            "p-1.5 rounded-lg border disabled:opacity-30 transition-colors cursor-pointer",
+            "p-1.5 rounded-lg border disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent",
             isDay
-              ? "bg-white border-neutral-300 hover:bg-neutral-100 text-neutral-700"
-              : "bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700 text-zinc-200"
+              ? "bg-white border-neutral-300 enabled:hover:bg-neutral-100 text-neutral-700"
+              : "bg-zinc-800/80 border-zinc-700 enabled:hover:bg-zinc-700 text-zinc-200"
           )}
-          title="Siguiente (Enter)"
+          title={t("search.nextTitle")}
+          aria-label={t("search.nextAria")}
         >
           <ChevronDown size={15} />
         </button>
@@ -375,7 +382,10 @@ function SearchReplaceModal({
       <div className="flex items-center gap-1.5">
         <input
           type="text"
-          placeholder="Reemplazar con..."
+          spellCheck={false}
+          autoCorrect="off"
+          autoCapitalize="off"
+          placeholder={t("search.replacePlaceholder")}
           value={replaceQuery}
           onChange={e => setReplaceQuery(e.target.value)}
           className={twMerge(
@@ -390,12 +400,13 @@ function SearchReplaceModal({
           onClick={handleReplace}
           disabled={matchIndices.length === 0}
           className={twMerge(
-            "p-1.5 rounded-lg border disabled:opacity-30 transition-colors flex items-center gap-1 text-xs cursor-pointer",
+            "p-1.5 rounded-lg border disabled:opacity-30 disabled:cursor-not-allowed transition-colors flex items-center gap-1 text-xs cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent",
             isDay
-              ? "bg-white border-neutral-300 hover:bg-neutral-100 text-neutral-700"
-              : "bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700 text-zinc-200"
+              ? "bg-white border-neutral-300 enabled:hover:bg-neutral-100 text-neutral-700"
+              : "bg-zinc-800/80 border-zinc-700 enabled:hover:bg-zinc-700 text-zinc-200"
           )}
-          title="Reemplazar"
+          title={t("search.replace")}
+          aria-label={t("search.replaceAria")}
         >
           <Replace size={14} />
         </button>
@@ -409,7 +420,7 @@ function SearchReplaceModal({
               ? "bg-white border-neutral-300 hover:bg-neutral-100 text-neutral-700"
               : "bg-zinc-800/80 border-zinc-700 hover:bg-zinc-700 text-zinc-200"
           )}
-          title="Reemplazar Todo"
+          title={t("search.replaceAll")}
         >
           <ReplaceAll size={14} />
         </button>

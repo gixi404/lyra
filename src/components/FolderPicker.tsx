@@ -5,8 +5,9 @@ import { getOrderedFolderPaths, readFolderOrder } from "../utils/folderTree";
 import { themes } from "../utils/helpers";
 import FolderSelect from "./FolderSelect";
 import Modal from "./Modal";
+import { useTranslation } from "../i18n/index.ts";
 
-export default function FolderPicker({ folders, value, onChange, onCreateFolder, excluded = [], excludedExact = [], label = "Carpeta de destino", allowRoot = true, rootLabel }: {
+export default function FolderPicker({ folders, value, onChange, onCreateFolder, excluded = [], excludedExact = [], label, allowRoot = true, rootLabel }: {
   folders: string[];
   value: string;
   onChange: (path: string) => void;
@@ -19,6 +20,8 @@ export default function FolderPicker({ folders, value, onChange, onCreateFolder,
   allowRoot?: boolean;
   rootLabel?: string;
 }): JSX.Element {
+  const { t } = useTranslation();
+  const resolvedLabel = label ?? t("explorer.destinationFolder");
   const { isDay } = themes();
   void isDay;
   // bg-white bg-zinc-
@@ -76,11 +79,11 @@ export default function FolderPicker({ folders, value, onChange, onCreateFolder,
     }
   }
 
-  const title = value ? "Nueva subcarpeta" : "Nueva carpeta";
+  const title = value ? t("explorer.newSubfolder") : t("explorer.newFolder");
 
   return (
     <div className="space-y-2">
-      {label ? <label className="block text-sm">{label}</label> : null}
+      {resolvedLabel ? <label className="block text-sm">{resolvedLabel}</label> : null}
       <FolderSelect
         folders={orderedAvailable}
         value={value}
@@ -95,9 +98,9 @@ export default function FolderPicker({ folders, value, onChange, onCreateFolder,
         onConfirm={(name) => { if (name) void create(name); }}
         title={title}
         hasInput
-        inputPlaceholder="Nombre de la carpeta"
-        confirmText="Crear"
-        cancelText="Cancelar"
+        inputPlaceholder={t("explorer.folderNamePlaceholder")}
+        confirmText={t("common.create")}
+        cancelText={t("common.cancel")}
         busy={busy}
         error={error}
       />

@@ -209,20 +209,20 @@ test("context menu: Información is the first action in active file and folder m
   const file = read("src/components/MenuFile.tsx");
   const fileItems = [...file.matchAll(/<MenuItem\b[\s\S]*?\/>/g)].map(match => match[0]);
   assert.equal(fileItems.length, 5, "the file menu must keep its five actions");
-  assert.ok(/icon=\{Info\}[\s\S]*?label="Información"/.test(fileItems[0]),
+  assert.ok(/icon=\{Info\}[\s\S]*?label=\{t\("common\.info"\)\}/.test(fileItems[0]),
     "Información must be the first action (got " + fileItems[0] + ")");
   assert.ok(fileItems[0].includes("setIsInfoOpen(true)"), "the information action must keep its behavior");
-  assert.equal(fileItems.filter(item => item.includes('label="Información"')).length, 1,
+  assert.equal(fileItems.filter(item => item.includes('label={t("common.info")}')).length, 1,
     "the file menu must show Información once");
-  assert.ok(fileItems[1].includes('label={d.EditName ?? "Renombrar"}'));
-  assert.ok(fileItems[2].includes('label="Mover a…"'));
-  assert.ok(fileItems[3].includes('label="Exportar"'));
-  assert.ok(fileItems[4].includes('label={d.MoveToTrashLabel ?? "Archivar"}'));
+  assert.ok(fileItems[1].includes('label={t("common.rename")}'));
+  assert.ok(fileItems[2].includes('label={t("common.moveTo")}'));
+  assert.ok(fileItems[3].includes('label={t("explorer.export")}'));
+  assert.ok(fileItems[4].includes('label={t("common.archive")}'));
 
   const fileMenu = file.slice(file.indexOf("<ContextMenu"), file.indexOf("</ContextMenu>"));
   const betweenInfoAndEdit = fileMenu.slice(
-    fileMenu.indexOf('label="Información"'),
-    fileMenu.indexOf('label={d.EditName ?? "Renombrar"}')
+    fileMenu.indexOf('label={t("common.info")}'),
+    fileMenu.indexOf('label={t("common.rename")}')
   );
   assert.equal((betweenInfoAndEdit.match(/<MenuSeparator \/>/g) ?? []).length, 1,
     "exactly one separator between Información and the next action");
@@ -230,32 +230,32 @@ test("context menu: Información is the first action in active file and folder m
     "the menu must not end with a dangling separator");
 
   const folderSource = read("src/components/FolderMenu.tsx");
-  const infoIndex = folderSource.indexOf('<MenuItem icon={Info} label="Información"');
+  const infoIndex = folderSource.indexOf('<MenuItem icon={Info} label={t("common.info")}');
   assert.ok(infoIndex > folderSource.indexOf("<ContextMenu"), "Información must be inside the folder menu");
-  assert.ok(infoIndex < folderSource.indexOf('label="Renombrar"'), "Información must precede the other folder actions");
-  assert.equal((folderSource.match(/label="Información"/g) ?? []).length, 1,
+  assert.ok(infoIndex < folderSource.indexOf('label={t("common.rename")}'), "Información must precede the other folder actions");
+  assert.equal((folderSource.match(/label=\{t\("common\.info"\)\}/g) ?? []).length, 1,
     "the folder menu must show Información once");
   assert.ok(folderSource.includes("onSelect={() => void showInfo()}"), "the folder action must keep its behavior");
-  assert.ok(/<MenuItem icon=\{Info\} label="Información"[\s\S]{0,200}\{hasActionsAfterInfo && <MenuSeparator \/>\}/.test(folderSource),
+  assert.ok(/<MenuItem icon=\{Info\} label=\{t\("common\.info"\)\}[\s\S]{0,200}\{hasActionsAfterInfo && <MenuSeparator \/>\}/.test(folderSource),
     "the separator after Información is only rendered when further actions exist");
   assert.ok(folderSource.includes("const showInfoAction = !archived && !structural"),
     "archived and structural folders must not gain the information action");
 
   const archived = read("src/components/MenuPaperFile.tsx");
   const archivedItems = [...archived.matchAll(/<MenuItem\b[\s\S]*?\/>/g)].map(match => match[0]);
-  const archivedLabels = archivedItems.map(item => /label="([^"]+)"/.exec(item)?.[1] ?? /label=\{d\.Recover \?\? "([^"]+)"\}/.exec(item)?.[1] ?? /label=\{d\.Delete \?\? "([^"]+)"\}/.exec(item)?.[1] ?? "");
+  const archivedLabels = archivedItems.map(item => /label=\{t\("common\.([^"]+)"\)\}/.exec(item)?.[1] ?? "");
   assert.deepEqual(
     archivedLabels,
-    ["Recuperar", "Eliminar"],
+    ["recover", "delete"],
     `archived note menu must only show Recuperar and Eliminar (got ${archivedLabels.join(", ")})`
   );
-  assert.ok(!archived.includes('label="Exportar"'), "archived note menu must not show Exportar");
-  assert.ok(!archived.includes('label="Información"'), "archived note menu must not show Información");
+  assert.ok(!archived.includes('t("explorer.export")'), "archived note menu must not show Exportar");
+  assert.ok(!archived.includes('t("common.info")'), "archived note menu must not show Información");
 
   const folder = read("src/components/FolderMenu.tsx");
-  assert.ok(folder.includes('label="Recuperar"'), "archived folder menu must include Recuperar");
-  assert.ok(folder.includes('label="Eliminar"'), "archived folder menu must include Eliminar");
-  assert.ok(folder.includes('label="Información"'), "folder menu must keep Información available");
+  assert.ok(folder.includes('label={t("common.recover")}'), "archived folder menu must include Recuperar");
+  assert.ok(folder.includes('label={t("common.delete")}'), "archived folder menu must include Eliminar");
+  assert.ok(folder.includes('label={t("common.info")}'), "folder menu must keep Información available");
 });
 
 test("context menu: every action keeps its icon, including Mover a…", () => {
@@ -268,18 +268,18 @@ test("context menu: every action keeps its icon, including Mover a…", () => {
     const code = read(source);
     const items = [...code.matchAll(/<MenuItem\b[\s\S]*?\/>/g)].map(match => match[0]);
     for (const item of items) {
-      const label = /label="([^"]+)"/.exec(item)?.[1] ?? "";
+      const label = /label=\{([^}]+)\}/.exec(item)?.[1] ?? "";
       assert.ok(item.includes("icon={"), `${source}: «${label}» must keep its icon`);
     }
   }
   // El icono de «Mover a…» es el mismo en archivos y carpetas.
-  assert.ok(/icon=\{MoveIcon\}[\s\S]*?label="Mover a…"/.test(read("src/components/MenuFile.tsx")));
-  assert.ok(/icon=\{MoveIcon\}[\s\S]*?label="Mover a…"/.test(read("src/components/FolderMenu.tsx")));
+  assert.ok(/icon=\{MoveIcon\}[\s\S]*?label=\{t\("common\.moveTo"\)\}/.test(read("src/components/MenuFile.tsx")));
+  assert.ok(/icon=\{MoveIcon\}[\s\S]*?label=\{t\("common\.moveTo"\)\}/.test(read("src/components/FolderMenu.tsx")));
 });
 
 test("context menu: the archive action of files keeps the danger style", () => {
   const code = read("src/components/MenuFile.tsx");
-  assert.ok(/label=\{d\.MoveToTrashLabel \?\? "Archivar"\}/.test(code));
+  assert.ok(/label=\{t\("common\.archive"\)\}/.test(code));
   assert.ok(/tone="danger"/.test(code));
 });
 
@@ -292,17 +292,17 @@ test("folder menu: archiving a folder requires the shared confirmation dialog", 
   assert.ok(code.includes("<Modal"), "folders must reuse the shared dialog");
   assert.ok(code.includes('mode === "archive"'), "the archive action must open a confirmation step");
   assert.ok(code.includes('variant="danger"'), "the confirmation must use the danger variant");
-  assert.ok(code.includes("d.MoveToTrashFolder"), "the confirmation must adapt the title to folders");
-  assert.ok(code.includes("d.ArchiveFolderDescription"), "the confirmation must mention subfolders and notes");
-  assert.ok(code.includes("d.Confirm") && code.includes("d.Cancel"), "the same buttons as the files");
+  assert.ok(code.includes('t("explorer.archiveFolderQuestion")'), "the confirmation must adapt the title to folders");
+  assert.ok(code.includes('t("explorer.archiveFolderDescription")'), "the confirmation must mention subfolders and notes");
+  assert.ok(code.includes('t("common.confirm")') && code.includes('t("common.cancel")'), "the same buttons as the files");
 
-  const archiveItem = code.slice(code.indexOf('label="Archivar"'));
+  const archiveItem = code.slice(code.indexOf('label={t("common.archive")}'));
   assert.ok(
     archiveItem.includes('setMode("archive")'),
     "the archive entry must open the confirmation instead of archiving immediately"
   );
   assert.ok(
-    !/label="Archivar"[\s\S]{0,400}setArchived\(true\)/.test(code),
+    !/label=\{t\("common\.archive"\)\}[\s\S]{0,400}setArchived\(true\)/.test(code),
     "the archive entry must not archive without confirmation"
   );
 });
@@ -332,10 +332,10 @@ test("create popup: the visible Crear archivo title is gone", () => {
   const code = read("src/components/CreateNoteDialog.tsx");
   assert.ok(!code.includes("Crear archivo</h3>"), "the Crear archivo title must be removed");
   assert.ok(!/<h2[^>]*>Crear archivo<\/h2>/.test(code), "the Crear archivo title must be removed");
-  assert.ok(code.includes("Nombre del nuevo archivo"), "the name field must be preserved");
-  assert.ok(code.includes("¿Cómo se llama la obra maestra?"), "the name placeholder must be preserved");
+  assert.ok(code.includes('t("explorer.createNoteDialog.newFileNameLabel")'), "the name field must be preserved");
+  assert.ok(code.includes('t("explorer.createNoteDialog.placeholder")'), "the name placeholder must be preserved");
   assert.ok(code.includes("FolderPicker"), "the destination folder picker must be preserved");
-  assert.ok(code.includes("d.Cancel") && code.includes("d.Create"), "the buttons must be preserved");
+  assert.ok(code.includes('t("common.cancel")') && code.includes('t("common.create")'), "the buttons must be preserved");
 });
 
 // ---------------------------------------------------------------------------
@@ -362,10 +362,10 @@ test("shared popups: the move dialog is the same component for files and folders
   assert.ok(code.includes('kind: "file" | "folder"'), "the dialog must serve both element types");
   assert.ok(code.includes("moveLocalPath(kind") || code.includes("recoverArchivedPathTo(kind"), "the same operation flow must be used");
   assert.ok(
-    code.includes('Mover ${displayName} a ${destinationDisplayName}') || code.includes('Recuperar ${displayName} en ${destinationDisplayName}'),
+    code.includes('t("explorer.moveDialog.moveTitle"') && code.includes('t("explorer.moveDialog.recoverTitle"'),
     "the dialog must include the element name in its title"
   );
-  assert.ok(code.includes('{recovery ? "Recuperar" : "Mover"}'), "the dialog must keep a move/recover action label");
+  assert.ok(code.includes('{recovery ? t("common.recover") : t("common.move")}'), "the dialog must keep a move/recover action label");
 });
 
 // ---------------------------------------------------------------------------
@@ -380,12 +380,12 @@ test("folder menu: virtual Lyra can move in the explorer and stays protected fro
   assert.ok(code.includes("const canMove = !archived && !structural"), "the virtual folder must expose the move menu");
   assert.ok(code.includes("const canArchive = !isRoot && !archived && !structural"), "the virtual root must not be archivable");
 
-  assert.ok(code.includes('label="Renombrar"'), "the rename entry must exist");
-  assert.ok(code.includes('label="Personalizar"'), "the personalize entry must exist");
-  assert.ok(code.includes('label="Mover a…"'), "the move entry must exist for manageable folders");
-  assert.ok(code.includes('label="Archivar"'), "the archive entry must exist for manageable folders");
-  assert.ok(code.includes('label="Recuperar"'), "the recover entry must exist for archived folders");
-  assert.ok(code.includes('label="Eliminar"'), "the delete entry must exist for archived folders");
+  assert.ok(code.includes('label={t("common.rename")}'), "the rename entry must exist");
+  assert.ok(code.includes('label={t("explorer.personalize")}'), "the personalize entry must exist");
+  assert.ok(code.includes('label={t("common.moveTo")}'), "the move entry must exist for manageable folders");
+  assert.ok(code.includes('label={t("common.archive")}'), "the archive entry must exist for manageable folders");
+  assert.ok(code.includes('label={t("common.recover")}'), "the recover entry must exist for archived folders");
+  assert.ok(code.includes('label={t("common.delete")}'), "the delete entry must exist for archived folders");
 
   // Root rename must be visible-only (no physical move)
   const renameFn = code.slice(code.indexOf("function handleRenameConfirm"), code.indexOf("async function setArchived"));
@@ -395,8 +395,8 @@ test("folder menu: virtual Lyra can move in the explorer and stays protected fro
   assert.ok(rootBranch.includes("return;"), "root rename must return without a physical move");
   assert.ok(!rootBranch.includes("moveLocalPath"), "root rename must not perform a physical move");
 
-  const infoBlock = code.slice(code.indexOf("title={d.FolderInfoTitle}"), code.indexOf("</InfoModal>"));
+  const infoBlock = code.slice(code.indexOf('title={t("explorer.folderInfoTitle")}'), code.indexOf("</InfoModal>"));
   assert.ok(infoBlock.includes("isRoot"), "the info window must mark the root as special");
   assert.ok(infoBlock.includes("name={isRoot ? undefined : folderName}"), "the root info window must not show the folder name line");
-  assert.ok(infoBlock.includes("El directorio ${folderName} no puede ser eliminado"), "the root info window must explain why it cannot be deleted");
+  assert.ok(infoBlock.includes('t("explorer.rootFolderProtected"'), "the root info window must explain why it cannot be deleted");
 });

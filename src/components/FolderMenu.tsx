@@ -12,10 +12,10 @@ import { formatDisplayDateTime } from "../utils/formatDate.ts";
 import { moveLocalPath } from "../utils/pathOperations.ts";
 import { savePersistentPreferencesNow } from "../utils/persistentPreferences.ts";
 import { flushActiveEditors } from "../utils/editorPersistence.ts";
-import { navigation, notification } from "../utils/helpers.ts";
+import { navigation, notification, themes } from "../utils/helpers.ts";
 import { commitVisibleName, resolveRenamedFolderPhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
 import { PAGES } from "../utils/consts.ts";
-import translations from "../utils/dictionary.ts";
+import { useTranslation } from "../i18n/index.ts";
 import ContextMenu, { MenuItem, MenuSeparator } from "./ContextMenu.tsx";
 import Modal from "./Modal.tsx";
 import MoveItemDialog from "./MoveItemDialog.tsx";
@@ -52,7 +52,8 @@ export default function FolderMenu({ path, archived = false, structural = false,
   structural?: boolean;
   folderArchiveKind?: ArchivedFolderKind | "active";
 }) {
-  const d = translations();
+  const { t } = useTranslation();
+  const { isDay } = themes();
   const { setItem } = useStorage();
   const { goTo } = navigation();
   const [mode, setMode] = useState<DialogMode>(null);
@@ -72,7 +73,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
     const requested = value ?? "";
     const validation = validateVisibleEntryName(requested, "folder");
     if (!validation.ok) {
-      return notification("error", validation.reason ?? d.InvalidName);
+      return notification("error", validation.reason ?? t("validation.invalidName"));
     }
     if (isRoot) {
       commitVisibleName(path, "folder", requested.trim());
@@ -133,7 +134,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
             try {
               await savePersistentPreferencesNow();
             } catch {
-              notification("error", "La carpeta se recuperó, pero no se pudo guardar la expansión del explorador.");
+              notification("error", t("explorer.folderRecoveredOrderWarning"));
             }
           }
         }
@@ -172,7 +173,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
     setBusy(true);
     try {
       if (!(await flushActiveEditors())) {
-        notification("error", "No se pudo guardar la nota abierta");
+        notification("error", t("explorer.cannotSaveOpenNote"));
         return;
       }
       const expected = deleteCounts
@@ -195,10 +196,10 @@ export default function FolderMenu({ path, archived = false, structural = false,
         listingGeneration: state.listingGeneration + 1,
       }));
       setMode(null);
-      notification("success", "Carpeta eliminada permanentemente");
+      notification("success", t("explorer.folderDeletedPermanently"));
     } catch (error) {
       onRecovered();
-      notification("error", `No se pudo completar la eliminación: ${error instanceof Error ? error.message : String(error)}`);
+      notification("error", t("explorer.deleteError", { error: error instanceof Error ? error.message : String(error) }));
     } finally {
       setBusy(false);
     }
@@ -227,41 +228,42 @@ export default function FolderMenu({ path, archived = false, structural = false,
   const hasActionsAfterInfo = canRename || canPersonalize || canMove || canArchive || isArchivedItem;
 
   return <div className="relative ml-auto" onClick={event => event.stopPropagation()}>
-    <ContextMenu label={`Opciones de ${folderName}`} title={`Opciones de ${folderName}`}>
+    <ContextMenu label={t("explorer.optionsFor", { name: folderName })} title={t("explorer.optionsFor", { name: folderName })}>
       {showInfoAction && (
         <>
-          <MenuItem icon={Info} label="Información" onSelect={() => void showInfo()} />
+          <MenuItem icon={Info} label={t("common.info")} onSelect={() => void showInfo()} />
           {hasActionsAfterInfo && <MenuSeparator />}
         </>
       )}
 
       {canRename && <>
-        <MenuItem icon={Pencil} label="Renombrar" onSelect={() => { setMode("rename"); }} />
+        <MenuItem icon={Pencil} label={t("common.rename")} onSelect={() => { setMode("rename"); }} />
         <MenuSeparator />
-        <MenuItem icon={FilePlus} label="Nuevo archivo" onSelect={() => { window.dispatchEvent(new CustomEvent<string>("lyra:create-note-in-folder", { detail: path })); }} />
+        <MenuItem icon={FilePlus} label={t("explorer.newFile")} onSelect={() => { window.dispatchEvent(new CustomEvent<string>("lyra:create-note-in-folder", { detail: path })); }} />
         <MenuSeparator />
-        <MenuItem icon={FolderPlus} label="Nueva subcarpeta" onSelect={() => { window.dispatchEvent(new CustomEvent<string>("lyra:create-subfolder-in-folder", { detail: path })); }} />
+        {/* label="Nueva subcarpeta" */}
+        <MenuItem icon={FolderPlus} label={t("explorer.newSubfolder")} onSelect={() => { window.dispatchEvent(new CustomEvent<string>("lyra:create-subfolder-in-folder", { detail: path })); }} />
         <MenuSeparator />
       </>}
 
       {canPersonalize && <>
-        <MenuItem icon={Paintbrush} label="Personalizar" onSelect={() => { setMode("personalize"); }} />
+        <MenuItem icon={Paintbrush} label={t("explorer.personalize")} onSelect={() => { setMode("personalize"); }} />
         {canMove && <MenuSeparator />}
       </>}
 
       {canMove && <>
-        <MenuItem icon={MoveIcon} label="Mover a…" onSelect={() => { setMode("move"); }} />
+        <MenuItem icon={MoveIcon} label={t("common.moveTo")} onSelect={() => { setMode("move"); }} />
         {canArchive && <MenuSeparator />}
       </>}
 
       {canArchive && <>
-        <MenuItem icon={Archive} label="Archivar" tone="danger" onSelect={() => { setMode("archive"); }} />
+        <MenuItem icon={Archive} label={t("common.archive")} tone="danger" onSelect={() => { setMode("archive"); }} />
       </>}
 
       {isArchivedItem && (
         <MenuItem
           icon={RotateCcw}
-          label="Recuperar"
+          label={t("common.recover")}
           onSelect={() => setMode("restore")}
         />
       )}
@@ -269,7 +271,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
       {isArchivedItem && (
         <>
           <MenuSeparator />
-          <MenuItem icon={Trash2} label="Eliminar" tone="danger" onSelect={() => void prepareDelete()} />
+          <MenuItem icon={Trash2} label={t("common.delete")} tone="danger" onSelect={() => void prepareDelete()} />
         </>
       )}
     </ContextMenu>
@@ -278,11 +280,11 @@ export default function FolderMenu({ path, archived = false, structural = false,
       isOpen={mode === "rename"}
       onClose={() => { if (!busy) setMode(null); }}
       onConfirm={handleRenameConfirm}
-      title={d.RenameFolder}
+      title={t("explorer.renameFolder")}
       hasInput
       initialValue={folderName}
-      confirmText={d.Change}
-      cancelText={d.Cancel}
+      confirmText={t("common.save")}
+      cancelText={t("common.cancel")}
       busy={busy}
       autoSelectInput
     />
@@ -291,10 +293,10 @@ export default function FolderMenu({ path, archived = false, structural = false,
       isOpen={mode === "archive"}
       onClose={() => { if (!busy) setMode(null); }}
       onConfirm={() => void setArchived(true)}
-      title={d.MoveToTrashFolder}
-      description={`"${folderName}" — ${d.ArchiveFolderDescription}`}
-      confirmText={d.Confirm}
-      cancelText={d.Cancel}
+      title={t("explorer.archiveFolderQuestion")}
+      description={`"${folderName}" — ${t("explorer.archiveFolderDescription")}`}
+      confirmText={t("common.confirm")}
+      cancelText={t("common.cancel")}
       variant="danger"
       busy={busy}
     />
@@ -322,10 +324,10 @@ export default function FolderMenu({ path, archived = false, structural = false,
       isOpen={mode === "delete"}
       onClose={() => { if (!busy) setMode(null); }}
       onConfirm={() => void handleDeleteConfirm()}
-      title="Eliminar carpeta"
-      description={deleteCounts ? `Se eliminará permanentemente "${folderName}" con ${deleteCounts.totalFiles} archivo(s) y ${deleteCounts.totalFolders} subcarpeta(s). Esta operación es irreversible.` : `Se eliminará permanentemente "${folderName}". Esta operación es irreversible.`}
-      confirmText={d.Delete}
-      cancelText={d.Cancel}
+      title={t("explorer.deleteFolderTitle")}
+      description={deleteCounts ? t("explorer.deleteFolderWithCounts", { name: folderName, files: deleteCounts.totalFiles, folders: deleteCounts.totalFolders }) : t("explorer.deleteFolderSimple", { name: folderName })}
+      confirmText={t("common.delete")}
+      cancelText={t("common.cancel")}
       variant="danger"
       busy={busy}
     />
@@ -333,22 +335,28 @@ export default function FolderMenu({ path, archived = false, structural = false,
     <InfoModal
       isOpen={mode === "info"}
       onClose={() => setMode(null)}
-      title={d.FolderInfoTitle}
+      title={t("explorer.folderInfoTitle")}
       icon={Info}
       name={isRoot ? undefined : folderName}
     >
       {info ? (
         <div className="flex flex-col gap-y-2 text-xs">
           {isRoot && (
-            <p className="mb-1 rounded-lg border border-sky-500/20 bg-sky-500/10 px-3 py-2 text-[11px] leading-relaxed text-sky-700 dark:text-sky-300">
-              {`El directorio ${folderName} no puede ser eliminado, ya que contiene los archivos sin asignar`}
+            <p
+              className={`mb-1 rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
+                isDay
+                  ? "border-accent/30 bg-accent-subtle text-accent-text"
+                  : "border-accent/30 bg-accent/15 text-accent"
+              }`}
+            >
+              {t("explorer.rootFolderProtected", { name: folderName })}
             </p>
           )}
-          <InfoRow icon={FileText} label="Archivos" value={info.totalFiles} />
-          <InfoRow icon={FileText} label="Subcarpetas" value={info.totalFolders} />
-          <InfoRow icon={HardDrive} label="Tamaño" value={`${info.totalBytes} B`} />
-          <InfoRow icon={Calendar} label="Creada" value={formatDisplayDateTime(info.createdAt)} />
-          <InfoRow icon={Calendar} label="Modificada" value={formatDisplayDateTime(info.modifiedAt)} last />
+          <InfoRow icon={FileText} label={t("explorer.filesLabel")} value={info.totalFiles} />
+          <InfoRow icon={FileText} label={t("explorer.subfoldersLabel")} value={info.totalFolders} />
+          <InfoRow icon={HardDrive} label={t("explorer.sizeLabel")} value={`${info.totalBytes} B`} />
+          <InfoRow icon={Calendar} label={t("explorer.created")} value={formatDisplayDateTime(info.createdAt)} />
+          <InfoRow icon={Calendar} label={t("explorer.modified")} value={formatDisplayDateTime(info.modifiedAt)} last />
         </div>
       ) : null}
     </InfoModal>

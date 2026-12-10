@@ -5,8 +5,10 @@ import { AlertTriangle, CheckCircle2, Cloud, X } from "lucide-react";
 import { useSyncStore } from "../store/syncStore.ts";
 import { configStore } from "../store/configStore.ts";
 import { themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 export default function DriveConnectionModal() {
+  const { t } = useTranslation();
   configStore(state => state.themeTick);
   const { isDay } = themes();
 
@@ -84,7 +86,7 @@ export default function DriveConnectionModal() {
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
     >
       {pendingAccountTransition ? (
         <div className={cardClass}>
@@ -92,14 +94,14 @@ export default function DriveConnectionModal() {
             <div className="flex items-center gap-2.5">
               <Cloud size={20} className="text-sky-500 shrink-0" />
               <h2 className="text-sm font-semibold">
-                Conectar espacio de Google Drive
+                {t("sync.connectionModalTitle")}
               </h2>
             </div>
             <button
               type="button"
               onClick={() => void handleCancelTransition()}
               disabled={busy}
-              aria-label="Cerrar"
+              aria-label={t("common.close")}
               className="p-1 rounded-md opacity-70 hover:opacity-100 cursor-pointer"
             >
               <X size={16} />
@@ -107,10 +109,9 @@ export default function DriveConnectionModal() {
           </div>
 
           <p className={twMerge("text-xs leading-relaxed", subTextClass)}>
-            Has iniciado sesión como{" "}
-            <span className="font-medium">{userEmail ?? "tu cuenta Google"}</span>.
-            Cada cuenta mantiene su propio espacio aislado en tu equipo. Elige cómo
-            quieres iniciar este espacio:
+            {t("sync.signedInAsPrefix")}
+            <span className="font-medium">{userEmail ?? t("sync.yourGoogleAccount")}</span>.
+            {" "}{t("sync.connectionModalBody")}
           </p>
 
           {error && (
@@ -126,7 +127,7 @@ export default function DriveConnectionModal() {
               onClick={() => void handleCompleteLogin(false)}
               className="w-full px-3.5 py-2.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              Usar espacio limpio de esta cuenta
+              {t("sync.useCleanSpace")}
             </button>
             <button
               type="button"
@@ -134,7 +135,7 @@ export default function DriveConnectionModal() {
               onClick={() => void handleCompleteLogin(true)}
               className={secondaryBtnClass}
             >
-              Copiar mis notas locales actuales a esta cuenta
+              {t("sync.copyLocalNotesToAccount")}
             </button>
           </div>
         </div>
@@ -160,7 +161,7 @@ export default function DriveConnectionModal() {
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer disabled:opacity-50"
             >
               <CheckCircle2 size={14} />
-              <span>Entendido</span>
+              <span>{t("common.understood")}</span>
             </button>
           </div>
         </div>

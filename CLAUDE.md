@@ -192,3 +192,8 @@ The repository includes a telemetry and live HUD system for diagnosing cursor, c
 
 **Rust Release Profile:**
 Optimized for size: LTO enabled, panic=abort, opt-level="z", symbols stripped.
+
+## UI Design & Impeccable Workflow
+
+- Product and visual design context live in `PRODUCT.md` and `DESIGN.md`; the `impeccable` skill is installed at `.agent/skills/impeccable/SKILL.md`.
+- For any UI task (`src/pages/*`, `src/components/*`, `src/styles.css`, `tailwind.config.js`), load `impeccable` (`impeccable context`), respect `PRODUCT.md`/`DESIGN.md`, and apply the matching command playbook when appropriate: `audit` (a11y, contrast, theming, `impeccable detect src`), `critique` (UX hierarchy), `polish` (final UI pass with `craft-floor.md`), `harden` (overflow/edge cases), `layout`/`typeset` (spacing/type), `shape` (new UI planning), or `document` (update `DESIGN.md` when tokens/patterns change).

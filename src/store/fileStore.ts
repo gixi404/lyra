@@ -4,6 +4,7 @@ import { getAnimationDuration } from "../utils/motion.ts";
 import { flushEditorDrafts } from "../utils/editorPersistence.ts";
 import { getDraftProtection } from "../utils/draftStore.ts";
 import { useToastStore } from "./toastStore.ts";
+import { t } from "../i18n/index.ts";
 import { logger } from "../utils/logger.ts";
 
 export interface FileItemStats {
@@ -220,7 +221,7 @@ export const fileStore = create<FileStoreState>(set => ({
       try {
         useToastStore.getState().addToast(
           "error",
-          "Cambios sin protección confirmada al cambiar de nota.",
+          t("editor.unprotectedSwitchError"),
         );
       } catch (err) {
         logger.warn("Could not show unprotected-changes toast:", err);

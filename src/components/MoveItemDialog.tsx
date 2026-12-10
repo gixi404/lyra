@@ -16,6 +16,7 @@ import FolderPicker from "./FolderPicker.tsx";
 import { buildFolderTree, getOrderedFolderPaths, getVirtualFolderParent, isUnderVirtualFolder, placeVirtualFolderInOrder, readFolderOrder, ROOT_FOLDER_ID } from "../utils/folderTree.ts";
 import { flattenVisible } from "../utils/flattenExplorer.ts";
 import { isPathInArchivedFolder } from "../utils/archivePathState.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 interface MoveItemDialogProps {
   isOpen: boolean;
@@ -40,6 +41,7 @@ interface MoveItemDialogProps {
 const EMPTY_EXCLUDED: string[] = [];
 
 export default function MoveItemDialog({ isOpen, kind, itemName, onClose, excluded = EMPTY_EXCLUDED, recovery = false, onRecoverInPlace, onCompleted }: MoveItemDialogProps) {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const { setItem } = useStorage();
   const folders = fileStore(state => state.folders);
@@ -59,11 +61,11 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
   const canRecoverInPlace = recovery && !!onRecoverInPlace && !isPathInArchivedFolder(currentDir, archivedFolders);
   const allowRoot = currentDir !== "" || canRecoverInPlace;
   const displayName = isFolder ? displayFolderName(itemName) : displayNoteName(itemName);
-  const topLevelLabel = isFolder && !recovery ? "Primer nivel" : undefined;
+  const topLevelLabel = isFolder && !recovery ? t("explorer.moveDialog.topLevel") : undefined;
   const destinationDisplayName = destination === "" && topLevelLabel ? topLevelLabel : displayFolderName(destination);
   const title = recovery
-    ? `Recuperar ${displayName} en ${destinationDisplayName}`
-    : `Mover ${displayName} a ${destinationDisplayName}`;
+    ? t("explorer.moveDialog.recoverTitle", { name: displayName, destination: destinationDisplayName })
+    : t("explorer.moveDialog.moveTitle", { name: displayName, destination: destinationDisplayName });
 
   const transitions = useTransition(isOpen, {
     from: { opacity: 0, transform: "scale(0.96) translateY(6px)" },
@@ -122,7 +124,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
 
   async function createFolder(parent: string, name: string): Promise<string> {
     const validation = validateVisibleEntryName(name, "folder");
-    if (!validation.ok) throw new Error(validation.reason ?? "El nombre no es válido");
+    if (!validation.ok) throw new Error(validation.reason ?? t("validation.invalidName"));
     const { physicalPath, visibleSegment } = resolveNewFolderPhysicalPath(name, parent);
     await invoke("create_folder", { relativePath: physicalPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
     fileStore.getState().setFolders([...fileStore.getState().folders, physicalPath]);
@@ -188,7 +190,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
           await savePersistentPreferencesNow();
         } catch {
           // El movimiento físico ya finalizó; la expansión visual es preferencia no crítica.
-          notification("error", "El elemento se movió, pero no se pudo guardar la expansión del explorador.");
+          notification("error", t("explorer.moveExpansionWarning"));
         }
       }
       onCompleted?.(target);
@@ -278,7 +280,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
                       type="button"
                       onClick={onClose}
                       disabled={busy}
-                      className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-colors select-none ${
+                      className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-colors select-none outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                         busy
                           ? "opacity-40 cursor-not-allowed text-neutral-400"
                           : isDay
@@ -286,22 +288,18 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
                           : "text-zinc-400 enabled:hover:bg-zinc-800 enabled:hover:text-zinc-200"
                       } disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:shadow-none`}
                     >
-                      Cancelar
+                      {t("common.cancel")}
                     </button>
                     <button
                       type="submit"
                       disabled={busy || (destination === currentDir && !canRecoverInPlace)}
-                      className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-all select-none ${
+                      className={`flex-1 px-4 py-2 text-sm font-semibold rounded-xl transition-all select-none outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 ${
                         busy
-                          ? `${isDay ? "bg-accent text-ink" : "bg-sky-500 text-zinc-950"} opacity-40 cursor-not-allowed shadow-none`
-                          : isDay
-                          ? "bg-accent enabled:hover:bg-accent-hover text-ink shadow-accent/20 active:enabled:scale-95"
-                          : "bg-sky-500 enabled:hover:bg-sky-400 text-zinc-950 font-semibold shadow-sky-500/20 active:enabled:scale-95"
-                      } disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none disabled:active:scale-100 ${
-                        isDay ? "disabled:hover:bg-accent" : "disabled:hover:bg-sky-500"
-                      }`}
+                          ? "bg-accent text-ink opacity-40 cursor-not-allowed shadow-none"
+                          : "bg-accent enabled:hover:bg-accent-hover text-ink shadow-accent/20 active:enabled:scale-95"
+                      } disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none disabled:active:scale-100 disabled:hover:bg-accent`}
                     >
-                      {recovery ? "Recuperar" : "Mover"}
+                      {recovery ? t("common.recover") : t("common.move")}
                     </button>
                   </div>
                 </form>

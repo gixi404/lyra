@@ -31,6 +31,7 @@ import { notification } from "../utils/helpers.ts";
 import { consumeCreatedNoteIntent, getCreatedNoteIntent } from "../utils/createdNoteIntent.ts";
 import { archiveMetadataForReplacement, hasMetadataBinding, refreshMetadataIdentities } from "../utils/metadataIdentity.ts";
 import { initStartupPreferences } from "../utils/persistentPreferences.ts";
+import { t } from "../i18n/index.ts";
 
 function List(): Component {
   const { getFilesWithStats } = useFile(),
@@ -285,11 +286,11 @@ function List(): Component {
       try {
         await recoverPendingLocalMove();
       } catch (error) {
-        if (!disposed) notification("error", `Un movimiento local necesita recuperación: ${String(error)}. Los borradores se conservaron.`);
+        if (!disposed) notification("error", t("explorer.moveRecoveryError", { error: String(error) }));
       }
       if (disposed) return;
       void invoke<string[]>("pending_save_conflicts").then(conflicts => {
-        if (!disposed && conflicts.length > 0) notification("error", "Hay guardados que requieren recuperación. El journal y los temporales se conservaron; las copias visibles se crearán al disponer de espacio y permisos.");
+        if (!disposed && conflicts.length > 0) notification("error", t("explorer.pendingSaveConflicts"));
       }).catch(() => undefined);
       cleanupInit = startLocalFirstListInitialization(
         getFilesWithStats,

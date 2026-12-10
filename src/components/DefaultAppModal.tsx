@@ -6,6 +6,7 @@ import { themes } from "../utils/helpers.ts";
 import { getDefaultAppInstructions } from "../utils/defaultApp.ts";
 import type { Component } from "../utils/types.ts";
 import { twMerge } from "tailwind-merge";
+import { useTranslation } from "../i18n/index.ts";
 
 interface DefaultAppModalProps {
   isOpen: boolean;
@@ -14,6 +15,7 @@ interface DefaultAppModalProps {
 }
 
 export function DefaultAppModal({ isOpen, onClose, os }: DefaultAppModalProps): Component | null {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const instructions = getDefaultAppInstructions(os);
 
@@ -51,7 +53,7 @@ export function DefaultAppModal({ isOpen, onClose, os }: DefaultAppModalProps): 
           role="dialog"
           aria-modal="true"
           aria-labelledby="modal-default-app-title"
-          className="fixed inset-0 z-[99990] flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs select-none"
+          className="fixed inset-0 z-[99990] flex items-center justify-center p-4 bg-black/60 select-none"
           onClick={onClose}
         >
           <animated.div
@@ -85,10 +87,10 @@ export function DefaultAppModal({ isOpen, onClose, os }: DefaultAppModalProps): 
 
               <button
                 type="button"
-                aria-label="Cerrar modal"
+                aria-label={t("common.closeModal")}
                 onClick={onClose}
                 className={twMerge(
-                  "cursor-pointer p-1.5 rounded-lg transition-colors shrink-0",
+                  "cursor-pointer p-1.5 rounded-lg transition-colors shrink-0 outline-none focus-visible:ring-2 focus-visible:ring-accent",
                   isDay
                     ? "text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900"
                     : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
@@ -123,13 +125,13 @@ export function DefaultAppModal({ isOpen, onClose, os }: DefaultAppModalProps): 
                 type="button"
                 onClick={onClose}
                 className={twMerge(
-                  "cursor-pointer px-4 h-9 rounded-lg border text-xs sm:text-sm font-medium transition-colors shadow-xs outline-none",
+                  "cursor-pointer px-4 h-9 rounded-lg border text-xs sm:text-sm font-medium transition-colors shadow-sm outline-none focus-visible:ring-2 focus-visible:ring-accent",
                   isDay
                     ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
                     : "bg-zinc-800 text-zinc-100 border-zinc-700 hover:bg-zinc-700"
                 )}
               >
-                Entendido
+                {t("common.understood")}
               </button>
             </div>
           </animated.div>

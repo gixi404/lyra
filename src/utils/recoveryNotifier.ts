@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@tauri-apps/api/core";
 import { useToastStore } from "../store/toastStore.ts";
+import { t } from "../i18n/index.ts";
 import { fileStore } from "../store/fileStore.ts";
 import { noteLabel } from "./noteName.ts";
 import { logger } from "./logger.ts";
@@ -74,8 +75,8 @@ export function flushRecoveredBatch(): void {
 
   const msg =
     count === 1
-      ? `Se recuperó ${noteLabel(recovered[0])} después de un guardado interrumpido`
-      : `Se recuperaron ${count} notas después de un guardado interrumpido`;
+      ? t("recovery.singleRecovered", { name: noteLabel(recovered[0]) })
+      : t("recovery.multipleRecovered", { count });
 
   // Toast informativo con 7000ms de duración para garantizar visibilidad al usuario
   useToastStore.getState().addToast("info", msg, undefined, 7000);

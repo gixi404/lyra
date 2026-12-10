@@ -1,4 +1,5 @@
 import { type ToastAction, type ToastType, useToastStore } from "../store/toastStore.ts";
+import { t } from "../i18n/index.ts";
 import translations from "./dictionary.ts";
 import usePreferences from "../hooks/usePreferences.ts";
 import { configStore } from "../store/configStore.ts";
@@ -56,26 +57,26 @@ const FORBIDDEN_FILE_NAME_CHARS = ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"
 export interface FileNameValidation { ok: boolean; reason?: string }
 function validateFileName(name: string): FileNameValidation {
   if (!name || name.trim().length === 0) {
-    return { ok: false, reason: "El nombre no puede estar vacío." };
+    return { ok: false, reason: t("validation.fileEmpty") };
   }
   if (name !== name.trim()) {
-    return { ok: false, reason: "El nombre no puede empezar ni terminar con espacios." };
+    return { ok: false, reason: t("validation.fileEdgeSpaces") };
   }
   if ([...name].some(c => c.charCodeAt(0) <= 31)) {
-    return { ok: false, reason: "El nombre contiene caracteres de control no permitidos." };
+    return { ok: false, reason: t("validation.fileControlChars") };
   }
   const forbidden = FORBIDDEN_FILE_NAME_CHARS.filter(c => name.includes(c));
   if (forbidden.length > 0) {
-    return { ok: false, reason: `Carácter(es) no permitido(s): ${forbidden.join(" ")}. No se pueden usar / \\ : * ? " < > | en ningún sistema operativo compatible.` };
+    return { ok: false, reason: t("validation.fileForbiddenChars", { chars: forbidden.join(" ") }) };
   }
   if (/^[ .]|[ .]$/.test(name)) {
-    return { ok: false, reason: "El nombre no puede empezar ni terminar con puntos o espacios." };
+    return { ok: false, reason: t("validation.fileEdgeDotsSpaces") };
   }
   if (len(name) > 60) {
-    return { ok: false, reason: "El nombre es demasiado largo (máximo 60 caracteres)." };
+    return { ok: false, reason: t("validation.fileTooLong") };
   }
   if (isReservedWindowsFileName(name)) {
-    return { ok: false, reason: `"${name.split(".")[0].toUpperCase()}" es un nombre reservado de Windows y no es válido como archivo.` };
+    return { ok: false, reason: t("validation.fileReservedWindows", { name: name.split(".")[0].toUpperCase() }) };
   }
   return { ok: true };
 }
@@ -84,7 +85,7 @@ function validateFileName(name: string): FileNameValidation {
 
 function nameIsValid(name: string): boolean {
   const result = validateFileName(name);
-  if (!result.ok) notification("error", result.reason ?? "El nombre no es válido");
+  if (!result.ok) notification("error", result.reason ?? t("validation.invalidName"));
   return result.ok;
 }
 

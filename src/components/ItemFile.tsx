@@ -10,6 +10,7 @@ import { twMerge } from "tailwind-merge";
 import type { Component, File } from "../utils/types.ts";
 import { getScrollPos, setListScroll } from "../utils/listScroll.ts";
 import { displayNoteLabel, displayNoteName } from "../utils/visibleNames.ts";
+import { t } from "../i18n/index.ts";
 import { getFileDirectory } from "../utils/noteName.ts";
 import { getFolderDividerColor, resolveDividerColor } from "../utils/folderAppearance.ts";
 import { searchStore } from "../store/searchStore.ts";
@@ -57,7 +58,7 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
       setSelectedFile(newSelectedFile);
       goTo(PAGES.file);
     } catch {
-      notification("error", `No se pudo abrir ${displayNoteLabel(fileName)}`);
+      notification("error", t("explorer.cannotOpenNote", { name: displayNoteLabel(fileName) }));
     }
   }
 

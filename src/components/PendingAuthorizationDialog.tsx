@@ -7,6 +7,7 @@ import {
   buildPendingAuthorizationMessages,
   canConfirmAuthorization,
 } from "../utils/pendingAuthorization.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 /**
  * Consentimiento explícito para subir notas locales a una cuenta de Google Drive
@@ -17,6 +18,7 @@ import {
  * notas intactas en el equipo.
  */
 function PendingAuthorizationDialog(): JSX.Element | null {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const request = useSyncStore(state => state.pendingAuthorization);
   const isProcessing = useSyncStore(state => state.isAuthorizingPending);
@@ -84,14 +86,14 @@ function PendingAuthorizationDialog(): JSX.Element | null {
           />
           <div className="min-w-0">
             <h2 id="pending-auth-title" className="text-lg font-semibold tracking-tight">
-              {messages?.title ?? "Gestionar notas locales"}
+              {messages?.title ?? t("sync.pendingAuth.title")}
             </h2>
             <p
               id="pending-auth-description"
               className={`mt-1 text-sm ${isDay ? "text-neutral-600" : "text-zinc-400"}`}
             >
-              <span className="block font-medium">{messages?.destination ?? `Cuenta de destino: ${managementAccountLabel ?? "cuenta actual"}`}</span>
-              <span className="block">{messages?.summary ?? "No hay notas pendientes de autorización"}</span>
+              <span className="block font-medium">{messages?.destination ?? t("sync.pendingAuth.destination", { account: managementAccountLabel ?? t("sync.pendingAuth.currentAccount") })}</span>
+              <span className="block">{messages?.summary ?? t("sync.pendingAuth.noPendingSummary")}</span>
             </p>
           </div>
         </div>
@@ -116,14 +118,14 @@ function PendingAuthorizationDialog(): JSX.Element | null {
 
         {request && <div className="mt-2 flex items-center justify-between text-xs">
           <button type="button" onClick={() => setSelectedIds(allSelected ? [] : request.notes.map(note => note.noteId))} disabled={isProcessing}>
-            {allSelected ? "Deseleccionar todas" : "Seleccionar todas"}
+            {allSelected ? t("sync.pendingAuth.deselectAll") : t("sync.pendingAuth.selectAll")}
           </button>
-          <span>{selectedIds.length} de {request.notes.length} notas seleccionadas</span>
+          <span>{t("sync.pendingAuth.selectedOfTotal", { selected: selectedIds.length, total: request.notes.length })}</span>
         </div>}
 
         {managementNotes && <ul className="mt-3 max-h-28 overflow-y-auto text-xs">
           {managementNotes.filter(note => note.status !== "pending").map(note => <li key={note.noteId}>
-            {note.name}: {note.status === "authorized" ? "vinculada" : note.status === "internal" ? "nota interna excluida" : note.status === "declined" ? "no autorizada" : "bloqueada"}
+            {note.name}: {note.status === "authorized" ? t("sync.pendingAuth.statusAuthorized") : note.status === "internal" ? t("sync.pendingAuth.statusInternal") : note.status === "declined" ? t("sync.pendingAuth.statusDeclined") : t("sync.pendingAuth.statusBlocked")}
           </li>)}
         </ul>}
 
@@ -131,7 +133,7 @@ function PendingAuthorizationDialog(): JSX.Element | null {
           id="pending-auth-warning"
           className={`mt-4 text-sm ${isDay ? "text-neutral-700" : "text-zinc-300"}`}
         >
-          {messages?.warning ?? "Puedes volver a esta pantalla para autorizar notas en otro momento."}
+          {messages?.warning ?? t("sync.pendingAuth.defaultWarning")}
         </p>
 
         {error && (
@@ -158,7 +160,7 @@ function PendingAuthorizationDialog(): JSX.Element | null {
                 : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
             }`}
           >
-              {managementNotes ? "Cerrar" : "Cancelar"}
+              {managementNotes ? t("common.close") : t("common.cancel")}
           </button>
           {request && <button
             type="button"
@@ -170,9 +172,7 @@ function PendingAuthorizationDialog(): JSX.Element | null {
                 : "bg-sky-500 hover:bg-sky-400 text-zinc-950 font-semibold shadow-sky-500/20"
             }`}
           >
-            {`Autorizar ${selectedIds.length} ${
-              selectedIds.length === 1 ? "nota" : "notas"
-            }`}
+            {t("sync.pendingAuth.authorizeCount", { count: selectedIds.length })}
           </button>}
         </div>
       </div>

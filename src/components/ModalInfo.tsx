@@ -15,6 +15,7 @@ import { displayNoteName } from "../utils/visibleNames.ts";
 import type { Component } from "../utils/types.ts";
 import { logger } from "../utils/logger.ts";
 import InfoModal, { InfoRow } from "./InfoModal.tsx";
+import { useTranslation } from "../i18n/index.ts";
 
 interface ModalInfoProps {
   isOpen: boolean;
@@ -23,6 +24,7 @@ interface ModalInfoProps {
 }
 
 function ModalInfo({ isOpen, onClose, fileName }: ModalInfoProps): Component {
+  const { t } = useTranslation();
   const { isDay } = themes();
   const { getFileStats } = useFile();
   const [result, setResult] = useState<{ fileName: string; stats: FileStats | null } | null>(null);
@@ -63,7 +65,7 @@ function ModalInfo({ isOpen, onClose, fileName }: ModalInfoProps): Component {
     <InfoModal
       isOpen={isOpen && !closing && result?.fileName === fileName}
       onClose={close}
-      title="Información del archivo"
+      title={t("explorer.fileInfoTitle")}
       icon={Info}
       name={displayName}
     >
@@ -71,7 +73,7 @@ function ModalInfo({ isOpen, onClose, fileName }: ModalInfoProps): Component {
         <div className="flex flex-col gap-y-2 text-xs">
           <InfoRow
             icon={FileText}
-            label="Extensión"
+            label={t("explorer.fileInfo.extension")}
             value={
               <span
                 className={`font-mono font-medium uppercase px-2 py-0.5 rounded ${
@@ -83,23 +85,23 @@ function ModalInfo({ isOpen, onClose, fileName }: ModalInfoProps): Component {
             }
           />
 
-          <InfoRow icon={HardDrive} label="Peso" value={stats.sizeFormatted} />
+          <InfoRow icon={HardDrive} label={t("explorer.fileInfo.size")} value={stats.sizeFormatted} />
 
-          <InfoRow icon={Clock} label="Tiempo de lectura" value={stats.readingTime} />
+          <InfoRow icon={Clock} label={t("explorer.fileInfo.readingTime")} value={stats.readingTime} />
 
-          <InfoRow icon={Type} label="Cantidad de palabras" value={stats.wordCount} />
+          <InfoRow icon={Type} label={t("explorer.fileInfo.wordCount")} value={stats.wordCount} />
 
-          <InfoRow icon={Hash} label="Cantidad de caracteres" value={stats.charCount} />
+          <InfoRow icon={Hash} label={t("explorer.fileInfo.charCount")} value={stats.charCount} />
 
-          <InfoRow icon={AlignLeft} label="Cantidad de párrafos" value={stats.paragraphCount} />
+          <InfoRow icon={AlignLeft} label={t("explorer.fileInfo.paragraphCount")} value={stats.paragraphCount} />
 
-          <InfoRow icon={Calendar} label="Última edición" value={stats.modifiedAt} />
+          <InfoRow icon={Calendar} label={t("explorer.fileInfo.lastModified")} value={stats.modifiedAt} />
 
-          <InfoRow icon={Calendar} label="Fecha de creación" value={stats.createdAt} last />
+          <InfoRow icon={Calendar} label={t("explorer.fileInfo.createdAt")} value={stats.createdAt} last />
         </div>
       ) : (
         <div className="py-4 text-center text-xs text-rose-500">
-          No se pudo obtener la información.
+          {t("explorer.fileInfo.infoUnavailable")}
         </div>
       )}
     </InfoModal>

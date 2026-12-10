@@ -7,11 +7,13 @@ import type { Component } from "../utils/types.ts";
 import { memo, type MouseEvent } from "react";
 import { getScrollPos, setListScroll } from "../utils/listScroll.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 let activeThemeAnim: Animation | null = null;
 
 function DefaultHeader(): Component {
-  const { isDay } = themes(),
+  const { t } = useTranslation(),
+    { isDay } = themes(),
     { goTo } = navigation(),
     { setItem } = useStorage(),
     toggleThemeTick = configStore(state => state.toggleThemeTick),
@@ -165,6 +167,12 @@ function DefaultHeader(): Component {
     }
   }
 
+  const headerBtnClass = `p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+    isDay
+      ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
+      : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
+  }`;
+
   return (
     <>
       {/* Botones de acción / volver a la izquierda */}
@@ -183,13 +191,9 @@ function DefaultHeader(): Component {
               snapshotScrollState("DefaultHeader.backFromFile.click");
               goTo(PAGES.list);
             }}
-            className={`p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer ${
-              isDay
-                ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-                : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
-            }`}
-            aria-label="Volver a la lista"
-            title="Volver a la lista"
+            className={headerBtnClass}
+            aria-label={t("nav.backToList")}
+            title={t("nav.backToList")}
           >
             <ArrowLeftIcon size={18} />
           </button>
@@ -200,13 +204,9 @@ function DefaultHeader(): Component {
             <button
               type="button"
               onClick={handleSettingsClick}
-              className={`p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer ${
-                isDay
-                  ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-                  : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
-              }`}
-              aria-label="Volver a la lista"
-              title="Volver a la lista"
+              className={headerBtnClass}
+              aria-label={t("nav.backToList")}
+              title={t("nav.backToList")}
             >
               <ArrowLeftIcon size={18} />
             </button>
@@ -214,13 +214,9 @@ function DefaultHeader(): Component {
             <button
               type="button"
               onClick={cycleTheme}
-              className={`p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer ${
-                isDay
-                  ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-                  : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
-              }`}
-              aria-label="Cambiar tema"
-              title="Cambiar tema"
+              className={headerBtnClass}
+              aria-label={t("nav.toggleTheme")}
+              title={t("nav.toggleTheme")}
             >
               {isDay ? <Sun size={18} /> : <Moon size={18} />}
             </button>
@@ -236,13 +232,9 @@ function DefaultHeader(): Component {
                   setListScroll(getScrollPos(), "paper");
                   setPaperIsOpen(false);
                 }}
-                className={`p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer ${
-                  isDay
-                    ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-                    : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
-                }`}
-                aria-label="Volver a documentos"
-                title="Volver a documentos"
+                className={headerBtnClass}
+                aria-label={t("nav.backToDocuments")}
+                title={t("nav.backToDocuments")}
               >
                 <ArrowLeftIcon size={18} />
               </button>
@@ -250,13 +242,9 @@ function DefaultHeader(): Component {
               <button
                 type="button"
                 onClick={handleSettingsClick}
-                className={`p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer ${
-                  isDay
-                    ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-                    : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
-                }`}
-                aria-label="Configuración"
-                title="Configuración"
+                className={headerBtnClass}
+                aria-label={t("nav.settings")}
+                title={t("nav.settings")}
               >
                 <Settings size={18} />
               </button>
@@ -265,13 +253,9 @@ function DefaultHeader(): Component {
             <button
               type="button"
               onClick={cycleTheme}
-              className={`p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer ${
-                isDay
-                  ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-                  : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800"
-              }`}
-              aria-label="Cambiar tema"
-              title="Cambiar tema"
+              className={headerBtnClass}
+              aria-label={t("nav.toggleTheme")}
+              title={t("nav.toggleTheme")}
             >
               {isDay ? <Sun size={18} /> : <Moon size={18} />}
             </button>

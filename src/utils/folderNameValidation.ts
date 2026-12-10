@@ -1,4 +1,4 @@
-import translations from "./dictionary.ts";
+import { t } from "../i18n/index.ts";
 import { isReservedWindowsFileName } from "./noteName.ts";
 
 const FORBIDDEN_FOLDER_NAME_CHARS = ["\\", "/", ":", "*", "?", "\"", "<", ">", "|"];
@@ -9,27 +9,26 @@ export interface FolderNameValidation {
 }
 
 export function validateFolderName(name: string): FolderNameValidation {
-  const d = translations();
   if (!name || name.trim().length === 0) {
-    return { ok: false, reason: d.FolderNameEmpty ?? "El nombre de la carpeta no puede estar vacío." };
+    return { ok: false, reason: t("validation.folderEmpty") };
   }
   if (name !== name.trim()) {
-    return { ok: false, reason: d.FolderNameEdgeSpaces ?? "El nombre de la carpeta no puede empezar ni terminar con espacios." };
+    return { ok: false, reason: t("validation.folderEdgeSpaces") };
   }
   if ([...name].some(c => c.charCodeAt(0) <= 31)) {
-    return { ok: false, reason: d.FolderNameControlChars ?? "El nombre de la carpeta contiene caracteres de control no permitidos." };
+    return { ok: false, reason: t("validation.folderControlChars") };
   }
   if (FORBIDDEN_FOLDER_NAME_CHARS.some(c => name.includes(c))) {
-    return { ok: false, reason: d.FolderNameInvalidChars ?? "El nombre de la carpeta contiene caracteres no permitidos." };
+    return { ok: false, reason: t("validation.folderInvalidChars") };
   }
   if (/^[ .]|[ .]$/.test(name)) {
-    return { ok: false, reason: d.FolderNameEdgeDotsSpaces ?? "El nombre de la carpeta no puede empezar ni terminar con puntos o espacios." };
+    return { ok: false, reason: t("validation.folderEdgeDotsSpaces") };
   }
   if (name.length > 60) {
-    return { ok: false, reason: d.FolderNameTooLong ?? "El nombre de la carpeta es demasiado largo (máximo 60 caracteres)." };
+    return { ok: false, reason: t("validation.folderTooLong") };
   }
   if (isReservedWindowsFileName(name)) {
-    return { ok: false, reason: d.FolderNameReservedWindows ?? "Ese nombre está reservado por Windows y no se puede usar." };
+    return { ok: false, reason: t("validation.folderReservedWindows") };
   }
   return { ok: true };
 }

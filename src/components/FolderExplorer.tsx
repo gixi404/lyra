@@ -17,6 +17,7 @@ import { moveLocalPath } from "../utils/pathOperations.ts";
 import { persistOrderAfterPhysicalMove } from "../utils/persistAfterPhysicalMove.ts";
 import { getFileBaseName, getFileDirectory } from "../utils/noteName.ts";
 import { notification } from "../utils/helpers.ts";
+import { t } from "../i18n/index.ts";
 import { fileStore } from "../store/fileStore.ts";
 import { configStore } from "../store/configStore.ts";
 import { searchStore } from "../store/searchStore.ts";
@@ -164,7 +165,7 @@ function SortableFileRow({ row, group, index, children, enabled, reducedMotion, 
     <motion.div ref={ref} layout={folderLayout && !reducedMotion ? "position" : false}
       transition={{ layout: { duration: 0.16, ease: EASING } }} data-explorer-row-id={row.id} data-explorer-row-kind="file" data-explorer-path={row.path}
       data-open={row.open ? "1" : "0"} role="listitem"
-      className={`relative outline-none focus:outline-none focus-visible:outline-none ${enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
+      className={`relative outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:rounded-md ${enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
       style={{ opacity: isDragging ? 0.28 : isDropping ? 0 : 1, touchAction: enabled ? "none" : undefined }}>
       {children}
     </motion.div>
@@ -190,7 +191,7 @@ function SortableFolderRow({ row, group, index, children, enabled, reducedMotion
       transition={{ layout: { duration: 0.16, ease: EASING } }} data-explorer-row-id={row.id} data-explorer-row-kind="folder"
       data-explorer-path={row.path} data-folder-path={row.path} data-folder-drop-zone={dropZone} data-open={row.open ? "1" : "0"}
       role="listitem"
-      className={`relative outline-none transition-colors duration-200 motion-reduce:transition-none ${dropZone === "inside" || (isDropTarget && !folderLayout) ? "rounded-md bg-sky-500/10" : explorerRowHoverClass(isDay)} ${enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
+      className={`relative outline-none transition-colors duration-200 motion-reduce:transition-none ${dropZone === "inside" || (isDropTarget && !folderLayout) ? "rounded-md bg-accent/15" : explorerRowHoverClass(isDay)} ${enabled ? "cursor-grab active:cursor-grabbing" : ""}`}
       style={{ opacity: isDragging ? 0.28 : isDropping ? 0 : 1, touchAction: enabled ? "none" : undefined }}>
       {children}
     </motion.div>
@@ -1116,7 +1117,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     return (
       <div className={`flex items-center ${listExitTransition} ${exiting ? listExitCollapsed : listExitVisible}`}>
         <button type="button" data-folder-drag-handle="" onClick={() => toggle(displayPath)} aria-expanded={selfOpen} disabled={exiting}
-          className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-sm font-medium outline-none focus:outline-none focus-visible:outline-none"
+          className="flex min-w-0 flex-1 items-center gap-2 py-3 text-left text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:rounded-md"
           style={{ paddingLeft: depth * 20, transition: (folderDrag || droppingRowId !== null) && !noAnim ? "padding-left 190ms cubic-bezier(0.2, 0.8, 0.2, 1)" : undefined }}>
           <motion.span initial={false} animate={{ rotate: selfOpen ? 90 : 0 }} transition={heightTransition}
             style={iconColor ? { color: iconColor } : undefined} className="flex items-center">
@@ -1436,7 +1437,7 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
           && (listing.files.includes(destinationPath) || listing.folders.includes(destinationPath))) {
           restoreDraggedNode();
           dropPlacementRef.current = row.path;
-          notification("error", "El destino ya existe");
+          notification("error", t("explorer.destinationAlreadyExists"));
           handleDragEndCleanup(null, true);
           return;
         }

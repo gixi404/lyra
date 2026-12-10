@@ -6,6 +6,8 @@
  * Autorizar notas es una decisión explícita: nada aquí autoriza por sí solo.
  */
 
+import { t } from "../i18n/index.ts";
+
 export interface PendingAuthorizationRequest {
   accountKey: string;
   accountEmail?: string | null;
@@ -38,7 +40,7 @@ export function summarizeNotes(notes: string[], max: number = MAX_LISTED_NOTES):
   if (notes.length === 0) return "";
   if (notes.length <= max) return notes.join(", ");
   const rest = notes.length - max;
-  return `${notes.slice(0, max).join(", ")} y ${rest} ${rest === 1 ? "nota más" : "notas más"}`;
+  return t("sync.pendingAuth.moreNotes", { head: notes.slice(0, max).join(", "), count: rest });
 }
 
 export function buildPendingAuthorizationMessages(
@@ -46,15 +48,17 @@ export function buildPendingAuthorizationMessages(
 ): PendingAuthorizationMessages {
   const label = accountLabel(request);
   const count = request.noteCount;
-  const noun = count === 1 ? "nota" : "notas";
-  const verb = count === 1 ? "está" : "están";
-  const determiner = count === 1 ? "esta" : "estas";
+  const isSingle = count === 1;
 
   return {
-    title: "Autorizar notas en Google Drive",
-    destination: `Cuenta de destino: ${label}`,
-    summary: `${count} ${noun} de este equipo no ${verb} autorizadas para esa cuenta`,
-    warning: `Si autorizas, el contenido de ${determiner} ${noun} se subirá a ${label}. Las notas futuras no se autorizan automáticamente`,
+    title: t("sync.pendingAuth.requestTitle"),
+    destination: t("sync.pendingAuth.destination", { account: label }),
+    summary: isSingle
+      ? t("sync.pendingAuth.requestSummarySingle", { count })
+      : t("sync.pendingAuth.requestSummaryPlural", { count }),
+    warning: isSingle
+      ? t("sync.pendingAuth.requestWarningSingle", { account: label })
+      : t("sync.pendingAuth.requestWarningPlural", { account: label }),
   };
 }
 

@@ -1,17 +1,62 @@
-import { useRef, useEffect, useCallback, useState, useMemo, memo } from "react";
-import type { CSSProperties, ChangeEvent } from "react";
+import { useRef, useEffect, useLayoutEffect, useCallback, useState, useMemo, memo } from "react";
+import type {
+  CSSProperties,
+  ChangeEvent,
+  KeyboardEvent as ReactKeyboardEvent,
+  MouseEvent as ReactMouseEvent,
+} from "react";
+import { readText as readClipboardText, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { twMerge } from "tailwind-merge";
 import usePreferences from "../hooks/usePreferences.ts";
+import { useSpellcheck } from "../hooks/useSpellcheck.ts";
+import { useVoiceDictation } from "../hooks/useVoiceDictation.ts";
 import useStorage from "../hooks/useStorage.ts";
 import SearchReplaceModal, { type SearchState } from "./SearchReplaceModal.tsx";
+import SpellcheckPopover, { type SpellcheckPopoverState } from "./SpellcheckPopover.tsx";
+import EditorToolsPopover from "./EditorToolsPopover.tsx";
+import { useToastStore } from "../store/toastStore.ts";
+import {
+  computeDictationRangeReplacement,
+  getVoiceErrorI18nKey,
+  isVoiceToggleShortcut,
+  type DictationAnchor,
+} from "../utils/voiceDictation.ts";
 import { editorDebug } from "../utils/editorDebug.ts";
 import { navigation, themes } from "../utils/helpers.ts";
 import { isMarkdownFile } from "../utils/noteName.ts";
+import {
+  buildParagraphSegments,
+  findSpellErrorAtOffset,
+  replaceAllExactWordOccurrences,
+  countExactWordOccurrences,
+  type SpellError,
+} from "../utils/spellcheck.ts";
 import { PAGES } from "../utils/consts.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
 import { isTextInsertionChange, prefersReducedMotion, spawnCaretParticles } from "../utils/caretParticles.ts";
 import MarkdownPreview from "./MarkdownPreview.tsx";
+import { useTranslation } from "../i18n/index.ts";
 import type { Component } from "../utils/types.ts";
+
+async function writeSystemClipboard(text: string): Promise<void> {
+  try {
+    await writeClipboardText(text);
+    return;
+  } catch {}
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text).catch(() => {});
+  }
+}
+
+async function readSystemClipboard(): Promise<string> {
+  try {
+    return await readClipboardText();
+  } catch {}
+  if (navigator.clipboard?.readText) {
+    return await navigator.clipboard.readText().catch(() => "");
+  }
+  return "";
+}
 
 interface TinyEditorProps {
   content: string;
@@ -73,6 +118,7 @@ function TinyEditor({
   readOnly = false,
   fileName,
 }: TinyEditorProps): Component {
+  const { t } = useTranslation();
   const isMarkdown = isMarkdownFile(fileName);
   const [viewMode, setViewMode] = useState<"text" | "preview">("text");
   const isPreview = isMarkdown && viewMode === "preview";
@@ -94,6 +140,8 @@ function TinyEditor({
     contentRef = useRef<string>(content),
     rafIdRef = useRef<number | null>(null),
     caretRafRef = useRef<number | null>(null),
+    suppressKeepCaretCenteredRef = useRef<boolean>(false),
+    spellPopoverRequestRef = useRef<number>(0),
     scrollThumbRef = useRef<HTMLDivElement | null>(null),
     scrollTrackRef = useRef<HTMLDivElement | null>(null),
     targetScrollTopRef = useRef<number>(0),
@@ -103,7 +151,7 @@ function TinyEditor({
     dragStartScrollTopRef = useRef<number>(0),
     { goTo } = navigation(),
     { isDay } = themes(),
-    { myFontSize, myAlign, mySpacing, myParagraphFocus, myFontValue, myScrollSpeed, myCaretParticles } = usePreferences(),
+    { myFontSize, myAlign, mySpacing, myParagraphFocus, myFontValue, myScrollSpeed, myCaretParticles, mySpellcheckMode } = usePreferences(),
     [fontSizeOverride, setFontSizeOverride] = useState<string | null>(null),
     fontSize: string = fontSizeOverride ?? myFontSize(),
     fontClass: string = myFontValue(),
@@ -112,13 +160,29 @@ function TinyEditor({
     isParagraphFocus: boolean = myParagraphFocus(),
     isCaretParticlesEnabled: boolean = myCaretParticles(),
     scrollSpeed: number = myScrollSpeed(),
+    spellcheckMode = mySpellcheckMode(),
     [{ startIdx, endIdx }, setActiveParaRange] = useState<{
       startIdx: number;
       endIdx: number;
     }>({ startIdx: 0, endIdx: 0 }),
     [isSearchOpen, setIsSearchOpen] = useState<boolean>(false),
     [searchState, setSearchState] = useState<SearchState | null>(null),
+    [spellcheckPopover, setSpellcheckPopover] = useState<SpellcheckPopoverState | null>(null),
     [isCaretHiddenWhileTyping, setIsCaretHiddenWhileTyping] = useState<boolean>(false);
+
+  const {
+    isSpellcheckActive,
+    spellErrors,
+    addToPersonalDictionary,
+    ignoreThisOccurrence,
+    ignoreAllOccurrences,
+    getSuggestions,
+  } = useSpellcheck({
+    content,
+    fileName,
+    mode: spellcheckMode,
+    disabled: readOnly || isPreview,
+  });
 
   contentRef.current = content;
 
@@ -179,64 +243,57 @@ function TinyEditor({
   const renderParagraphContent = useCallback(
     (p: string, paraStartChar: number) => {
       if (!p) return "";
-      if (!searchState || !searchState.query || searchState.matchIndices.length === 0) {
-        return p;
-      }
 
-      const { query, matchIndices, currentIndex } = searchState;
-      const queryLen = query.length;
-      const paraEndChar = paraStartChar + p.length;
+      const searchInput =
+        searchState && searchState.query && searchState.matchIndices.length > 0
+          ? {
+              queryLength: searchState.query.length,
+              matchIndices: searchState.matchIndices,
+              currentIndex: searchState.currentIndex,
+            }
+          : null;
 
-      const matchesInPara: { startInPara: number; endInPara: number; isActive: boolean }[] = [];
+      const segments = buildParagraphSegments(
+        p,
+        paraStartChar,
+        searchInput,
+        isSpellcheckActive ? spellErrors : []
+      );
 
-      for (let mIdx = 0; mIdx < matchIndices.length; mIdx++) {
-        const matchStart = matchIndices[mIdx];
-        const matchEnd = matchStart + queryLen;
+      if (!segments) return p;
 
-        if (matchStart >= paraStartChar && matchStart < paraEndChar) {
-          matchesInPara.push({
-            startInPara: matchStart - paraStartChar,
-            endInPara: Math.min(p.length, matchEnd - paraStartChar),
-            isActive: mIdx === currentIndex,
-          });
-        }
-      }
-
-      if (matchesInPara.length === 0) return p;
-
-      const elements: React.ReactNode[] = [];
-      let lastIdx = 0;
-
-      matchesInPara.forEach((m, idx) => {
-        if (m.startInPara > lastIdx) {
-          elements.push(p.substring(lastIdx, m.startInPara));
+      return segments.map((seg, idx) => {
+        if (!seg.search && !seg.spellError) {
+          return seg.text;
         }
 
-        const matchText = p.substring(m.startInPara, m.endInPara);
-        const activeClass = m.isActive
-          ? isDay
-            ? "bg-accent text-ink rounded-xs"
-            : "bg-sky-400 text-slate-950 rounded-xs"
-          : isDay
-            ? "bg-accent-subtle text-accent-text rounded-xs"
-            : "bg-sky-500/30 text-sky-200 rounded-xs";
+        const searchClass =
+          seg.search === "active"
+            ? "bg-accent text-ink rounded-sm"
+            : seg.search === "inactive"
+              ? isDay
+                ? "bg-accent-subtle text-accent-text rounded-sm"
+                : "bg-accent/25 text-accent rounded-sm"
+              : "";
 
-        elements.push(
-          <mark key={idx} className={`${activeClass} inline`}>
-            {matchText}
-          </mark>
+        const spellClass = seg.spellError ? "editor-spell-error" : "";
+
+        if (seg.search) {
+          return (
+            <mark key={idx} className={twMerge(searchClass, spellClass, "inline")}>
+              {seg.text}
+            </mark>
+          );
+        }
+
+        return (
+          <span key={idx} className={spellClass}>
+            {seg.text}
+          </span>
         );
-
-        lastIdx = m.endInPara;
       });
-
-      if (lastIdx < p.length) {
-        elements.push(p.substring(lastIdx));
-      }
-
-      return elements;
     },
-    [isDay, searchState]
+    [isDay, searchState, isSpellcheckActive, spellErrors]
   );
 
   const updateScrollThumb = useCallback(() => {
@@ -274,11 +331,19 @@ function TinyEditor({
     if (textarea.scrollLeft !== 0) {
       textarea.scrollLeft = 0;
     }
+    if (display.scrollLeft !== textarea.scrollLeft) {
+      display.scrollLeft = textarea.scrollLeft;
+    }
     if (display.scrollTop !== textarea.scrollTop) {
       display.scrollTop = textarea.scrollTop;
     }
     updateScrollThumb();
   }, [updateScrollThumb]);
+
+  useLayoutEffect(() => {
+    if (isPreview) return;
+    syncScrollPos();
+  }, [content, fontSize, fontClass, textAlign, letterSpacing, isSpellcheckActive, isPreview, syncScrollPos]);
 
   useEffect(() => {
     updateScrollThumb();
@@ -444,6 +509,9 @@ function TinyEditor({
   );
 
   const keepCaretCentered = useCallback(() => {
+    if (suppressKeepCaretCenteredRef.current) {
+      return;
+    }
     if (caretRafRef.current !== null) {
       cancelAnimationFrame(caretRafRef.current);
     }
@@ -670,7 +738,17 @@ function TinyEditor({
     };
   }, []);
 
+  const dictationAnchorRef = useRef<DictationAnchor | null>(null);
+  const isDictationMutatingRef = useRef<boolean>(false);
+  const handleToggleDictationRef = useRef<() => Promise<void> | void>(() => {});
+
   const handleInteraction = useCallback(() => {
+    if (!isDictationMutatingRef.current && dictationAnchorRef.current !== null) {
+      if (textareaRef.current) {
+        lastSnapshotRef.current.content = textareaRef.current.value;
+      }
+      dictationAnchorRef.current = null;
+    }
     updateCaretState();
     if (!isTypingWordRef.current && textareaRef.current) {
       lastSnapshotRef.current.caretPos = textareaRef.current.selectionStart;
@@ -700,9 +778,12 @@ function TinyEditor({
     markTyping();
   }, [markTyping]);
 
-  const handleKeyUp = useCallback(() => {
+  const handleKeyUp = useCallback((e?: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     markTyping();
     updateCaretState();
+    if (e && (e.ctrlKey || e.metaKey)) {
+      return;
+    }
     keepCaretCentered();
   }, [markTyping, updateCaretState, keepCaretCentered]);
 
@@ -843,6 +924,330 @@ function TinyEditor({
     });
   }, [onContentChange, syncScrollPos, keepCaretCentered, stopSmoothScroll]);
 
+  const getCaretScreenCoords = useCallback((position: number): { x: number; y: number } => {
+    const textarea = textareaRef.current;
+    if (!textarea) return { x: 40, y: 80 };
+
+    const rect = textarea.getBoundingClientRect();
+    const style = window.getComputedStyle(textarea);
+    const lineHeight =
+      parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.9;
+
+    let mirror = mirrorRef.current;
+    if (!mirror) {
+      mirror = document.createElement("div");
+      mirror.style.position = "absolute";
+      mirror.style.top = "-9999px";
+      mirror.style.left = "-9999px";
+      mirror.style.visibility = "hidden";
+      mirror.style.pointerEvents = "none";
+      document.body.appendChild(mirror);
+      mirrorRef.current = mirror;
+    }
+
+    mirror.style.whiteSpace = "pre-wrap";
+    mirror.style.wordBreak = "break-word";
+    mirror.style.overflowWrap = "break-word";
+    mirror.style.fontVariantLigatures = "none";
+    mirror.style.fontFeatureSettings = '"liga" 0, "clig" 0, "calt" 0';
+    mirror.style.boxSizing = "border-box";
+    mirror.style.width = `${textarea.clientWidth}px`;
+    mirror.style.fontFamily = style.fontFamily;
+    mirror.style.fontSize = style.fontSize;
+    mirror.style.lineHeight = style.lineHeight;
+    mirror.style.letterSpacing = style.letterSpacing;
+    mirror.style.textAlign = style.textAlign;
+    mirror.style.paddingLeft = style.paddingLeft;
+    mirror.style.paddingRight = style.paddingRight;
+    mirror.style.paddingTop = style.paddingTop;
+    mirror.style.paddingBottom = style.paddingBottom;
+
+    mirror.textContent = textarea.value.substring(0, position);
+    const span = document.createElement("span");
+    span.textContent = "\u200B";
+    mirror.appendChild(span);
+
+    const x = rect.left + span.offsetLeft - textarea.scrollLeft;
+    const y = rect.top + span.offsetTop - textarea.scrollTop + lineHeight + 4;
+    return { x, y };
+  }, []);
+
+  const preserveScrollAfterPaste = useCallback(
+    (savedScrollTop: number, savedScrollLeft: number) => {
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) {
+          suppressKeepCaretCenteredRef.current = false;
+          return;
+        }
+
+        const position = textarea.selectionEnd ?? textarea.selectionStart ?? 0;
+        const style = window.getComputedStyle(textarea);
+        const lineHeight =
+          parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.9;
+
+        let mirror = mirrorRef.current;
+        if (!mirror) {
+          mirror = document.createElement("div");
+          mirror.style.position = "absolute";
+          mirror.style.top = "-9999px";
+          mirror.style.left = "-9999px";
+          mirror.style.visibility = "hidden";
+          mirror.style.pointerEvents = "none";
+          document.body.appendChild(mirror);
+          mirrorRef.current = mirror;
+        }
+
+        mirror.style.whiteSpace = "pre-wrap";
+        mirror.style.wordBreak = "break-word";
+        mirror.style.overflowWrap = "break-word";
+        mirror.style.fontVariantLigatures = "none";
+        mirror.style.fontFeatureSettings = '"liga" 0, "clig" 0, "calt" 0';
+        mirror.style.boxSizing = "border-box";
+        mirror.style.width = `${textarea.clientWidth}px`;
+        mirror.style.fontFamily = style.fontFamily;
+        mirror.style.fontSize = style.fontSize;
+        mirror.style.lineHeight = style.lineHeight;
+        mirror.style.letterSpacing = style.letterSpacing;
+        mirror.style.textAlign = style.textAlign;
+        mirror.style.paddingLeft = style.paddingLeft;
+        mirror.style.paddingRight = style.paddingRight;
+        mirror.style.paddingTop = style.paddingTop;
+        mirror.style.paddingBottom = style.paddingBottom;
+
+        mirror.textContent = textarea.value.substring(0, position);
+        const caretSpan = document.createElement("span");
+        caretSpan.textContent = "|";
+        mirror.appendChild(caretSpan);
+
+        const caretTop = caretSpan.offsetTop;
+        const viewportTop = savedScrollTop;
+        const viewportBottom = savedScrollTop + textarea.clientHeight;
+        const isInsideViewport =
+          caretTop >= viewportTop && caretTop + lineHeight <= viewportBottom;
+
+        let nextScrollTop = savedScrollTop;
+        if (!isInsideViewport) {
+          if (caretTop < viewportTop) {
+            nextScrollTop = Math.max(0, caretTop - 16);
+          } else {
+            nextScrollTop = Math.max(
+              0,
+              caretTop + lineHeight - textarea.clientHeight + 16
+            );
+          }
+        }
+
+        stopSmoothScroll();
+        targetScrollTopRef.current = nextScrollTop;
+        textarea.scrollTop = nextScrollTop;
+        textarea.scrollLeft = savedScrollLeft;
+        syncScrollPos();
+        suppressKeepCaretCenteredRef.current = false;
+      });
+    },
+    [stopSmoothScroll, syncScrollPos]
+  );
+
+  /** Restaura exactamente el scroll tras una mutación programática (sin recentrar el cursor). */
+  const restoreScrollExact = useCallback(
+    (savedScrollTop: number, savedScrollLeft: number) => {
+      const restore = (): void => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        stopSmoothScroll();
+        targetScrollTopRef.current = savedScrollTop;
+        textarea.scrollTop = savedScrollTop;
+        textarea.scrollLeft = savedScrollLeft;
+        syncScrollPos();
+        if (displayRef.current) displayRef.current.scrollTop = savedScrollTop;
+      };
+      restore();
+      requestAnimationFrame(() => {
+        restore();
+        requestAnimationFrame(() => {
+          restore();
+          suppressKeepCaretCenteredRef.current = false;
+        });
+      });
+    },
+    [stopSmoothScroll, syncScrollPos]
+  );
+
+  const applyFullTextWithUndo = useCallback(
+    (nextVal: string, targetCaret: number) => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      const currentVal = textarea.value;
+      const safeCaret = Math.max(0, Math.min(targetCaret, nextVal.length));
+      const savedScrollTop = textarea.scrollTop;
+      const savedScrollLeft = textarea.scrollLeft;
+      suppressKeepCaretCenteredRef.current = true;
+
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(0, currentVal.length);
+
+      let inserted: boolean;
+      try {
+        inserted = document.execCommand("insertText", false, nextVal);
+      } catch {
+        inserted = false;
+      }
+
+      if (!inserted || textarea.value !== nextVal) {
+        undoStackRef.current.push({
+          content: currentVal,
+          caretPos: textarea.selectionStart,
+          scrollTop: textarea.scrollTop,
+        });
+        if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        lastSnapshotRef.current = {
+          content: nextVal,
+          caretPos: safeCaret,
+          scrollTop: textarea.scrollTop,
+        };
+        onContentChange(nextVal);
+      }
+
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (!el) return;
+        el.focus({ preventScroll: true });
+        el.setSelectionRange(safeCaret, safeCaret);
+      });
+      restoreScrollExact(savedScrollTop, savedScrollLeft);
+    },
+    [onContentChange, restoreScrollExact]
+  );
+
+  const getActiveClipboardRange = useCallback((): { start: number; end: number } | null => {
+    const textarea = textareaRef.current;
+    if (!textarea) return null;
+    const selStart = textarea.selectionStart ?? 0;
+    const selEnd = textarea.selectionEnd ?? 0;
+    if (selStart !== selEnd) {
+      return { start: selStart, end: selEnd };
+    }
+    const err = spellcheckPopover?.error;
+    if (err && textarea.value.slice(err.start, err.end) === err.word) {
+      return { start: err.start, end: err.end };
+    }
+    return null;
+  }, [spellcheckPopover]);
+
+  const handleClipboardCopy = useCallback(() => {
+    const textarea = textareaRef.current;
+    const range = getActiveClipboardRange();
+    if (!textarea || !range) return;
+    const selected = textarea.value.slice(range.start, range.end);
+    void writeSystemClipboard(selected);
+  }, [getActiveClipboardRange]);
+
+  const handleClipboardCut = useCallback(() => {
+    const textarea = textareaRef.current;
+    const range = getActiveClipboardRange();
+    if (!textarea || readOnly || !range) return;
+
+    const selected = textarea.value.slice(range.start, range.end);
+    void writeSystemClipboard(selected);
+
+    const savedScrollTop = textarea.scrollTop;
+    const savedScrollLeft = textarea.scrollLeft;
+    suppressKeepCaretCenteredRef.current = true;
+    textarea.focus({ preventScroll: true });
+    textarea.setSelectionRange(range.start, range.end);
+
+    let cutOk: boolean;
+    try {
+      cutOk = document.execCommand("insertText", false, "");
+    } catch {
+      cutOk = false;
+    }
+    if (!cutOk) {
+      const currentVal = textarea.value;
+      const nextVal = currentVal.slice(0, range.start) + currentVal.slice(range.end);
+      applyFullTextWithUndo(nextVal, range.start);
+    }
+    preserveScrollAfterPaste(savedScrollTop, savedScrollLeft);
+  }, [readOnly, getActiveClipboardRange, applyFullTextWithUndo, preserveScrollAfterPaste]);
+
+  const handleClipboardPaste = useCallback(() => {
+    const textarea = textareaRef.current;
+    if (!textarea || readOnly) return;
+
+    const savedScrollTop = textarea.scrollTop;
+    const savedScrollLeft = textarea.scrollLeft;
+
+    void readSystemClipboard().then(clipText => {
+      if (!clipText) return;
+      const el = textareaRef.current;
+      if (!el) return;
+      const start = el.selectionStart ?? 0;
+      const end = el.selectionEnd ?? 0;
+
+      suppressKeepCaretCenteredRef.current = true;
+      el.focus({ preventScroll: true });
+      el.setSelectionRange(start, end);
+
+      let pasted: boolean;
+      try {
+        pasted = document.execCommand("insertText", false, clipText);
+      } catch {
+        pasted = false;
+      }
+      if (!pasted) {
+        const currentVal = el.value;
+        const nextVal = currentVal.slice(0, start) + clipText + currentVal.slice(end);
+        applyFullTextWithUndo(nextVal, start + clipText.length);
+      }
+      preserveScrollAfterPaste(savedScrollTop, savedScrollLeft);
+    });
+  }, [readOnly, applyFullTextWithUndo, preserveScrollAfterPaste]);
+
+  const openSpellcheckPopover = useCallback(
+    (
+      matchedError: SpellError | null,
+      x: number,
+      y: number,
+      openedViaKeyboard = false
+    ) => {
+      const textarea = textareaRef.current;
+      const hasSelection = Boolean(
+        textarea && textarea.selectionStart !== textarea.selectionEnd
+      );
+      const occurrenceCount =
+        matchedError && textarea
+          ? countExactWordOccurrences(textarea.value, matchedError.word)
+          : 0;
+      const requestId = ++spellPopoverRequestRef.current;
+      const show = (suggestions: string[]): void => {
+        setSpellcheckPopover({
+          error: matchedError,
+          x,
+          y,
+          suggestions,
+          loading: false,
+          occurrenceCount,
+          hasSelection,
+          openedViaKeyboard,
+        });
+      };
+
+      if (!matchedError) {
+        show([]);
+        return;
+      }
+
+      // Se monta una sola vez con la lista definitiva de sugerencias (sin saltos verticales).
+      void getSuggestions(matchedError.word).then(suggestions => {
+        if (requestId !== spellPopoverRequestRef.current) return;
+        show(suggestions);
+      });
+    },
+    [getSuggestions]
+  );
+
   useEffect(() => {
     const handleShortcutsKeyDown = (e: KeyboardEvent): void => {
       const target = e.target as HTMLElement | null;
@@ -855,6 +1260,14 @@ function TinyEditor({
       }
 
       if (e.key === "Escape") {
+        if (spellcheckPopover) {
+          e.preventDefault();
+          setSpellcheckPopover(null);
+          requestAnimationFrame(() => {
+            textareaRef.current?.focus({ preventScroll: true });
+          });
+          return;
+        }
         if (isSearchOpen) {
           setIsSearchOpen(false);
           return;
@@ -872,8 +1285,54 @@ function TinyEditor({
         return;
       }
 
+      const isSpellShortcut =
+        (e.altKey && !e.ctrlKey && !e.metaKey && e.key === "Enter") ||
+        ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === ".");
+      if (isSpellShortcut && isSpellcheckActive && !readOnly && !isPreview) {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        const offset = textarea.selectionStart ?? 0;
+        const matchedError = findSpellErrorAtOffset(spellErrors, offset);
+        if (!matchedError) return;
+        e.preventDefault();
+        const coords = getCaretScreenCoords(matchedError.start);
+        openSpellcheckPopover(matchedError, coords.x, coords.y, true);
+        return;
+      }
+
       const isCmdOrCtrl = e.ctrlKey || e.metaKey;
       if (!isCmdOrCtrl) return;
+
+      if (!readOnly && !isPreview && isVoiceToggleShortcut(e)) {
+        e.preventDefault();
+        void handleToggleDictationRef.current();
+        return;
+      }
+
+      const keyLower = e.key.toLowerCase();
+      if (!e.altKey && !isPreview && target === textareaRef.current) {
+        if (keyLower === "c" || e.code === "KeyC") {
+          const textarea = textareaRef.current;
+          if (textarea && textarea.selectionStart !== textarea.selectionEnd) {
+            e.preventDefault();
+            handleClipboardCopy();
+          }
+          return;
+        }
+        if ((keyLower === "x" || e.code === "KeyX") && !readOnly) {
+          const textarea = textareaRef.current;
+          if (textarea && textarea.selectionStart !== textarea.selectionEnd) {
+            e.preventDefault();
+            handleClipboardCut();
+          }
+          return;
+        }
+        if ((keyLower === "v" || e.code === "KeyV") && !readOnly) {
+          e.preventDefault();
+          handleClipboardPaste();
+          return;
+        }
+      }
 
       if (e.key === "z" || e.key === "Z") {
         if (e.shiftKey) {
@@ -922,10 +1381,30 @@ function TinyEditor({
     return () => {
       window.removeEventListener("keydown", handleShortcutsKeyDown);
     };
-  }, [fontSize, setItem, handleUndo, handleRedo, isSearchOpen, isPreview, goTo]);
+  }, [
+    fontSize,
+    setItem,
+    handleUndo,
+    handleRedo,
+    isSearchOpen,
+    isPreview,
+    goTo,
+    spellcheckPopover,
+    isSpellcheckActive,
+    readOnly,
+    spellErrors,
+    getCaretScreenCoords,
+    openSpellcheckPopover,
+    handleClipboardCopy,
+    handleClipboardCut,
+    handleClipboardPaste,
+  ]);
 
   const handleChange = useCallback(
     (e: ChangeEvent<HTMLTextAreaElement>): void => {
+      if (!isDictationMutatingRef.current && dictationAnchorRef.current !== null) {
+        dictationAnchorRef.current = null;
+      }
       const newVal = e.target.value;
       const textarea = e.target;
       const caretPos = textarea.selectionStart || 0;
@@ -1011,13 +1490,362 @@ function TinyEditor({
         pendingParticlesRef.current = true;
       }
       updateCaretState();
-      keepCaretCentered();
+      if (!suppressKeepCaretCenteredRef.current) {
+        keepCaretCentered();
+      }
     },
     [content, onContentChange, markTyping, isCaretParticlesEnabled, updateCaretState, keepCaretCentered]
   );
 
   const isSearchActive = searchState !== null && searchState.query.trim().length > 0;
-  const needsDisplayLayer = isParagraphFocus || isSearchActive;
+  const needsDisplayLayer = isParagraphFocus || isSearchActive || isSpellcheckActive;
+
+  const getOffsetFromDisplayPoint = useCallback((clientX: number, clientY: number): number | null => {
+    const textarea = textareaRef.current;
+    const display = displayRef.current;
+    if (!textarea || !display) return null;
+
+    const prevTextareaPE = textarea.style.pointerEvents;
+    const prevDisplayPE = display.style.pointerEvents;
+    textarea.style.pointerEvents = "none";
+    display.style.pointerEvents = "auto";
+
+    let targetNode: Node | null = null;
+    let targetOffset = 0;
+
+    try {
+      const docWithCaret = document as Document & {
+        caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+      };
+      if (typeof docWithCaret.caretPositionFromPoint === "function") {
+        const pos = docWithCaret.caretPositionFromPoint(clientX, clientY);
+        if (pos) {
+          targetNode = pos.offsetNode;
+          targetOffset = pos.offset;
+        }
+      } else if (typeof document.caretRangeFromPoint === "function") {
+        const range = document.caretRangeFromPoint(clientX, clientY);
+        if (range) {
+          targetNode = range.startContainer;
+          targetOffset = range.startOffset;
+        }
+      }
+    } finally {
+      textarea.style.pointerEvents = prevTextareaPE;
+      display.style.pointerEvents = prevDisplayPE;
+    }
+
+    if (!targetNode || !display.contains(targetNode)) return null;
+
+    let charCount = 0;
+    const walker = document.createTreeWalker(display, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      const textVal = node.textContent ?? "";
+      const cleanLen = textVal.replace(/\u200B/g, "").length;
+      if (node === targetNode) {
+        const prefixClean = textVal.slice(0, targetOffset).replace(/\u200B/g, "").length;
+        return charCount + prefixClean;
+      }
+      charCount += cleanLen;
+      node = walker.nextNode();
+    }
+
+    return null;
+  }, []);
+
+  const handleCloseSpellcheckPopover = useCallback(() => {
+    spellPopoverRequestRef.current += 1;
+    setSpellcheckPopover(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const handleTextareaContextMenu = useCallback(
+    (e: ReactMouseEvent<HTMLTextAreaElement>) => {
+      if (isPreview) return;
+      e.preventDefault();
+
+      const textarea = textareaRef.current;
+      const pointOffset = getOffsetFromDisplayPoint(e.clientX, e.clientY);
+      const offset = pointOffset ?? textarea?.selectionStart ?? 0;
+      const matchedError =
+        isSpellcheckActive && !readOnly && spellErrors.length > 0
+          ? findSpellErrorAtOffset(spellErrors, offset)
+          : null;
+
+      openSpellcheckPopover(matchedError, e.clientX, e.clientY, false);
+    },
+    [
+      isPreview,
+      isSpellcheckActive,
+      readOnly,
+      spellErrors,
+      getOffsetFromDisplayPoint,
+      openSpellcheckPopover,
+    ]
+  );
+
+  const handleSelectSpellSuggestion = useCallback(
+    (error: SpellError, suggestion: string) => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+
+      const currentVal = textarea.value;
+      if (currentVal.slice(error.start, error.end) !== error.word) {
+        return;
+      }
+
+      const savedScrollTop = textarea.scrollTop;
+      const savedScrollLeft = textarea.scrollLeft;
+      suppressKeepCaretCenteredRef.current = true;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(error.start, error.end);
+
+      let inserted: boolean;
+      try {
+        inserted = document.execCommand("insertText", false, suggestion);
+      } catch {
+        inserted = false;
+      }
+
+      if (!inserted || textarea.value.slice(error.start, error.start + suggestion.length) !== suggestion) {
+        const nextVal =
+          currentVal.slice(0, error.start) + suggestion + currentVal.slice(error.end);
+        const newCaret = error.start + suggestion.length;
+        undoStackRef.current.push({
+          content: currentVal,
+          caretPos: textarea.selectionStart,
+          scrollTop: textarea.scrollTop,
+        });
+        if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        lastSnapshotRef.current = {
+          content: nextVal,
+          caretPos: newCaret,
+          scrollTop: textarea.scrollTop,
+        };
+        onContentChange(nextVal);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(newCaret, newCaret);
+        });
+      }
+      restoreScrollExact(savedScrollTop, savedScrollLeft);
+    },
+    [onContentChange, restoreScrollExact]
+  );
+
+  const handleReplaceAllSpellOccurrences = useCallback(
+    (error: SpellError, suggestion: string) => {
+      const textarea = textareaRef.current;
+      if (!textarea) return;
+      const prevCaret = textarea.selectionStart ?? error.start;
+      const { nextText, count } = replaceAllExactWordOccurrences(
+        textarea.value,
+        error.word,
+        suggestion
+      );
+      if (count === 0) return;
+      applyFullTextWithUndo(nextText, prevCaret);
+    },
+    [applyFullTextWithUndo]
+  );
+
+  const handleVoicePartialText = useCallback(
+    (rawText: string) => {
+      const textarea = textareaRef.current;
+      if (!textarea || readOnly) return;
+
+      const currentVal = textarea.value;
+      const selStart = textarea.selectionStart ?? currentVal.length;
+      const selEnd = textarea.selectionEnd ?? selStart;
+      const edit = computeDictationRangeReplacement(
+        currentVal,
+        dictationAnchorRef.current,
+        selStart,
+        selEnd,
+        rawText
+      );
+      if (!edit) return;
+
+      const savedScrollTop = textarea.scrollTop;
+      const savedScrollLeft = textarea.scrollLeft;
+      suppressKeepCaretCenteredRef.current = true;
+      isDictationMutatingRef.current = true;
+      dictationAnchorRef.current = edit.nextAnchor;
+
+      onContentChange(edit.nextText);
+
+      requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(edit.caretPos, edit.caretPos);
+          updateCaretState();
+        }
+        isDictationMutatingRef.current = false;
+      });
+      preserveScrollAfterPaste(savedScrollTop, savedScrollLeft);
+    },
+    [onContentChange, preserveScrollAfterPaste, readOnly, updateCaretState]
+  );
+
+  const handleVoiceFinalText = useCallback(
+    (rawText: string) => {
+      const textarea = textareaRef.current;
+      if (!textarea || readOnly) return;
+
+      const currentVal = textarea.value;
+      const selStart = textarea.selectionStart ?? currentVal.length;
+      const selEnd = textarea.selectionEnd ?? selStart;
+      const anchor = dictationAnchorRef.current;
+      const edit = computeDictationRangeReplacement(
+        currentVal,
+        anchor,
+        selStart,
+        selEnd,
+        rawText
+      );
+      dictationAnchorRef.current = null;
+      if (!edit) return;
+
+      const savedScrollTop = textarea.scrollTop;
+      const savedScrollLeft = textarea.scrollLeft;
+      suppressKeepCaretCenteredRef.current = true;
+      isDictationMutatingRef.current = true;
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(edit.replaceStart, edit.replaceEnd);
+
+      let inserted: boolean;
+      try {
+        inserted = document.execCommand("insertText", false, edit.insertedText);
+      } catch {
+        inserted = false;
+      }
+
+      if (
+        !inserted ||
+        textarea.value.slice(edit.replaceStart, edit.caretPos) !== edit.insertedText
+      ) {
+        const preDictationVal = anchor
+          ? currentVal.slice(0, anchor.start) + currentVal.slice(anchor.end)
+          : currentVal;
+        undoStackRef.current.push({
+          content: preDictationVal,
+          caretPos: edit.replaceStart,
+          scrollTop: savedScrollTop,
+        });
+        if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        lastSnapshotRef.current = {
+          content: edit.nextText,
+          caretPos: edit.caretPos,
+          scrollTop: savedScrollTop,
+        };
+        onContentChange(edit.nextText);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(edit.caretPos, edit.caretPos);
+          updateCaretState();
+        });
+      }
+      isDictationMutatingRef.current = false;
+      preserveScrollAfterPaste(savedScrollTop, savedScrollLeft);
+    },
+    [onContentChange, preserveScrollAfterPaste, readOnly, updateCaretState]
+  );
+
+  const handleVoiceError = useCallback(
+    (code: string | null) => {
+      dictationAnchorRef.current = null;
+      useToastStore.getState().addToast("error", t(getVoiceErrorI18nKey(code)));
+    },
+    [t]
+  );
+
+  const {
+    lang: voiceLang,
+    setLang: setVoiceLang,
+    models: voiceModels,
+    loadingModels: loadingVoiceModels,
+    dictationState,
+    downloadProgress: voiceDownloadProgress,
+    startDictation,
+    stopDictation,
+    downloadModel: downloadVoiceModel,
+  } = useVoiceDictation({
+    onPartialText: handleVoicePartialText,
+    onFinalText: handleVoiceFinalText,
+    onError: handleVoiceError,
+  });
+
+  const [isToolsPopoverOpen, setIsToolsPopoverOpen] = useState<boolean>(false);
+
+  const handleStopDictation = useCallback(async () => {
+    if (dictationAnchorRef.current !== null && textareaRef.current) {
+      lastSnapshotRef.current.content = textareaRef.current.value;
+    }
+    dictationAnchorRef.current = null;
+    await stopDictation();
+  }, [stopDictation]);
+
+  const handleToggleDictation = useCallback(async () => {
+    if (readOnly || isPreview || loadingVoiceModels || voiceModels.length === 0) {
+      return;
+    }
+    if (dictationState === "listening") {
+      await handleStopDictation();
+      return;
+    }
+    const currentModel = voiceModels.find(m => m.lang === voiceLang);
+    if (!currentModel?.installed) {
+      setIsToolsPopoverOpen(true);
+      return;
+    }
+    await startDictation(voiceLang);
+  }, [
+    dictationState,
+    handleStopDictation,
+    isPreview,
+    loadingVoiceModels,
+    readOnly,
+    startDictation,
+    voiceLang,
+    voiceModels,
+  ]);
+
+  const handleRestoreEditorFocus = useCallback(() => {
+    if (!isPreview) {
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus({ preventScroll: true });
+      });
+    }
+  }, [isPreview]);
+
+  useEffect(() => {
+    handleToggleDictationRef.current = handleToggleDictation;
+  }, [handleToggleDictation]);
+
+  const dictationStateRef = useRef(dictationState);
+  useEffect(() => {
+    dictationStateRef.current = dictationState;
+  }, [dictationState]);
+
+  // Detener dictado si el usuario cambia de nota, entra en solo lectura o desmonta el editor.
+  useEffect(() => {
+    return () => {
+      dictationAnchorRef.current = null;
+      if (dictationStateRef.current === "listening") {
+        void stopDictation();
+      }
+    };
+  }, [fileName, readOnly, stopDictation]);
 
   const editorStyles = useMemo(
     () => `
@@ -1061,6 +1889,13 @@ function TinyEditor({
       .editor-para-inactive {
         color: ${isDay ? "rgba(31, 41, 55, 0.28) !important" : "rgba(229, 231, 235, 0.28) !important"};
       }
+      .editor-spell-error {
+        text-decoration-line: underline;
+        text-decoration-style: wavy;
+        text-decoration-color: ${isDay ? "rgba(225, 29, 72, 0.72)" : "rgba(251, 113, 133, 0.75)"};
+        text-decoration-thickness: 1.25px;
+        text-underline-offset: 3px;
+      }
 
       .editor-textarea {
         -webkit-appearance: none !important;
@@ -1101,6 +1936,26 @@ function TinyEditor({
         onContentChange={onContentChange}
         textareaRef={textareaRef}
         onSearchStateChange={setSearchState}
+      />
+
+      <SpellcheckPopover
+        state={spellcheckPopover}
+        isDay={isDay}
+        onClose={handleCloseSpellcheckPopover}
+        onSelectSuggestion={handleSelectSpellSuggestion}
+        onReplaceAllOccurrences={handleReplaceAllSpellOccurrences}
+        onAddToDictionary={word => {
+          void addToPersonalDictionary(word);
+        }}
+        onIgnoreThisOccurrence={error => {
+          void ignoreThisOccurrence(error);
+        }}
+        onIgnoreAllOccurrences={word => {
+          void ignoreAllOccurrences(word);
+        }}
+        onCut={handleClipboardCut}
+        onCopy={handleClipboardCopy}
+        onPaste={handleClipboardPaste}
       />
 
       {/* Capa de fondo para el modo foco por párrafo o búsqueda (Réplica continua 1:1) */}
@@ -1194,9 +2049,11 @@ function TinyEditor({
             e.key === "ArrowUp" ||
             e.key === "ArrowDown" ||
             e.key === "Backspace" ||
+            e.key === "Enter" ||
             isSpaceInMiddle;
           if (isShowCaretKey) {
-            keepCaretVisibleRef.current = e.key === "Backspace" || isSpaceInMiddle;
+            keepCaretVisibleRef.current =
+              e.key === "Backspace" || e.key === "Enter" || isSpaceInMiddle;
             if (caretHideTimerRef.current !== null) {
               clearTimeout(caretHideTimerRef.current);
               caretHideTimerRef.current = null;
@@ -1205,7 +2062,7 @@ function TinyEditor({
           } else {
             keepCaretVisibleRef.current = false;
             const isEditingKey =
-              (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === "Delete" || e.key === "Enter" || e.key === "Tab")) ||
+              (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key.length === 1 || e.key === "Delete" || e.key === "Tab")) ||
               ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v");
             if (isEditingKey) {
               setIsCaretHiddenWhileTyping(true);
@@ -1255,7 +2112,16 @@ function TinyEditor({
         }}
         onFocus={handleInteractionWithDebug}
         onScroll={syncScrollPos}
-        spellCheck
+        onPaste={() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          suppressKeepCaretCenteredRef.current = true;
+          preserveScrollAfterPaste(el.scrollTop, el.scrollLeft);
+        }}
+        onContextMenu={handleTextareaContextMenu}
+        spellCheck={false}
+        autoCorrect="off"
+        autoCapitalize="off"
         className={twMerge(
           "editor-textarea block h-screen w-full resize-none bg-transparent focus:outline-none overflow-x-hidden overflow-y-scroll relative z-10",
           needsDisplayLayer && "editor-textarea-transparent",
@@ -1302,56 +2168,6 @@ function TinyEditor({
         className="pointer-events-none absolute inset-0 z-20 overflow-hidden"
       />
 
-      {isMarkdown && (
-        <div
-          role="tablist"
-          aria-label="Modo de visualización Markdown"
-          className={twMerge(
-            "auto-hide-ui fixed top-4 right-8 z-30 inline-flex items-center rounded-full p-0.5 border backdrop-blur-sm text-xs transition-opacity",
-            isDay
-              ? "bg-white/85 border-gray-200 text-gray-600 shadow-sm"
-              : "bg-zinc-900/85 border-zinc-700/80 text-zinc-400 shadow-sm"
-          )}
-        >
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === "text"}
-            onClick={() => handleViewModeChange("text")}
-            className={twMerge(
-              "px-3 py-1 rounded-full font-medium transition-colors cursor-pointer",
-              viewMode === "text"
-                ? isDay
-                  ? "bg-gray-900 text-white"
-                  : "bg-zinc-100 text-zinc-900"
-                : isDay
-                  ? "hover:text-gray-900"
-                  : "hover:text-zinc-100"
-            )}
-          >
-            Texto
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={viewMode === "preview"}
-            onClick={() => handleViewModeChange("preview")}
-            className={twMerge(
-              "px-3 py-1 rounded-full font-medium transition-colors cursor-pointer",
-              viewMode === "preview"
-                ? isDay
-                  ? "bg-gray-900 text-white"
-                  : "bg-zinc-100 text-zinc-900"
-                : isDay
-                  ? "hover:text-gray-900"
-                  : "hover:text-zinc-100"
-            )}
-          >
-            Vista previa
-          </button>
-        </div>
-      )}
-
       {isPreview && (
         <MarkdownPreview
           content={content}
@@ -1375,6 +2191,27 @@ function TinyEditor({
           onThumbPointerUp={handleThumbPointerUp}
         />
       )}
+
+      <EditorToolsPopover
+        isDay={isDay}
+        isOpen={isToolsPopoverOpen}
+        onOpenChange={setIsToolsPopoverOpen}
+        onRestoreFocus={handleRestoreEditorFocus}
+        isMarkdown={isMarkdown}
+        viewMode={viewMode}
+        onViewModeChange={handleViewModeChange}
+        showVoiceSection={!readOnly && !isPreview && (loadingVoiceModels || voiceModels.length > 0)}
+        lang={voiceLang}
+        onChangeLang={setVoiceLang}
+        models={voiceModels}
+        loadingModels={loadingVoiceModels}
+        dictationState={dictationState}
+        downloadProgress={voiceDownloadProgress}
+        onToggleDictation={handleToggleDictation}
+        onStartDictation={startDictation}
+        onStopDictation={handleStopDictation}
+        onDownloadModel={downloadVoiceModel}
+      />
     </div>
   );
 }

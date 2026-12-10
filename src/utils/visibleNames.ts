@@ -369,14 +369,20 @@ export function normalizeVisibleFileSegment(visibleInput: string, physicalSegmen
 }
 
 
+import { t } from "../i18n/index.ts";
+
 export type NoteSuccessAction = "archived" | "recovered" | "deleted" | "renamed";
 
 export function displayNoteSuccessMessage(fileName: string, action: NoteSuccessAction): string {
-  const verbs: Record<NoteSuccessAction, string> = {
-    archived: "archivó",
-    recovered: "recuperó",
-    deleted: "eliminó",
-    renamed: "renombró",
-  };
-  return `${displayNoteLabel(fileName)} se ${verbs[action]}`;
+  const name = displayNoteLabel(fileName);
+  switch (action) {
+    case "archived":
+      return t("explorer.noteSuccess.archived", { name });
+    case "recovered":
+      return t("explorer.noteSuccess.recovered", { name });
+    case "deleted":
+      return t("explorer.noteSuccess.deleted", { name });
+    case "renamed":
+      return t("explorer.noteSuccess.renamed", { name });
+  }
 }

@@ -1,7 +1,7 @@
 import { exists, mkdir, readTextFile, writeTextFile } from "@tauri-apps/plugin-fs";
 import { join } from "@tauri-apps/api/path";
 import { BASE_DIRECTORY, MAIN_FOLDER } from "./consts.ts";
-import { configStore } from "../store/configStore.ts";
+import { configStore, normalizeAppLanguage } from "../store/configStore.ts";
 import { getActiveWorkspaceFolder, workspaceStore } from "../store/workspaceStore.ts";
 import { logger } from "./logger.ts";
 
@@ -46,10 +46,12 @@ export const GLOBAL_PERSISTENT_KEYS = [
   "last-modified",
   "paragraph-focus",
   "language",
+  "app-language",
   "lyra_theme_migrated_v2",
   "scroll-speed",
   "show-file-extension",
   "caret-particles",
+  "spellcheck-mode",
 ] as const;
 
 export const WORKSPACE_PERSISTENT_KEYS = [
@@ -105,6 +107,7 @@ export interface PreferencesData {
   metadataIdentityHistory?: string;
   paper?: string[];
   language?: string;
+  "app-language"?: string;
   lyra_initialized?: string | boolean;
   lyra_theme_migrated_v2?: string | boolean;
   welcome_dismissed?: string | boolean;
@@ -112,6 +115,7 @@ export interface PreferencesData {
   "scroll-speed"?: string | number;
   "show-file-extension"?: string | boolean;
   "caret-particles"?: string | boolean;
+  "spellcheck-mode"?: string;
   initialized?: boolean;
   updatedAt?: number;
 }
@@ -207,6 +211,9 @@ async function loadGlobalPreferencesFromDisk(): Promise<void> {
         window.localStorage.setItem(key, String(val));
       }
     }
+    configStore
+      .getState()
+      .setLanguage(normalizeAppLanguage(window.localStorage.getItem("app-language")));
     if (recovered) {
       await writeJsonWithBackup(
         globalPath,

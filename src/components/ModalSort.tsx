@@ -5,6 +5,7 @@ import { SlidersHorizontal, X, Check } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import { searchStore, type SortOptionId } from "../store/searchStore.ts";
 import { themes } from "../utils/helpers.ts";
+import { useTranslation } from "../i18n/index.ts";
 import type { Component } from "../utils/types.ts";
 
 interface ModalSortProps {
@@ -12,17 +13,17 @@ interface ModalSortProps {
   onClose: () => void;
 }
 
-const SORT_OPTIONS: { id: SortOptionId; label: string }[] = [
-  { id: "mtime", label: "Última edición" },
-  { id: "az", label: "A-Z" },
-  { id: "za", label: "Z-A" },
-  { id: "recent", label: "Más reciente" },
-  { id: "oldest", label: "Más antiguo" },
-  { id: "random", label: "Aleatorio" },
-];
-
 function ModalSort({ isOpen, onClose }: ModalSortProps): Component | null {
+  const { t } = useTranslation();
   const { isDay } = themes();
+  const SORT_OPTIONS: { id: SortOptionId; label: string }[] = [
+    { id: "mtime", label: t("explorer.sort.mtime") },
+    { id: "az", label: t("explorer.sort.az") },
+    { id: "za", label: t("explorer.sort.za") },
+    { id: "recent", label: t("explorer.sort.recent") },
+    { id: "oldest", label: t("explorer.sort.oldest") },
+    { id: "random", label: t("explorer.sort.random") },
+  ];
   const { sortOption, setSortOption } = searchStore(
     useShallow(state => ({
       sortOption: (state.sortOption || state.sortOptions?.[0] || "mtime") as SortOptionId,
@@ -84,7 +85,7 @@ function ModalSort({ isOpen, onClose }: ModalSortProps): Component | null {
           createPortal(
             <animated.div
               style={{ opacity: styles.opacity }}
-              className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs"
+              className="fixed inset-0 z-[9999] flex items-center justify-center p-4 bg-black/70"
               onMouseDown={handleBackdropEvent}
               onMouseUp={handleBackdropEvent}
               onClick={handleBackdropClick}
@@ -107,16 +108,16 @@ function ModalSort({ isOpen, onClose }: ModalSortProps): Component | null {
                   }`}
                 >
                   <div className="flex items-center gap-x-2.5">
-                    <SlidersHorizontal className={`w-5 h-5 ${isDay ? "text-accent-text" : "text-sky-400"}`} />
+                    <SlidersHorizontal className={`w-5 h-5 ${isDay ? "text-accent-text" : "text-accent"}`} />
                     <h3 className="text-base font-semibold tracking-tight">
-                      Ordenar archivos
+                      {t("explorer.sortFiles")}
                     </h3>
                   </div>
                   <button
                     type="button"
                     onClick={onClose}
-                    aria-label="Cerrar"
-                    className={`p-1 rounded-lg transition-colors cursor-pointer ${
+                    aria-label={t("common.close")}
+                    className={`p-1 rounded-lg transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                       isDay
                         ? "text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100"
                         : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
@@ -136,11 +137,11 @@ function ModalSort({ isOpen, onClose }: ModalSortProps): Component | null {
                         onClick={() => {
                           setSortOption(opt.id);
                         }}
-                        className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer select-none ${
+                        className={`flex items-center justify-between px-3 py-2.5 rounded-xl border text-sm font-medium transition-colors cursor-pointer select-none outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                           isChecked
                             ? isDay
                               ? "bg-accent-subtle/80 border-accent/30 text-ink"
-                              : "bg-sky-500/10 border-sky-500/30 text-sky-200"
+                              : "bg-accent/15 border-accent/40 text-accent"
                             : isDay
                               ? "bg-neutral-50/60 border-neutral-200/80 text-neutral-700 hover:bg-neutral-100"
                               : "bg-zinc-800/40 border-zinc-800 text-zinc-300 hover:bg-zinc-800/80"
@@ -150,9 +151,7 @@ function ModalSort({ isOpen, onClose }: ModalSortProps): Component | null {
                         <div
                           className={`w-4 h-4 rounded border flex items-center justify-center transition-colors ${
                             isChecked
-                              ? isDay
-                                ? "bg-accent border-accent text-ink"
-                                : "bg-sky-500 border-sky-500 text-black"
+                              ? "bg-accent border-accent text-ink"
                               : isDay
                                 ? "border-neutral-300 bg-white"
                                 : "border-zinc-600 bg-zinc-800"

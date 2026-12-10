@@ -4,7 +4,7 @@ import { animated, useTransition } from "@react-spring/web";
 import { ChevronDown } from "lucide-react";
 import { themes } from "../utils/helpers.ts";
 import { SUPPORTED_NOTE_EXTENSIONS } from "../utils/noteName.ts";
-import translations from "../utils/dictionary.ts";
+import { useTranslation } from "../i18n/index.ts";
 import FolderPicker from "./FolderPicker.tsx";
 
 export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", onClose, onCreate, onCreateFolder }: {
@@ -15,12 +15,14 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
   onCreate: (name: string, folder: string) => void;
   onCreateFolder: (parent: string, name: string) => Promise<string>;
 }) {
-  const d = translations();
+  const { t } = useTranslation();
   const { isDay } = themes();
   const [name, setName] = useState("");
   const [extensionMode, setExtensionMode] = useState<".txt" | ".md" | "other">(".txt");
   const [isExtMenuOpen, setIsExtMenuOpen] = useState(false);
   const [customExtension, setCustomExtension] = useState("");
+  // Extensión no soportada ya avisada tras pulsar «Crear»; el segundo clic confirma la creación.
+  const [warnedExtension, setWarnedExtension] = useState<string | null>(null);
   const [folder, setFolder] = useState(initialFolder);
   const inputRef = useRef<HTMLInputElement>(null);
   const extMenuRef = useRef<HTMLDivElement>(null);
@@ -115,6 +117,10 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
     if (e.target !== e.currentTarget) return;
     const rawName = name.trim();
     if (!rawName || !isCustomExtValid) return;
+    if (isUnsupportedCustomExt && warnedExtension !== resolvedExtension.toLowerCase()) {
+      setWarnedExtension(resolvedExtension.toLowerCase());
+      return;
+    }
     const finalName = rawName.toLowerCase().endsWith(resolvedExtension.toLowerCase())
       ? rawName
       : `${rawName}${resolvedExtension}`;
@@ -147,11 +153,12 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
               onMouseUp={handleBackdropEvent}
               onClick={handleBackdropClick}
             >
+              {/* aria-label={d.NewNote} */}
               <animated.div
                 style={{ transform: styles.transform }}
                 role="dialog"
                 aria-modal="true"
-                aria-label={d.NewNote}
+                aria-label={t("explorer.newNote")}
                 className={`w-[420px] max-w-[92vw] p-6 rounded-2xl shadow-2xl border select-none ${
                   isDay
                     ? "bg-white border-neutral-200 text-neutral-900"
@@ -166,7 +173,7 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                     className="block text-sm mb-2"
                     htmlFor="new-note-name"
                   >
-                    Nombre del nuevo archivo
+                    {t("explorer.createNoteDialog.newFileNameLabel")}
                   </label>
                   <div className="flex items-center gap-2">
                     <input
@@ -174,26 +181,29 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                       ref={inputRef}
                       autoFocus
                       type="text"
+                      spellCheck={false}
+                      autoCorrect="off"
+                      autoCapitalize="off"
                       value={name}
                       onChange={e => setName(e.target.value)}
-                      placeholder="¿Cómo se llama la obra maestra?"
+                      placeholder={t("explorer.createNoteDialog.placeholder")}
                       className={`flex-1 min-w-0 px-4 py-2.5 text-sm rounded-xl border outline-none transition-all ${
                         isDay
                           ? "bg-neutral-50 border-neutral-300 text-neutral-900 focus:border-accent focus:bg-white focus:ring-2 focus:ring-accent/20"
-                          : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-sky-500 focus:bg-zinc-800 focus:ring-2 focus:ring-sky-500/20"
+                          : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-accent focus:bg-zinc-800 focus:ring-2 focus:ring-accent/20"
                       }`}
                     />
                     <div ref={extMenuRef} className="relative shrink-0">
                       <button
                         type="button"
-                        aria-label="Tipo de archivo"
+                        aria-label={t("explorer.createNoteDialog.fileTypeAria")}
                         aria-haspopup="listbox"
                         aria-expanded={isExtMenuOpen}
                         onClick={() => setIsExtMenuOpen(prev => !prev)}
-                        className={`w-20 h-[42px] px-3 text-sm rounded-xl border outline-none transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                        className={`w-20 h-[42px] px-3 text-sm rounded-xl border outline-none transition-all cursor-pointer flex items-center justify-between gap-2 focus-visible:ring-2 focus-visible:ring-accent ${
                           isDay
                             ? "bg-neutral-50 border-neutral-300 text-neutral-900 hover:bg-neutral-100 focus:border-accent"
-                            : "bg-zinc-800/80 border-zinc-700 text-zinc-100 hover:bg-zinc-800 focus:border-sky-500"
+                            : "bg-zinc-800/80 border-zinc-700 text-zinc-100 hover:bg-zinc-800 focus:border-accent"
                         }`}
                       >
                         <span>
@@ -208,7 +218,7 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                       {isExtMenuOpen && (
                         <div
                           role="listbox"
-                          aria-label="Tipo de archivo"
+                          aria-label={t("explorer.createNoteDialog.fileTypeAria")}
                           className={`absolute right-0 mt-1.5 w-28 rounded-xl border shadow-lg py-1 z-50 ${
                             isDay
                               ? "bg-white border-neutral-200 text-neutral-900"
@@ -237,7 +247,7 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                                   selected
                                     ? isDay
                                       ? "bg-accent-subtle text-accent-text font-semibold"
-                                      : "bg-sky-500/20 text-sky-300 font-semibold"
+                                      : "bg-accent/15 text-accent font-semibold"
                                     : isDay
                                       ? "hover:bg-neutral-100"
                                       : "hover:bg-zinc-800"
@@ -255,28 +265,31 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                   {extensionMode === "other" && (
                     <div className="mt-4">
                       <label className="block text-sm mb-2" htmlFor="custom-note-ext">
-                        Extensión personalizada
+                        {t("explorer.createNoteDialog.customExtension")}
                       </label>
                       <input
                         id="custom-note-ext"
                         type="text"
                         value={customExtension}
-                        onChange={e => setCustomExtension(e.target.value)}
-                        placeholder="Ejemplo: JSON"
+                        onChange={e => {
+                          setCustomExtension(e.target.value);
+                          setWarnedExtension(null);
+                        }}
+                        placeholder={t("explorer.createNoteDialog.customFormatPlaceholder")}
                         className={`w-full px-4 py-2.5 text-sm rounded-xl border outline-none transition-all ${
                           isDay
                             ? "bg-neutral-50 border-neutral-300 text-neutral-900 focus:border-accent focus:bg-white focus:ring-2 focus:ring-accent/20"
-                            : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-sky-500 focus:bg-zinc-800 focus:ring-2 focus:ring-sky-500/20"
+                            : "bg-zinc-800/80 border-zinc-700 text-zinc-100 focus:border-accent focus:bg-zinc-800 focus:ring-2 focus:ring-accent/20"
                         }`}
                       />
                       {!isCustomExtValid && !isCustomExtEmpty && (
-                        <p className="mt-1.5 text-xs text-red-500">
-                          Extensión inválida. Usa solo letras, números, guiones o guiones bajos.
+                        <p className={`mt-1.5 text-xs ${isDay ? "text-danger-text" : "text-danger"}`}>
+                          {t("explorer.createNoteDialog.invalidCustomExtension")}
                         </p>
                       )}
-                      {isUnsupportedCustomExt && (
+                      {isUnsupportedCustomExt && warnedExtension === resolvedExtension.toLowerCase() && (
                         <p className={`mt-1.5 text-xs ${isDay ? "text-amber-700" : "text-amber-400"}`}>
-                          Lyra no admite la extensión {resolvedExtension}. El archivo se creará y podrá editarse como texto plano.
+                          {t("explorer.createNoteDialog.unsupportedCustomExtension", { ext: resolvedExtension })}
                         </p>
                       )}
                     </div>
@@ -295,24 +308,20 @@ export default function CreateNoteDialog({ isOpen, folders, initialFolder = "", 
                     <button
                       type="button"
                       onClick={onClose}
-                      className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-colors select-none ${
+                      className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-colors select-none outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                         isDay
                           ? "text-neutral-600 enabled:hover:bg-neutral-100"
                           : "text-zinc-400 enabled:hover:bg-zinc-800 enabled:hover:text-zinc-200"
                       } disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:shadow-none`}
                     >
-                      {d.Cancel}
+                      {t("common.cancel")}
                     </button>
                     <button
                       type="submit"
                       disabled={!name.trim()}
-                      className={`flex-1 px-4 py-2 text-sm font-medium rounded-xl transition-all select-none disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none disabled:active:scale-100 ${
-                        isDay
-                          ? "bg-accent enabled:hover:bg-accent-hover text-ink shadow-accent/20 active:enabled:scale-95 disabled:hover:bg-accent"
-                          : "bg-sky-500 enabled:hover:bg-sky-400 text-zinc-950 font-semibold shadow-sky-500/20 active:enabled:scale-95 disabled:hover:bg-sky-500"
-                      }`}
+                      className="flex-1 px-4 py-2 text-sm font-semibold rounded-xl transition-all select-none outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 bg-accent enabled:hover:bg-accent-hover text-ink shadow-accent/20 active:enabled:scale-95 disabled:opacity-40 disabled:cursor-not-allowed disabled:shadow-none disabled:active:scale-100 disabled:hover:bg-accent"
                     >
-                      {d.Create}
+                      {t("common.create")}
                     </button>
                   </div>
                 </form>

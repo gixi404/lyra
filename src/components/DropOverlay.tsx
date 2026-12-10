@@ -2,12 +2,14 @@ import { FileUp } from "lucide-react";
 import { themes } from "../utils/helpers.ts";
 import { twMerge } from "tailwind-merge";
 import type { Component } from "../utils/types.ts";
+import { useTranslation } from "../i18n/index.ts";
 
 interface DropOverlayProps {
   visible: boolean;
 }
 
 export function DropOverlay({ visible }: DropOverlayProps): Component {
+  const { t } = useTranslation();
   const { isDay } = themes();
 
   if (!visible) {
@@ -21,8 +23,8 @@ export function DropOverlay({ visible }: DropOverlayProps): Component {
         "fixed inset-0 z-[99998] pointer-events-none flex items-center justify-center p-6 select-none",
         "transition-all duration-200 ease-out motion-reduce:transition-none",
         isDay
-          ? "bg-neutral-100/85 backdrop-blur-sm"
-          : "bg-zinc-950/85 backdrop-blur-sm"
+          ? "bg-neutral-100/85"
+          : "bg-zinc-950/85"
       )}
     >
       <div
@@ -45,7 +47,7 @@ export function DropOverlay({ visible }: DropOverlayProps): Component {
 
         <div className="flex flex-col gap-y-1">
           <h2 className="text-lg sm:text-xl font-medium tracking-tight">
-            Soltar archivos para importar
+            {t("explorer.dropHereToImport")}
           </h2>
           <p
             className={twMerge(
@@ -53,7 +55,7 @@ export function DropOverlay({ visible }: DropOverlayProps): Component {
               isDay ? "text-neutral-600" : "text-zinc-400"
             )}
           >
-            (se creará una copia del archivo original)
+            {t("explorer.dropSubtitle")}
           </p>
         </div>
       </div>

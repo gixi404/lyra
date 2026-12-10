@@ -25,6 +25,7 @@ import {
   writeTextFile,
 } from "@tauri-apps/plugin-fs";
 import { clearDraft as clearDraftStore, migrateDraftDisk } from "../utils/draftStore.ts";
+import { t } from "../i18n/index.ts";
 import { logger } from "../utils/logger.ts";
 import { confirmNotePhysicalHash, getOpenedNoteIdentity, getOpenedNotePhysicalHash, getOpenedNoteWorkspaceEpoch, rememberNoteIdentity, remapOpenedNoteIdentities } from "../utils/noteIdentity.ts";
 import { runPathOperation } from "../utils/pathOperationLock.ts";
@@ -177,7 +178,7 @@ function useFile(): Files {
         try { clearVisibleName(displayName, "file"); } catch { /* metadatos corruptos: no bloquear apertura */ }
       }
       rememberNoteIdentity(displayName, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash, openedEpoch);
-      if (opened.saveUnavailable) notification("error", `This note can be read, but saves require identity recovery: ${opened.saveUnavailable}`);
+      if (opened.saveUnavailable) notification("error", t("editor.saveUnavailable", { reason: opened.saveUnavailable }));
     } else {
       const { pathFile } = await getFilePath(displayName);
       await writeTextFile(pathFile, content, { createNew: true, baseDir: BASE_DIRECTORY.baseDir });
@@ -325,7 +326,7 @@ function useFile(): Files {
         try { clearVisibleName(name, "file"); } catch { /* metadatos corruptos: no bloquear lectura */ }
       }
       rememberNoteIdentity(name, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash, openedEpoch);
-      if (opened.saveUnavailable) notification("error", `This note can be read, but saves require identity recovery: ${opened.saveUnavailable}`);
+      if (opened.saveUnavailable) notification("error", t("editor.saveUnavailable", { reason: opened.saveUnavailable }));
 
       const { metadata } = normalizeToLF(opened.content);
       registerNoteEOL(opened.identity, name, metadata, opened.content);

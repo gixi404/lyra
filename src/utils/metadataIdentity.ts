@@ -4,6 +4,7 @@ import { configStore } from "../store/configStore.ts";
 import { scheduleSavePersistentPreferences } from "./persistentPreferences.ts";
 import { useToastStore } from "../store/toastStore.ts";
 import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
+import { t } from "../i18n/index.ts";
 
 export type MetadataKind = "file" | "folder";
 const KEY = "metadataIdentityBindings";
@@ -156,9 +157,9 @@ export async function bindMetadata(kind: MetadataKind, path: string): Promise<bo
 
 export function bindMetadataWithFeedback(kind: MetadataKind, path: string): void {
   void bindMetadata(kind, path).then(ok => {
-    if (!ok) useToastStore.getState().addToast("error", "No se pudo verificar la identidad del elemento. Su personalización se conservó para recuperarla.");
+    if (!ok) useToastStore.getState().addToast("error", t("metadata.verifyIdentityError"));
   }).catch(() => {
-    useToastStore.getState().addToast("error", "No se pudo guardar la personalización. Los datos se conservaron para reintentar.");
+    useToastStore.getState().addToast("error", t("metadata.saveCustomizationError"));
   });
 }
 

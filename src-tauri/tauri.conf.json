@@ -73,6 +73,9 @@
       "icons/icon.ico",
       "icons/icon.png"
     ],
+    "resources": [
+      "resources/dictionaries/*"
+    ],
     "linux": {
       "deb": {
         "desktopTemplate": "./linux/lyra.desktop.hbs"

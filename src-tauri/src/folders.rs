@@ -1140,6 +1140,17 @@ pub async fn delete_archived_folder_permanently(
 }
 
 
+fn remap_spellcheck_paths(app: &tauri::AppHandle, changes: &[PathChange]) {
+    if changes.is_empty() {
+        return;
+    }
+    let pairs: Vec<(String, String)> = changes
+        .iter()
+        .map(|change| (change.old_path.clone(), change.new_path.clone()))
+        .collect();
+    crate::spellcheck::remap_ignored_note_paths(app, &pairs);
+}
+
 #[tauri::command]
 pub async fn move_folder_local(
     app: tauri::AppHandle,
@@ -1152,7 +1163,9 @@ pub async fn move_folder_local(
     let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
     let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
-    move_folder_at(&base, &source_path, &destination_path, Some(&expected_notes))
+    let changes = move_folder_at(&base, &source_path, &destination_path, Some(&expected_notes))?;
+    remap_spellcheck_paths(&app, &changes);
+    Ok(changes)
 }
 
 fn move_folder_at_inner(base: &Path, source_path: &str, destination_path: &str, expected_notes: Option<&[String]>, recovery: bool) -> Result<Vec<PathChange>, String> {
@@ -1236,7 +1249,9 @@ pub async fn move_note_local(
     let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
     let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
-    move_note_at_inner(&base, &source_path, &destination_path, false, destination_file_order)
+    let changes = move_note_at_inner(&base, &source_path, &destination_path, false, destination_file_order)?;
+    remap_spellcheck_paths(&app, &changes);
+    Ok(changes)
 }
 
 #[tauri::command]
@@ -1251,7 +1266,9 @@ pub async fn recover_archived_folder_to(
     let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = crate::gdrive::archive::ARCHIVE_LOCK.lock().await;
-    move_folder_at_inner(&base, &source_path, &destination_path, None, true)
+    let changes = move_folder_at_inner(&base, &source_path, &destination_path, None, true)?;
+    remap_spellcheck_paths(&app, &changes);
+    Ok(changes)
 }
 
 #[tauri::command]
@@ -1266,7 +1283,9 @@ pub async fn recover_archived_note_to(
     let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = crate::gdrive::archive::ARCHIVE_LOCK.lock().await;
-    move_note_at_inner(&base, &source_path, &destination_path, true, None)
+    let changes = move_note_at_inner(&base, &source_path, &destination_path, true, None)?;
+    remap_spellcheck_paths(&app, &changes);
+    Ok(changes)
 }
 
 fn move_note_at_inner(
