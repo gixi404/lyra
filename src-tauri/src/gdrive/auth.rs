@@ -1,15 +1,17 @@
-use super::types::{OAuthTokens, StoredAuthState, UserProfile};
+use super::types::{AuthFailure, OAuthTokens, StoredAuthState, UserProfile};
 use super::credential_store::{CredentialStore, SystemCredentialStore};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine;
 use rand::RngCore;
+use ring::signature::RSA_PKCS1_2048_8192_SHA256;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::Manager;
 
 static OAUTH_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
@@ -67,7 +69,9 @@ pub fn is_oauth_in_progress() -> bool {
 
 const OLD_CONFIG_TOKEN_FILE_NAME: &str = "gdrive_token.json";
 const LEGACY_TOKEN_FILE_NAME: &str = ".gdrive_token.json";
-const OAUTH_SCOPES: &str = "https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
+const OAUTH_SCOPES: &str = "openid https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/userinfo.profile";
+const GOOGLE_JWKS_URL: &str = "https://www.googleapis.com/oauth2/v3/certs";
+const GOOGLE_OIDC_USERINFO_URL: &str = "https://openidconnect.googleapis.com/v1/userinfo";
 const LYRA_LOGO_BYTES: &[u8] = include_bytes!("../../../public/logo.png");
 pub const OAUTH_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -78,6 +82,8 @@ struct TokenResponse {
     expires_in: i64,
     #[serde(default = "default_token_type")]
     token_type: String,
+    #[serde(default)]
+    id_token: Option<String>,
 }
 
 fn default_token_type() -> String {
@@ -178,6 +184,19 @@ pub fn sanitize_account_key(raw: &str) -> String {
     raw.chars()
         .map(|c| if c.is_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
         .collect()
+}
+
+/// Deriva un identificador de directorio opaco y determinista (32 hex) a partir
+/// del `sub` verificado, evitando exponer el `sub` en claro en rutas de disco.
+#[allow(dead_code)]
+pub fn derive_account_key(sub: &str) -> String {
+    let trimmed = sub.trim();
+    let mut hasher = Sha256::new();
+    hasher.update(b"lyra-gdrive-account-v1:");
+    hasher.update(trimmed.as_bytes());
+    let digest = hasher.finalize();
+    let hex: String = digest.iter().take(16).map(|b| format!("{b:02x}")).collect();
+    hex
 }
 
 pub fn get_account_key(user: &UserProfile) -> String {
@@ -693,6 +712,10 @@ pub async fn start_oauth_flow(app: &tauri::AppHandle) -> Result<UserProfile, Str
     rand::thread_rng().fill_bytes(&mut state_bytes);
     let state_token = URL_SAFE_NO_PAD.encode(state_bytes);
 
+    let mut nonce_bytes = [0u8; 16];
+    rand::thread_rng().fill_bytes(&mut nonce_bytes);
+    let expected_nonce = URL_SAFE_NO_PAD.encode(nonce_bytes);
+
     let server = tiny_http::Server::http("127.0.0.1:0")
         .map_err(|e| format!("No se pudo iniciar el servidor local de autenticación: {e}"))?;
 
@@ -705,12 +728,13 @@ pub async fn start_oauth_flow(app: &tauri::AppHandle) -> Result<UserProfile, Str
     let redirect_uri = format!("http://127.0.0.1:{port}/callback");
 
     let auth_url = format!(
-        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent&state={}",
+        "https://accounts.google.com/o/oauth2/v2/auth?client_id={}&redirect_uri={}&response_type=code&scope={}&code_challenge={}&code_challenge_method=S256&access_type=offline&prompt=consent&state={}&nonce={}",
         url_encode(&client_id),
         url_encode(&redirect_uri),
         url_encode(OAUTH_SCOPES),
         url_encode(&code_challenge),
-        url_encode(&state_token)
+        url_encode(&state_token),
+        url_encode(&expected_nonce)
     );
 
     open_browser(&auth_url)?;
@@ -753,12 +777,23 @@ pub async fn start_oauth_flow(app: &tauri::AppHandle) -> Result<UserProfile, Str
         .await
         .map_err(|e| format!("Error al decodificar tokens de Google: {e}"))?;
 
+    let id_token = token_data
+        .id_token
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            "Google no devolvió un ID token OIDC verificable. No se puede autenticar la cuenta de forma segura.".to_string()
+        })?;
+
+    let id_claims = verify_google_id_token(&http_client, id_token, &client_id, &expected_nonce, GOOGLE_JWKS_URL).await?;
+
     let now_sec = chrono::Utc::now().timestamp();
     let expires_at = now_sec + token_data.expires_in - 60;
 
-    // Obtener información del usuario
+    // Obtener información del usuario vía endpoint OIDC y exigir coincidencia con id_token.sub
     let user_res = http_client
-        .get("https://www.googleapis.com/oauth2/v2/userinfo")
+        .get(GOOGLE_OIDC_USERINFO_URL)
         .bearer_auth(&token_data.access_token)
         .send()
         .await
@@ -785,6 +820,10 @@ pub async fn start_oauth_flow(app: &tauri::AppHandle) -> Result<UserProfile, Str
                 .to_string()
         })?
         .to_string();
+
+    if verified_sub != id_claims.sub {
+        return Err("El identificador sub de UserInfo no coincide con el ID token OIDC verificado.".to_string());
+    }
 
     let user_profile = UserProfile {
         sub: Some(verified_sub),
@@ -819,6 +858,240 @@ pub enum TokenRefreshError {
     InvalidGrant(String),
     Network(String),
     Other(String),
+}
+
+impl TokenRefreshError {
+    #[allow(dead_code)]
+    pub fn to_auth_failure(&self) -> AuthFailure {
+        match self {
+            Self::InvalidGrant(msg) => AuthFailure::SessionRevokedOrExpired { detail: msg.clone() },
+            Self::Network(msg) => AuthFailure::TransientAuthError { detail: msg.clone() },
+            Self::Other(msg) => AuthFailure::OAuthConfigError { detail: msg.clone() },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct JwtHeader {
+    alg: String,
+    #[serde(default)]
+    kid: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct IdTokenClaims {
+    pub iss: String,
+    pub aud: String,
+    pub sub: String,
+    pub exp: i64,
+    #[serde(default)]
+    pub iat: Option<i64>,
+    #[serde(default)]
+    pub nonce: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct JwkEntry {
+    kid: String,
+    kty: String,
+    #[serde(default)]
+    alg: Option<String>,
+    #[serde(default)]
+    n: Option<String>,
+    #[serde(default)]
+    e: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct JwksResponse {
+    keys: Vec<JwkEntry>,
+}
+
+struct CachedJwks {
+    keys: HashMap<String, (Vec<u8>, Vec<u8>)>,
+    expires_at: Instant,
+}
+
+static JWKS_CACHE: OnceLock<tokio::sync::Mutex<Option<CachedJwks>>> = OnceLock::new();
+
+fn jwks_cache() -> &'static tokio::sync::Mutex<Option<CachedJwks>> {
+    JWKS_CACHE.get_or_init(|| tokio::sync::Mutex::new(None))
+}
+
+fn parse_cache_control_max_age(header: Option<&str>) -> u64 {
+    let parsed = header.and_then(|raw| {
+        raw.split(',')
+            .map(str::trim)
+            .find_map(|part| part.strip_prefix("max-age=").and_then(|v| v.parse::<u64>().ok()))
+    });
+    parsed.unwrap_or(3600).clamp(60, 86_400)
+}
+
+pub async fn fetch_jwks_from_url(
+    http_client: &reqwest::Client,
+    certs_url: &str,
+) -> Result<(HashMap<String, (Vec<u8>, Vec<u8>)>, u64), String> {
+    let res = http_client
+        .get(certs_url)
+        .send()
+        .await
+        .map_err(|e| format!("Error descargando claves JWKS de Google: {e}"))?;
+    if !res.status().is_success() {
+        return Err(format!("Google devolvió HTTP {} al solicitar JWKS", res.status()));
+    }
+    let max_age = parse_cache_control_max_age(
+        res.headers().get("cache-control").and_then(|h| h.to_str().ok()),
+    );
+    let doc: JwksResponse = res
+        .json()
+        .await
+        .map_err(|e| format!("Error parseando JWKS de Google: {e}"))?;
+
+    let mut keys = HashMap::new();
+    for entry in doc.keys {
+        if entry.kty != "RSA" || entry.kid.trim().is_empty() {
+            continue;
+        }
+        if let Some(ref alg) = entry.alg {
+            if alg != "RS256" {
+                continue;
+            }
+        }
+        let (Some(n_b64), Some(e_b64)) = (entry.n.as_deref(), entry.e.as_deref()) else {
+            continue;
+        };
+        let Ok(n_bytes) = URL_SAFE_NO_PAD.decode(n_b64) else { continue };
+        let Ok(e_bytes) = URL_SAFE_NO_PAD.decode(e_b64) else { continue };
+        keys.insert(entry.kid, (n_bytes, e_bytes));
+    }
+    if keys.is_empty() {
+        return Err("El documento JWKS de Google no contiene claves RSA válidas".to_string());
+    }
+    Ok((keys, max_age))
+}
+
+pub fn verify_id_token_with_jwks(
+    id_token: &str,
+    expected_client_id: &str,
+    expected_nonce: &str,
+    now_sec: i64,
+    jwks: &HashMap<String, (Vec<u8>, Vec<u8>)>,
+) -> Result<IdTokenClaims, String> {
+    let mut parts = id_token.split('.');
+    let (Some(header_b64), Some(payload_b64), Some(sig_b64), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err("Formato de ID token OIDC inválido".to_string());
+    };
+
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(header_b64)
+        .map_err(|_| "Header de ID token inválido".to_string())?;
+    let header: JwtHeader = serde_json::from_slice(&header_bytes)
+        .map_err(|_| "No se pudo decodificar el header del ID token".to_string())?;
+    if header.alg != "RS256" {
+        return Err(format!("Algoritmo de ID token no soportado: {}", header.alg));
+    }
+    let kid = header
+        .kid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "El ID token no especifica kid en el header".to_string())?;
+
+    let (n_bytes, e_bytes) = jwks
+        .get(kid)
+        .ok_or_else(|| format!("Clave pública JWKS no encontrada para kid '{kid}'"))?;
+    let sig_bytes = URL_SAFE_NO_PAD
+        .decode(sig_b64)
+        .map_err(|_| "Firma base64url de ID token inválida".to_string())?;
+    let signed_msg = format!("{header_b64}.{payload_b64}");
+
+    ring::signature::RsaPublicKeyComponents {
+        n: n_bytes.as_slice(),
+        e: e_bytes.as_slice(),
+    }
+    .verify(&RSA_PKCS1_2048_8192_SHA256, signed_msg.as_bytes(), &sig_bytes)
+    .map_err(|_| "La firma RS256 del ID token OIDC no es válida".to_string())?;
+
+    let payload_bytes = URL_SAFE_NO_PAD
+        .decode(payload_b64)
+        .map_err(|_| "Payload de ID token inválido".to_string())?;
+    let claims: IdTokenClaims = serde_json::from_slice(&payload_bytes)
+        .map_err(|_| "No se pudieron decodificar los claims del ID token".to_string())?;
+
+    if claims.iss != "https://accounts.google.com" && claims.iss != "accounts.google.com" {
+        return Err(format!("Emisor (iss) inválido en ID token: {}", claims.iss));
+    }
+    if claims.aud != expected_client_id {
+        return Err("Audiencia (aud) del ID token no coincide con el client_id de Lyra".to_string());
+    }
+    if claims.exp <= now_sec - 60 {
+        return Err("El ID token OIDC está expirado".to_string());
+    }
+    if let Some(iat) = claims.iat {
+        if iat > now_sec + 60 {
+            return Err("El ID token OIDC tiene una fecha de emisión futura inválida".to_string());
+        }
+    }
+    let actual_nonce = claims
+        .nonce
+        .as_deref()
+        .ok_or_else(|| "El ID token OIDC no contiene nonce".to_string())?;
+    if actual_nonce != expected_nonce {
+        return Err("El nonce del ID token OIDC no coincide con la sesión iniciada".to_string());
+    }
+    if claims.sub.trim().is_empty() {
+        return Err("El ID token OIDC no contiene un sub válido".to_string());
+    }
+
+    Ok(claims)
+}
+
+pub async fn verify_google_id_token(
+    http_client: &reqwest::Client,
+    id_token: &str,
+    expected_client_id: &str,
+    expected_nonce: &str,
+    certs_url: &str,
+) -> Result<IdTokenClaims, String> {
+    let header_b64 = id_token
+        .split('.')
+        .next()
+        .ok_or_else(|| "Formato de ID token OIDC inválido".to_string())?;
+    let header_bytes = URL_SAFE_NO_PAD
+        .decode(header_b64)
+        .map_err(|_| "Header de ID token inválido".to_string())?;
+    let header: JwtHeader = serde_json::from_slice(&header_bytes)
+        .map_err(|_| "No se pudo decodificar el header del ID token".to_string())?;
+    let kid = header
+        .kid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "El ID token no especifica kid en el header".to_string())?;
+
+    let keys = {
+        let mut cache = jwks_cache().lock().await;
+        let now_inst = Instant::now();
+        let needs_refresh = !matches!(
+            cache.as_ref(),
+            Some(c) if c.expires_at > now_inst && c.keys.contains_key(kid)
+        );
+        if needs_refresh {
+            let (fresh_keys, max_age) = fetch_jwks_from_url(http_client, certs_url).await?;
+            *cache = Some(CachedJwks {
+                keys: fresh_keys.clone(),
+                expires_at: now_inst + Duration::from_secs(max_age),
+            });
+            fresh_keys
+        } else {
+            cache.as_ref().unwrap().keys.clone()
+        }
+    };
+
+    let now_sec = chrono::Utc::now().timestamp();
+    verify_id_token_with_jwks(id_token, expected_client_id, expected_nonce, now_sec, &keys)
 }
 
 impl std::fmt::Display for TokenRefreshError {
@@ -1899,5 +2172,164 @@ mod tests {
         // Limpieza final
         OAUTH_IN_PROGRESS.store(false, Ordering::SeqCst);
         OAUTH_CANCEL_REQUESTED.store(false, Ordering::SeqCst);
+    }
+
+    const TEST_RSA_PKCS8_B64: &str = "MIIEvAIBADANBgkqhkiG9w0BAQEFAASCBKYwggSiAgEAAoIBAQDhF78xhSF0HXoSVSzKkSmJX9kQwVhHx72YH84LvAb9BhMXqmc583zD3YLc8QXCBvjqf2zjgx/NaP7/L2eBMvZiRqRJV0xt2Yj0kVKeUHGpYuAgiRKC08IajDMeXL817DqYz3mdqlnnkW1yTOSRREcBij23jMs4HvHF10LxuAsLAkUl2fVsR4IbBey4JCmtmShn3Olf8au2hvT8KdSKSE/lM3Sf9EiqgqLpodfj9oMJ/OQ+R96ieVpQiWld+gk5OLNJ5oI5ZPTVBkFDmehOfkTIRD+9e50jiIfwNsPpDvn3vs1xt/d1J+LgMaJx6RQFVLrzun9mgHt8clbj2Qv32VxfAgMBAAECggEAMhI4vzjItM470ektkhARh9QQ8re3vhvyEm18xcJ5YX6g76JB3TPLPLzBOAnLiJpJc8yNudx4zhY9pyFx6l0eTsU9FW18fHEoFJNhKANoDVCH3+Tt/7lAU+x9EJN8G3Alpsl8WbTD1A3XJVZyf9gK3Y5VZUfGCwFjMenNI/0XQ8a+Iw1kEGRs/qAfJfFqvSQUUej33mXyL1Ma2Tptydnmkg3k+CixoP8sEKlsqa8rzxJPvcZYlGf+wMI5yyTcJqQIr+OmtGCR+n5JxYBp3RVVq5cpn2fvmALyni6kyfTwx7fHjH1hjPbjqW5ZSyDJMp01DjY44S5Z3pgo0WZMKxZJiQKBgQD4lBJk2oObM6El3C759XeQfVtkP1oz8twA6N8g+3W+GSvMFWwZatKvfH9qBzD/yIFRgNjPCc+Rf5gy7kpqPiS2IKRbr+fgwZvrJh3YrRiIC046V3sTDdrNNRg89LJONOVEFVtaY+iVZhkhAs/irxhR9ID26eUqC78JCs5VsSlOuQKBgQDn0CuMx7yFGhruhr8HIMirc6vwuq0S9u3u82OVcjj7PwgbETTSWjufdPCs+LQsF4nM2Egde2Fj3hGcMMqzyhvFZEEhYfb5dB97VmcGwz20XP97dC5NEHHq3GQcDj3XC0Q+oQgj04rIVKGMrEAFa7jxhPml25OU/rMfClJ/HPK31wKBgF5QwFHn3vtqMYCN9Hz+t+jox15X8z+2q+bkdJStFFWWc1mx3xwdvea7lBSEugCy8O4dtyWHEWyhPvxEEZQSFBfOds4bBh3vF9u20Kg/tQkZUQst2hK2tQgbVyD5rxWhWEPm3oyDT+IvpOUzjfDygoXGAZCt2jeD0W363aMB3yxxAoGAFVUb3N24pIsNdWvjAnXq4ZRIe2PCb59XsAin3mXfhod7aHpB4SW6nOb3CwPsGK6l2LsCj+v9v2H9PuFilf8AZT7fm4HXZ4dfKkt+OaoX8JQqUqMTa7YataFIeSh6WmLICfdpt1pNSDg5kad8UMNkBp3VF4VIZIq30yBxDQ+N6osCgYBGFGP7bgvcYPuPhX6XzaXU/lLXPvhm9W+1lQ6tYFiPookbA96sSL7qp7bOQqav2tz47JV1vE3OOEHjAOHw05VcdjEfeJbtcqlvjEXSCg60L+KPmm83WAP86jhoM61CFWqqwKXhzXAv51ViUjfNCDFxHIa8J9m0lCwFeUhQrMBdkQ==";
+    const TEST_RSA_N_B64U: &str = "4Re_MYUhdB16ElUsypEpiV_ZEMFYR8e9mB_OC7wG_QYTF6pnOfN8w92C3PEFwgb46n9s44MfzWj-_y9ngTL2YkakSVdMbdmI9JFSnlBxqWLgIIkSgtPCGowzHly_New6mM95napZ55FtckzkkURHAYo9t4zLOB7xxddC8bgLCwJFJdn1bEeCGwXsuCQprZkoZ9zpX_Grtob0_CnUikhP5TN0n_RIqoKi6aHX4_aDCfzkPkfeonlaUIlpXfoJOTizSeaCOWT01QZBQ5noTn5EyEQ_vXudI4iH8DbD6Q75977Ncbf3dSfi4DGicekUBVS687p_ZoB7fHJW49kL99lcXw";
+    const TEST_RSA_E_B64U: &str = "AQAB";
+
+    fn sign_test_jwt(kid: &str, payload: &serde_json::Value) -> String {
+        let pkcs8 = STANDARD.decode(TEST_RSA_PKCS8_B64).unwrap();
+        let key_pair = ring::rsa::KeyPair::from_pkcs8(&pkcs8).unwrap();
+        let header = serde_json::json!({ "alg": "RS256", "kid": kid, "typ": "JWT" });
+        let header_b64 = URL_SAFE_NO_PAD.encode(header.to_string().as_bytes());
+        let payload_b64 = URL_SAFE_NO_PAD.encode(payload.to_string().as_bytes());
+        let msg = format!("{header_b64}.{payload_b64}");
+        let rng = ring::rand::SystemRandom::new();
+        let mut sig = vec![0u8; key_pair.public().modulus_len()];
+        key_pair
+            .sign(&ring::signature::RSA_PKCS1_SHA256, &rng, msg.as_bytes(), &mut sig)
+            .unwrap();
+        let sig_b64 = URL_SAFE_NO_PAD.encode(&sig);
+        format!("{msg}.{sig_b64}")
+    }
+
+    fn test_jwks_map(kid: &str) -> HashMap<String, (Vec<u8>, Vec<u8>)> {
+        let mut map = HashMap::new();
+        map.insert(
+            kid.to_string(),
+            (
+                URL_SAFE_NO_PAD.decode(TEST_RSA_N_B64U).unwrap(),
+                URL_SAFE_NO_PAD.decode(TEST_RSA_E_B64U).unwrap(),
+            ),
+        );
+        map
+    }
+
+    #[test]
+    fn test_oauth_scopes_includes_openid() {
+        let scopes: Vec<&str> = OAUTH_SCOPES.split_whitespace().collect();
+        assert!(scopes.contains(&"openid"));
+    }
+
+    #[test]
+    fn test_derive_account_key_opaque_32_hex() {
+        let key1 = derive_account_key("118293847561029384756");
+        let key2 = derive_account_key("118293847561029384756");
+        let key3 = derive_account_key("999999999999999999999");
+        assert_eq!(key1.len(), 32);
+        assert!(key1.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')));
+        assert_eq!(key1, key2);
+        assert_ne!(key1, key3);
+        assert!(!key1.contains("1182938"));
+    }
+
+    #[test]
+    fn test_id_token_verification_rs256_and_claims() {
+        let now = 1_765_310_000_i64;
+        let jwks = test_jwks_map("kid-1");
+        let valid_payload = serde_json::json!({
+            "iss": "https://accounts.google.com",
+            "aud": "lyra-desktop-client-id",
+            "sub": "google-sub-123",
+            "exp": now + 3600,
+            "iat": now,
+            "nonce": "nonce-abc",
+        });
+        let jwt = sign_test_jwt("kid-1", &valid_payload);
+        let claims = verify_id_token_with_jwks(
+            &jwt,
+            "lyra-desktop-client-id",
+            "nonce-abc",
+            now,
+            &jwks,
+        )
+        .expect("ID token válido debe verificarse correctamente");
+        assert_eq!(claims.sub, "google-sub-123");
+
+        // Firma alterada
+        let mut tampered = jwt.clone();
+        tampered.pop();
+        tampered.push(if jwt.ends_with('A') { 'B' } else { 'A' });
+        assert!(verify_id_token_with_jwks(&tampered, "lyra-desktop-client-id", "nonce-abc", now, &jwks).is_err());
+
+        // Audience incorrecto
+        assert!(verify_id_token_with_jwks(&jwt, "otro-client-id", "nonce-abc", now, &jwks).is_err());
+
+        // Nonce incorrecto
+        assert!(verify_id_token_with_jwks(&jwt, "lyra-desktop-client-id", "nonce-wrong", now, &jwks).is_err());
+
+        // Token expirado
+        let expired_jwt = sign_test_jwt("kid-1", &serde_json::json!({
+            "iss": "https://accounts.google.com",
+            "aud": "lyra-desktop-client-id",
+            "sub": "google-sub-123",
+            "exp": now - 120,
+            "iat": now - 3720,
+            "nonce": "nonce-abc",
+        }));
+        assert!(verify_id_token_with_jwks(&expired_jwt, "lyra-desktop-client-id", "nonce-abc", now, &jwks).is_err());
+
+        // Issuer inválido
+        let bad_iss_jwt = sign_test_jwt("kid-1", &serde_json::json!({
+            "iss": "https://evil.example.com",
+            "aud": "lyra-desktop-client-id",
+            "sub": "google-sub-123",
+            "exp": now + 3600,
+            "iat": now,
+            "nonce": "nonce-abc",
+        }));
+        assert!(verify_id_token_with_jwks(&bad_iss_jwt, "lyra-desktop-client-id", "nonce-abc", now, &jwks).is_err());
+
+        // kid desconocido
+        assert!(verify_id_token_with_jwks(&jwt, "lyra-desktop-client-id", "nonce-abc", now, &test_jwks_map("kid-other")).is_err());
+    }
+
+    #[tokio::test]
+    async fn test_id_token_jwks_kid_rotation_refetch() {
+        // Limpiar caché global para el test
+        *jwks_cache().lock().await = None;
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let certs_url = format!("http://127.0.0.1:{port}/certs");
+
+        let handle = std::thread::spawn(move || {
+            // 1. Primera llamada: devuelve kid-old
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let body = serde_json::json!({
+                    "keys": [{ "kid": "kid-old", "kty": "RSA", "alg": "RS256", "n": TEST_RSA_N_B64U, "e": TEST_RSA_E_B64U }]
+                }).to_string();
+                let resp = tiny_http::Response::from_string(body)
+                    .with_header(tiny_http::Header::from_bytes(&b"Cache-Control"[..], &b"public, max-age=3600"[..]).unwrap());
+                let _ = req.respond(resp);
+            }
+            // 2. Segunda llamada tras rotación a kid-new
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let body = serde_json::json!({
+                    "keys": [{ "kid": "kid-new", "kty": "RSA", "alg": "RS256", "n": TEST_RSA_N_B64U, "e": TEST_RSA_E_B64U }]
+                }).to_string();
+                let resp = tiny_http::Response::from_string(body)
+                    .with_header(tiny_http::Header::from_bytes(&b"Cache-Control"[..], &b"public, max-age=3600"[..]).unwrap());
+                let _ = req.respond(resp);
+            }
+        });
+
+        let http = reqwest::Client::new();
+        let now = chrono::Utc::now().timestamp();
+        let jwt1 = sign_test_jwt("kid-old", &serde_json::json!({
+            "iss": "https://accounts.google.com", "aud": "cid", "sub": "sub1", "exp": now + 3600, "iat": now, "nonce": "n1"
+        }));
+        let c1 = verify_google_id_token(&http, &jwt1, "cid", "n1", &certs_url).await.unwrap();
+        assert_eq!(c1.sub, "sub1");
+
+        // kid-new no estaba en la caché anterior -> fuerza re-fetch único
+        let jwt2 = sign_test_jwt("kid-new", &serde_json::json!({
+            "iss": "https://accounts.google.com", "aud": "cid", "sub": "sub2", "exp": now + 3600, "iat": now, "nonce": "n2"
+        }));
+        let c2 = verify_google_id_token(&http, &jwt2, "cid", "n2", &certs_url).await.unwrap();
+        assert_eq!(c2.sub, "sub2");
+
+        let _ = handle.join();
     }
 }

@@ -7,9 +7,9 @@ import { exists, mkdir } from "@tauri-apps/plugin-fs";
 import { type NavigateFunction, useNavigate } from "react-router-dom";
 import {
   BASE_DIRECTORY,
-  MAIN_FOLDER,
   THEMES,
 } from "./consts.ts";
+import { getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
 import { ensureWelcomeFileState, isWelcomeFileName } from "./welcome.ts";
 import {
   ensureNoteExtension,
@@ -136,7 +136,8 @@ async function verifyMainFolder(): Promise<void> {
 
 async function verifyMainFolderInternal(): Promise<void> {
   try {
-    const mainFolderExists: boolean = await exists(MAIN_FOLDER, BASE_DIRECTORY);
+    const activeFolder = getActiveWorkspaceFolder();
+    const mainFolderExists: boolean = await exists(activeFolder, BASE_DIRECTORY);
 
     if (!mainFolderExists) {
       if (typeof window !== "undefined" && window.localStorage) {
@@ -146,7 +147,7 @@ async function verifyMainFolderInternal(): Promise<void> {
         configStore.getState().bumpPrefTick();
       }
       try {
-        await mkdir(MAIN_FOLDER, { ...BASE_DIRECTORY, recursive: true });
+        await mkdir(activeFolder, { ...BASE_DIRECTORY, recursive: true });
       } catch (mkdirErr: unknown) {
         const msg = String(mkdirErr);
         if (

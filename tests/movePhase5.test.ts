@@ -106,7 +106,7 @@ function makeWindow(opts?: {
           case "pending_local_move":
             return pendingMove;
           case "acknowledge_local_move":
-            acknowledgedFileOrder = JSON.parse(disk.get("lyra/.preferences.json") ?? "{}").fileOrder;
+            acknowledgedFileOrder = JSON.parse(disk.get("lyra/workspaces/local/.preferences.json") ?? disk.get("lyra/.preferences.json") ?? "{}").fileOrder;
             ackCalls++;
             pendingMove = null;
             return undefined;

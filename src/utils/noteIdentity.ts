@@ -1,11 +1,27 @@
 import { remapNoteEOL } from "./eol.ts";
 
-interface OpenedIdentity { id: string; firstSeen: boolean; pathReused: boolean; physicalHash?: string }
+interface OpenedIdentity { id: string; firstSeen: boolean; pathReused: boolean; physicalHash?: string; workspaceEpoch?: number }
 const openedIdentities = new Map<string, OpenedIdentity>();
 const pendingDraftConflicts = new Set<string>();
 
-export function rememberNoteIdentity(path: string, identity: string, firstSeen = false, pathReused = false, physicalHash?: string): void {
-  openedIdentities.set(path, { id: identity, firstSeen, pathReused, physicalHash });
+export function rememberNoteIdentity(
+  path: string,
+  identity: string,
+  firstSeen = false,
+  pathReused = false,
+  physicalHash?: string,
+  workspaceEpoch?: number,
+): void {
+  openedIdentities.set(path, { id: identity, firstSeen, pathReused, physicalHash, workspaceEpoch });
+}
+
+export function getOpenedNoteWorkspaceEpoch(path: string): number | undefined {
+  return openedIdentities.get(path)?.workspaceEpoch;
+}
+
+export function clearOpenedNoteIdentities(): void {
+  openedIdentities.clear();
+  pendingDraftConflicts.clear();
 }
 
 export function getOpenedNotePhysicalHash(path: string): string | undefined {

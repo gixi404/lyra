@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { configStore } from "../store/configStore.ts";
 import { fileStore } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import { savePersistentPreferencesNow } from "./persistentPreferences.ts";
 import { logger } from "./logger.ts";
 
@@ -51,12 +52,12 @@ export async function initializeArchiveState(): Promise<ArchiveProjection> {
     const parsed: unknown = JSON.parse(window.localStorage.getItem("paper") ?? "[]");
     if (Array.isArray(parsed)) archivedNames = parsed.filter((name): name is string => typeof name === "string");
   } catch { /* Legacy preferences remain untouched if parsing fails. */ }
-  return applyProjection(await invoke<ArchiveProjection>("archive_initialize", { archivedNames }), request);
+  return applyProjection(await invoke<ArchiveProjection>("archive_initialize", { archivedNames, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() }), request);
 }
 
 export async function setArchiveState(fileName: string, archived: boolean): Promise<ArchiveProjection> {
   const request = ++nextRequest;
-  return applyProjection(await invoke<ArchiveProjection>("archive_set", { fileName, archived }), request);
+  return applyProjection(await invoke<ArchiveProjection>("archive_set", { fileName, archived, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() }), request);
 }
 
 export async function refreshArchiveState(): Promise<ArchiveProjection> {

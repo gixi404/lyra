@@ -9,6 +9,7 @@ import { flushActiveEditors } from "./editorPersistence.ts";
 import { logger } from "./logger.ts";
 import { rememberNoteIdentity } from "./noteIdentity.ts";
 import { clearVisibleName } from "./visibleNames.ts";
+import { getActiveWorkspaceEpoch, workspaceStore } from "../store/workspaceStore.ts";
 
 function notification(
   type: ToastType,
@@ -128,12 +129,13 @@ export async function readImportedNoteContent(fileName: string): Promise<Importe
     return { ok: false, error: "Lectura no disponible fuera de Tauri" };
   }
   try {
+    const openedEpoch = getActiveWorkspaceEpoch();
     const opened = await invoke<{ identity: string; content: string; physicalHash: string; firstSeen: boolean; pathReused: boolean }>("open_note_identity", { fileName });
     // Reutilización de ruta física: metadatos de nombre visible previos no son confiables.
     if (opened.pathReused) {
       try { clearVisibleName(fileName, "file"); } catch { /* metadatos corruptos: no bloquear lectura */ }
     }
-    rememberNoteIdentity(fileName, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash);
+    rememberNoteIdentity(fileName, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash, openedEpoch);
     const content = opened.content;
     return { ok: true, content };
   } catch (err: unknown) {
@@ -256,6 +258,7 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
 
   const response = await invoke<ImportBatchResponse>("import_external_files", {
     paths: candidatePaths,
+    expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
   });
   const imported = response.imported ?? [];
   const errors = [...(response.errors ?? [])];
@@ -388,7 +391,11 @@ export async function initExternalFileListener(): Promise<() => void> {
   try {
     unlisten = await listen<string[]>("lyra://open-files", (event) => {
       if (Array.isArray(event.payload) && event.payload.length > 0) {
-        void enqueueExternalFileImport(event.payload).promise;
+        if (workspaceStore.getState().isTransitioning) {
+          workspaceStore.getState().enqueueExternalFiles(event.payload);
+        } else {
+          void enqueueExternalFileImport(event.payload).promise;
+        }
       }
     });
   } catch (err) {

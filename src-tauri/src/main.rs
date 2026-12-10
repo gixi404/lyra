@@ -13,6 +13,7 @@ mod importer;
 mod local_identity;
 mod native_updater;
 mod pdf_export;
+mod workspace;
 
 #[derive(Default, Clone)]
 pub struct PendingOpenFiles(pub Arc<Mutex<Vec<String>>>);
@@ -32,12 +33,11 @@ fn get_pending_open_files(state: tauri::State<'_, PendingOpenFiles>) -> Vec<Stri
 async fn import_external_files(
     app: tauri::AppHandle,
     paths: Vec<String>,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<importer::ImportBatchResult, String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = workspace::tree_mutation_gate().read().await;
+    let lyra_dir = ws.workspace_dir.clone();
     let account = if gdrive::REMOTE_SYNC_ENABLED { gdrive::auth::verify_current_account(&app).ok() } else { None };
     let account_key = account.as_ref().map(|a| a.account_key.as_str());
 
@@ -195,9 +195,10 @@ fn list_note_files_with_stats_at(dir: &Path) -> Result<NoteListing, String> {
 
 #[tauri::command]
 async fn list_note_files_with_stats(app: tauri::AppHandle) -> Result<NoteListing, String> {
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
+    let dir = ws.workspace_dir.clone();
     let documents = app.path().document_dir()
         .map_err(|e| format!("Could not resolve Documents: {e}"))?;
-    let dir = documents.join("lyra");
     gdrive::sync::ensure_safe_base_dir(&dir)?;
     let allowed = documents.canonicalize().map_err(|e| format!("Could not inspect Documents: {e}"))?;
     let actual = dir.canonicalize().map_err(|e| format!("Could not inspect notes folder: {e}"))?;
@@ -225,7 +226,8 @@ fn is_path_allowed(target: &std::path::Path, allowed_base: &std::path::Path) -> 
 }
 
 #[tauri::command]
-fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
+async fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
     let path_buf = std::path::PathBuf::from(&path);
     if !path_buf.exists() || !path_buf.is_dir() {
         return Err("Path does not exist or is not a directory".to_string());
@@ -236,9 +238,11 @@ fn open_folder(app: tauri::AppHandle, path: String) -> Result<(), String> {
         .document_dir()
         .map_err(|e| format!("Could not resolve documents directory: {e}"))?;
     let allowed_lyra = documents_dir.join("lyra");
+    let allowed_ws = &ws.workspace_dir;
     let allowed_downloads = app.path().download_dir().ok();
 
-    let is_allowed = is_path_allowed(&path_buf, &allowed_lyra)
+    let is_allowed = is_path_allowed(&path_buf, allowed_ws)
+        || is_path_allowed(&path_buf, &allowed_lyra)
         || allowed_downloads
             .as_ref()
             .map(|d| is_path_allowed(&path_buf, d))
@@ -1036,9 +1040,11 @@ async fn create_note(
     app: tauri::AppHandle,
     file_name: String,
     content: String,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<(), String> {
-    let doc_dir = app.path().document_dir().map_err(|e| format!("Cannot resolve Documents: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = workspace::tree_mutation_gate().read().await;
+    let lyra_dir = ws.workspace_dir.clone();
     let account = if gdrive::REMOTE_SYNC_ENABLED { gdrive::auth::verify_current_account(&app).ok() } else { None };
     create_note_in_dir(
         &lyra_dir,
@@ -1050,13 +1056,19 @@ async fn create_note(
 }
 
 #[tauri::command]
-async fn create_internal_welcome(app: tauri::AppHandle, content: String) -> Result<bool, String> {
+async fn create_internal_welcome(
+    app: tauri::AppHandle,
+    content: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     const NAME: &str = "¡Bienvenid@ a Lyra!.txt";
     const ORIGINAL_SHA256: &str = "abacc64832e3b1767687bc2bca1070b0413119090b229c70c7e8c162f6a76fa5";
     let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
     if digest != ORIGINAL_SHA256 { return Err("Invalid welcome content".into()); }
-    let lyra_dir = app.path().document_dir().map_err(|e| e.to_string())?.join("lyra");
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = workspace::tree_mutation_gate().read().await;
+    let lyra_dir = ws.workspace_dir.clone();
     gdrive::sync::ensure_safe_base_dir(&lyra_dir)?;
     let target = gdrive::sync::resolve_safe_path(&lyra_dir, NAME)?;
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
@@ -1070,7 +1082,8 @@ async fn create_internal_welcome(app: tauri::AppHandle, content: String) -> Resu
 
 #[tauri::command]
 async fn was_welcome_deleted(app: tauri::AppHandle) -> Result<bool, String> {
-    let lyra_dir = app.path().document_dir().map_err(|e| e.to_string())?.join("lyra");
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     gdrive::recover_local_delete_at(&lyra_dir)?;
     if lyra_dir.join("¡Bienvenid@ a Lyra!.txt").exists() { return Ok(false); }
@@ -1084,12 +1097,10 @@ async fn save_note_atomic(
     content: String,
     expected_identity: String,
     expected_physical_hash: String,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<SaveNoteResult, String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     // Coordinación exclusiva por archivo para mitigar condiciones de carrera TOCTOU
     // con descargas o reemplazos concurrentes del motor de Google Drive.
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
@@ -1118,7 +1129,8 @@ struct OpenedNote { identity: String, content: String, physical_hash: String, fi
 
 #[tauri::command]
 async fn open_note_identity(app: tauri::AppHandle, file_name: String) -> Result<OpenedNote, String> {
-    let lyra_dir = app.path().document_dir().map_err(|e| e.to_string())?.join("lyra");
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     gdrive::recover_local_delete_at(&lyra_dir)?;
     let _ = folders::recover_move_at(&lyra_dir);
@@ -1146,8 +1158,20 @@ async fn open_note_identity(app: tauri::AppHandle, file_name: String) -> Result<
 }
 
 #[tauri::command]
-async fn metadata_identity(app: tauri::AppHandle, kind: String, path: String, create: bool, legacy: bool) -> Result<Option<String>, String> {
-    let lyra_dir = app.path().document_dir().map_err(|e| e.to_string())?.join("lyra");
+async fn metadata_identity(
+    app: tauri::AppHandle,
+    kind: String,
+    path: String,
+    create: bool,
+    legacy: bool,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<Option<String>, String> {
+    let ws = if create {
+        workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?
+    } else {
+        workspace::acquire_workspace_read(&app, expected_workspace_epoch).await?
+    };
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     match kind.as_str() {
         "file" => {
@@ -1164,65 +1188,63 @@ async fn metadata_identity(app: tauri::AppHandle, kind: String, path: String, cr
 
 #[tauri::command]
 async fn pending_save_conflicts(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let lyra_dir = app.path().document_dir().map_err(|e| e.to_string())?.join("lyra");
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     local_identity::pending_save_conflicts(&lyra_dir)
 }
 
 #[tauri::command]
-async fn remap_note_identity(app: tauri::AppHandle, old_name: String, new_name: String) -> Result<(), String> {
-    let lyra_dir = app.path().document_dir().map_err(|e| e.to_string())?.join("lyra");
+async fn remap_note_identity(
+    app: tauri::AppHandle,
+    old_name: String,
+    new_name: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<(), String> {
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = workspace::tree_mutation_gate().read().await;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     local_identity::remap_notes(&lyra_dir, &[(old_name, new_name)])
 }
 
 #[tauri::command]
-fn save_draft_file(
+async fn save_draft_file(
     app: tauri::AppHandle,
     draft_id: String,
     payload_json: String,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<(), String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     drafts::save_draft_file(&lyra_dir, &draft_id, &payload_json)
 }
 
 #[tauri::command]
-fn read_draft_file(
+async fn read_draft_file(
     app: tauri::AppHandle,
     draft_id: String,
 ) -> Result<Option<String>, String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     drafts::read_draft_file(&lyra_dir, &draft_id)
 }
 
 #[tauri::command]
-fn delete_draft_file(
+async fn delete_draft_file(
     app: tauri::AppHandle,
     draft_id: String,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<(), String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+    let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     drafts::delete_draft_file(&lyra_dir, &draft_id)
 }
 
 #[tauri::command]
-fn check_and_drain_recovered_notes(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+async fn check_and_drain_recovered_notes(app: tauri::AppHandle) -> Result<Vec<String>, String> {
+    let ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
 
     // Escanear temporales huérfanos que hayan superado el TTL
     gdrive::sync::clean_stale_tmp_save_files(&lyra_dir);
@@ -1342,11 +1364,48 @@ fn main() {
 
             gdrive::sync::set_app_handle_for_recovery(app.handle().clone());
 
+            if let Ok(doc_dir) = app.path().document_dir() {
+                let lyra_root = doc_dir.join("lyra");
+                match workspace::initialize_workspaces_at(&lyra_root) {
+                    Ok(init) => {
+                        let _ = workspace::init_workspace_gate(workspace::WorkspaceState {
+                            workspace_id: init.registry.active_workspace_id.clone(),
+                            workspace_dir: init.active_dir.clone(),
+                            workspace_rel: init.active_rel.clone(),
+                            account_sub: init
+                                .registry
+                                .workspaces
+                                .get(&init.registry.active_workspace_id)
+                                .and_then(|d| d.account_sub.clone()),
+                            epoch: 1,
+                        });
+                    }
+                    Err(err) => {
+                        eprintln!("[Workspace] Error inicializando workspaces en {}: {err}", lyra_root.display());
+                        let local_dir = lyra_root.join("workspaces").join("local");
+                        if let Err(dir_err) = std::fs::create_dir_all(&local_dir) {
+                            eprintln!("[Workspace] No se pudo crear fallback workspaces/local: {dir_err}");
+                        }
+                        let _ = workspace::init_workspace_gate(workspace::WorkspaceState {
+                            workspace_id: "local".to_string(),
+                            workspace_dir: local_dir,
+                            workspace_rel: "workspaces/local".to_string(),
+                            account_sub: None,
+                            epoch: 1,
+                        });
+                    }
+                }
+            }
+
             let cleanup_handle = app.handle().clone();
             std::thread::spawn(move || {
                 if let Ok(doc_dir) = cleanup_handle.path().document_dir() {
-                    let lyra_dir = doc_dir.join("lyra");
-                    gdrive::sync::clean_stale_tmp_save_files(&lyra_dir);
+                    let fallback_dir = doc_dir.join("lyra").join("workspaces").join("local");
+                    let target_dir = workspace::workspace_gate()
+                        .try_read()
+                        .map(|g| g.workspace_dir.clone())
+                        .unwrap_or(fallback_dir);
+                    gdrive::sync::clean_stale_tmp_save_files(&target_dir);
                 }
             });
 
@@ -1425,6 +1484,12 @@ fn main() {
             gdrive::archive_initialize,
             gdrive::archive_set,
             gdrive::archive_get_projection,
+            gdrive::workspace_get_active,
+            gdrive::gdrive_login_complete,
+            gdrive::gdrive_logout_v3,
+            gdrive::gdrive_get_notifications,
+            gdrive::gdrive_acknowledge_notification,
+            gdrive::gdrive_resolve_conflict,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application");

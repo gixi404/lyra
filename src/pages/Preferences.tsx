@@ -19,10 +19,12 @@ import {
 import { twMerge } from "tailwind-merge";
 import MainContainer from "../components/MainContainer.tsx";
 import DefaultAppModal from "../components/DefaultAppModal.tsx";
+import DriveBackupSection from "../components/DriveBackupSection.tsx";
 import usePreferences from "../hooks/usePreferences.ts";
 import useScrollSpeed from "../hooks/useScrollSpeed.ts";
 import useStorage from "../hooks/useStorage.ts";
-import { MAIN_FOLDER, PAGES, THEMES } from "../utils/consts.ts";
+import { PAGES, THEMES } from "../utils/consts.ts";
+import { getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
 import translations from "../utils/dictionary.ts";
 import { navigation, scrollToNovedades, themes } from "../utils/helpers.ts";
 import {
@@ -278,7 +280,7 @@ function Preferences(): Component {
   async function openFolder(): Promise<void> {
     try {
       const docPath: string = await documentDir();
-      const path: string = await join(docPath, MAIN_FOLDER);
+      const path: string = await join(docPath, getActiveWorkspaceFolder());
       await invoke("open_folder", { path });
     } catch (err) {
       logger.error(`catch 'openFolder' ${err instanceof Error ? err.message : String(err)}`);
@@ -632,6 +634,9 @@ function Preferences(): Component {
               </button>
             </div>
 
+
+            {/* Copia de seguridad (Google Drive) */}
+            <DriveBackupSection isDay={isDay} />
 
             {/* Bloque inferior: Novedades y Atajos */}
             <div className="w-full flex flex-col gap-y-4">

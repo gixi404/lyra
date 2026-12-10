@@ -6,6 +6,7 @@ import { getFileBaseName, getFileDirectory } from "../utils/noteName.ts";
 import { displayFolderName, displayNoteName } from "../utils/visibleNames.ts";
 import { moveLocalPath, recoverArchivedPathTo } from "../utils/pathOperations.ts";
 import { fileStore } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import useStorage from "../hooks/useStorage.ts";
 import { savePersistentPreferencesNow } from "../utils/persistentPreferences.ts";
 import { expandAncestorsForNote, expandParentPath, readFolderExpandedState } from "../utils/folderTree.ts";
@@ -123,7 +124,7 @@ export default function MoveItemDialog({ isOpen, kind, itemName, onClose, exclud
     const validation = validateVisibleEntryName(name, "folder");
     if (!validation.ok) throw new Error(validation.reason ?? "El nombre no es válido");
     const { physicalPath, visibleSegment } = resolveNewFolderPhysicalPath(name, parent);
-    await invoke("create_folder", { relativePath: physicalPath });
+    await invoke("create_folder", { relativePath: physicalPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
     fileStore.getState().setFolders([...fileStore.getState().folders, physicalPath]);
     // Confirmar metadatos visibles tras la creación física.
     commitVisibleName(physicalPath, "folder", visibleSegment);

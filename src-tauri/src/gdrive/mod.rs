@@ -1,10 +1,18 @@
 pub mod auth;
 pub mod archive;
+pub mod backup;
 pub mod client;
 pub mod credential_store;
+pub mod journal;
+pub mod meta;
 pub mod provenance;
+pub mod restore;
+pub mod scanner;
 pub mod sync;
+pub mod tombstones;
 pub mod types;
+#[cfg(test)]
+mod phase6_tests;
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{Emitter, Manager};
@@ -259,7 +267,12 @@ static SYNC_QUEUED_CONTEXT: std::sync::Mutex<Option<(SyncReason, Option<String>)
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-enum SyncReason { Background = 0, InitialConnection = 1, Authorization = 2 }
+enum SyncReason {
+    Background = 0,
+    #[cfg_attr(not(test), allow(dead_code))]
+    InitialConnection = 1,
+    Authorization = 2,
+}
 
 fn prefer_queued_context(
     current: Option<(SyncReason, Option<String>)>,
@@ -332,11 +345,8 @@ pub async fn gdrive_login(_app: tauri::AppHandle, _client_request_id: Option<Str
         provenance::start_account_session(&lyra_dir, &account.account_key, account.epoch)?;
     }
 
-    // Trigger initial sync in background
-    let app_clone = _app.clone();
-    tokio::spawn(async move {
-        let _ = run_sync_with_reason(app_clone, SyncReason::InitialConnection, _client_request_id).await;
-    });
+    // La sincronización inicial no se dispara aquí: espera a que el usuario
+    // confirme la transición de workspace vía `gdrive_login_complete`.
     Ok(profile)
 }
 
@@ -496,7 +506,7 @@ async fn run_sync_with_reason(app: tauri::AppHandle, mut reason: SyncReason, mut
             }
         };
 
-        let result = sync::run_sync_with_id(&app, &sync_id).await;
+        let result = run_v3_sync_cycle(&app, &sync_id).await;
 
         match result {
             Ok(mut res) => {
@@ -546,13 +556,305 @@ async fn run_sync_with_reason(app: tauri::AppHandle, mut reason: SyncReason, mut
     Ok(final_result)
 }
 
+pub(crate) fn record_v3_file_deletion_at(
+    ws_dir: &std::path::Path,
+    sub: &str,
+    email: &str,
+    file_name: &str,
+) -> Result<Option<types::PendingDeletionV3>, String> {
+    let mut manifest = journal::load_manifest_v3(ws_dir, "desktop", sub, email)?;
+    let reg_id = crate::local_identity::registered_note_id(ws_dir, file_name)?;
+    let found_id = reg_id
+        .filter(|id| manifest.files.contains_key(id))
+        .or_else(|| {
+            manifest
+                .files
+                .iter()
+                .find(|(_, e)| e.rel_path == file_name)
+                .map(|(id, _)| id.clone())
+        });
+    let Some(lyra_id) = found_id else {
+        return Ok(None);
+    };
+    let Some(entry) = manifest.files.get(&lyra_id).cloned() else {
+        return Ok(None);
+    };
+    let pending = types::PendingDeletionV3 {
+        event_id: format!("{:032x}", rand::random::<u128>()),
+        lyra_id: lyra_id.clone(),
+        kind: types::DeletionKind::File,
+        drive_id: entry.drive_id.clone(),
+        rel_path: entry.rel_path.clone(),
+        last_synced_sha256: Some(entry.synced_sha256.clone()),
+        last_synced_md5: Some(entry.synced_md5.clone()),
+        parent_folder_tombstone_id: None,
+        deleted_at: chrono::Utc::now().timestamp_millis(),
+    };
+    manifest.pending_deletions.insert(lyra_id.clone(), pending.clone());
+    manifest.files.remove(&lyra_id);
+    journal::save_manifest_v3(ws_dir, &manifest)?;
+    Ok(Some(pending))
+}
+
+pub(crate) fn record_v3_folder_tree_deletion_at(
+    ws_dir: &std::path::Path,
+    sub: &str,
+    email: &str,
+    root_folder_rel: &str,
+    deleted_folders: &[String],
+    note_paths: &[String],
+) -> Result<Vec<types::PendingDeletionV3>, String> {
+    let mut manifest = journal::load_manifest_v3(ws_dir, "desktop", sub, email)?;
+    let now = chrono::Utc::now().timestamp_millis();
+    let mut recorded = Vec::new();
+    let mut root_event_id: Option<String> = None;
+
+    // Registrar primero la carpeta raíz para enlazar parent_folder_tombstone_id
+    let mut ordered_folders: Vec<String> = Vec::with_capacity(deleted_folders.len());
+    ordered_folders.push(root_folder_rel.to_string());
+    for f in deleted_folders {
+        if f != root_folder_rel {
+            ordered_folders.push(f.clone());
+        }
+    }
+
+    for folder_rel in &ordered_folders {
+        let found_id = manifest
+            .folders
+            .iter()
+            .find(|(_, e)| e.rel_path == *folder_rel)
+            .map(|(id, _)| id.clone());
+        if let Some(fid) = found_id {
+            if let Some(entry) = manifest.folders.get(&fid).cloned() {
+                let event_id = format!("{:032x}", rand::random::<u128>());
+                if folder_rel == root_folder_rel {
+                    root_event_id = Some(event_id.clone());
+                }
+                let pending = types::PendingDeletionV3 {
+                    event_id,
+                    lyra_id: fid.clone(),
+                    kind: types::DeletionKind::Folder,
+                    drive_id: entry.drive_id,
+                    rel_path: entry.rel_path,
+                    last_synced_sha256: None,
+                    last_synced_md5: None,
+                    parent_folder_tombstone_id: if folder_rel == root_folder_rel {
+                        None
+                    } else {
+                        root_event_id.clone()
+                    },
+                    deleted_at: now,
+                };
+                manifest.pending_deletions.insert(fid.clone(), pending.clone());
+                manifest.folders.remove(&fid);
+                recorded.push(pending);
+            }
+        }
+    }
+
+    for note_rel in note_paths {
+        let found_id = manifest
+            .files
+            .iter()
+            .find(|(_, e)| e.rel_path == *note_rel)
+            .map(|(id, _)| id.clone());
+        if let Some(nid) = found_id {
+            if let Some(entry) = manifest.files.get(&nid).cloned() {
+                let pending = types::PendingDeletionV3 {
+                    event_id: format!("{:032x}", rand::random::<u128>()),
+                    lyra_id: nid.clone(),
+                    kind: types::DeletionKind::File,
+                    drive_id: entry.drive_id,
+                    rel_path: entry.rel_path,
+                    last_synced_sha256: Some(entry.synced_sha256),
+                    last_synced_md5: Some(entry.synced_md5),
+                    parent_folder_tombstone_id: root_event_id.clone(),
+                    deleted_at: now,
+                };
+                manifest.pending_deletions.insert(nid.clone(), pending.clone());
+                manifest.files.remove(&nid);
+                recorded.push(pending);
+            }
+        }
+    }
+
+    if !recorded.is_empty() {
+        journal::save_manifest_v3(ws_dir, &manifest)?;
+    }
+    Ok(recorded)
+}
+
+/// Ejecuta el ciclo completo v3.7 de respaldo y restauración:
+/// 1. Recuperación obligatoria de WAL (`recover_pending_wal` + `recover_local_tombstone_apply_ops`).
+/// 2. Resolución verificada de raíz + publicación de tombstones locales pendientes.
+/// 3. Escaneo remoto completo (fail-closed), aplicación de tombstones remotos y restauración.
+/// 4. Escaneo local completo (streaming SHA-256 + MD5), respaldo incremental y actualización de conflictos.
+/// 5. Persistencia durable de manifiesto v3 y caché de tombstones verificando `workspace_epoch`.
+pub async fn run_v3_sync_cycle(app: &tauri::AppHandle, sync_id: &str) -> Result<SyncResult, String> {
+    if !REMOTE_SYNC_ENABLED {
+        return Ok(SyncResult {
+            sync_id: "disabled".to_string(),
+            ..Default::default()
+        });
+    }
+
+    let (ws_dir, start_epoch) = {
+        let ws = crate::workspace::acquire_workspace_read(app, None).await?;
+        (ws.workspace_dir.clone(), ws.epoch)
+    };
+    let _sync_guard = crate::workspace::sync_execution_lock().lock().await;
+    let (cancel, _cancel_guard) = crate::workspace::CycleCancellation::register_new();
+
+    let account = auth::verify_current_account(app)?;
+    let derived_key = auth::derive_account_key(&account.sub);
+    let client = client::DriveClient::new_with_app_for_account(app, &account.account_key, account.epoch)?;
+
+    let (mut manifest, mut tombstones_cache) = {
+        let _mguard = sync::MANIFEST_LOCK.lock().await;
+        (
+            journal::load_manifest_v3(&ws_dir, "desktop", &account.sub, &account.email)?,
+            tombstones::load_tombstones_cache(&ws_dir)?,
+        )
+    };
+
+    // 1. Recuperación WAL obligatoria antes de iniciar cualquier ciclo nuevo
+    backup::recover_pending_wal(
+        &client,
+        "",
+        &ws_dir,
+        &derived_key,
+        &mut manifest,
+        &mut tombstones_cache,
+        &cancel,
+    )
+    .await?;
+
+    restore::recover_local_tombstone_apply_ops(
+        &ws_dir,
+        &mut manifest,
+        &mut tombstones_cache,
+        crate::workspace::workspace_gate(),
+        crate::workspace::tree_mutation_gate(),
+    )
+    .await?;
+
+    // 2. Resolución verificada de carpeta raíz y publicación de tombstones pendientes
+    if manifest.drive_root_folder_id.is_empty() {
+        let root_id = backup::resolve_verified_root_folder(
+            &client,
+            "",
+            &ws_dir,
+            &mut manifest,
+            &derived_key,
+            &cancel,
+        )
+        .await?;
+        manifest.drive_root_folder_id = root_id;
+    }
+
+    let deleted_remote = restore::publish_pending_deletions(
+        &client,
+        "",
+        &ws_dir,
+        &derived_key,
+        &mut manifest,
+        &mut tombstones_cache,
+        &cancel,
+    )
+    .await?;
+
+    // 3. Escaneo remoto fail-closed, tombstones remotos y restauración
+    let remote_scan = scanner::scan_remote_complete(
+        &client,
+        "",
+        &manifest.drive_root_folder_id,
+        &derived_key,
+    )
+    .await?;
+
+    restore::process_remote_tombstones(
+        &client,
+        "",
+        &ws_dir,
+        &mut manifest,
+        &mut tombstones_cache,
+        &remote_scan,
+        crate::workspace::workspace_gate(),
+        crate::workspace::tree_mutation_gate(),
+        &cancel,
+    )
+    .await?;
+
+    let downloaded = restore::restore_missing_from_remote(
+        &client,
+        "",
+        &ws_dir,
+        &mut manifest,
+        &tombstones_cache,
+        &remote_scan,
+        &cancel,
+    )
+    .await?;
+
+    // 4. Escaneo local completo, respaldo y actualización de conflictos
+    let local_scan = scanner::scan_local_complete(&ws_dir)?;
+    let mut report = backup::run_backup_pass(
+        &client,
+        "",
+        &ws_dir,
+        &derived_key,
+        &mut manifest,
+        &mut tombstones_cache,
+        &local_scan,
+        &remote_scan,
+        &cancel,
+    )
+    .await?;
+
+    restore::refresh_open_conflicts(&client, "", &ws_dir, &mut manifest, &remote_scan, &cancel).await?;
+
+    if let Some(ref meta_entry) = remote_scan.meta_item {
+        if let Ok(raw_meta) = client.download_file("", &meta_entry.meta.id).await {
+            if let Ok(meta::MetaParseOutcome::UnsupportedFuture { .. }) = meta::parse_remote_meta(&raw_meta) {
+                report.status = types::BackupHealthStatus::ProtocolUnsupported;
+                manifest.last_status = types::BackupHealthStatus::ProtocolUnsupported;
+            }
+        }
+    }
+
+    // 5. Verificar que el workspace no cambió durante el ciclo antes de persistir estado final
+    {
+        let _ws_check = crate::workspace::acquire_workspace_read(app, Some(start_epoch)).await?;
+        let _mguard = sync::MANIFEST_LOCK.lock().await;
+        journal::save_manifest_v3(&ws_dir, &manifest)?;
+        tombstones::save_tombstones_cache(&ws_dir, &tombstones_cache)?;
+    }
+
+    Ok(SyncResult {
+        sync_id: sync_id.to_string(),
+        uploaded: report.uploaded,
+        downloaded,
+        conflicts: report.conflicts_opened,
+        deleted_remote,
+        errors: report.errors,
+        pending_authorization: false,
+        blocked_uploads: Vec::new(),
+        archive_conflicts: Vec::new(),
+        health_status: Some(report.status),
+        skipped_items: manifest.last_skipped,
+        unresolved_conflicts: manifest.unresolved_conflicts.into_values().collect(),
+    })
+}
+
 #[tauri::command]
-pub async fn gdrive_delete_file(app: tauri::AppHandle, file_name: String) -> Result<(), String> {
-    let doc_dir = app
-        .path()
-        .document_dir()
-        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
-    let lyra_dir = doc_dir.join("lyra");
+pub async fn gdrive_delete_file(
+    app: tauri::AppHandle,
+    file_name: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<(), String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let lyra_dir = ws.workspace_dir.clone();
     let local_file_path = sync::resolve_safe_path(&lyra_dir, &file_name)
         .map_err(|e| format!("Nombre de archivo inválido o peligroso: {e}"))?;
 
@@ -565,91 +867,50 @@ pub async fn gdrive_delete_file(app: tauri::AppHandle, file_name: String) -> Res
         });
     }
 
-    let remote_deletion = {
-        // 1. Cargar manifiesto con bloqueo
+    let account_and_pending = {
         let _guard = sync::MANIFEST_LOCK.lock().await;
         let account = auth::verify_current_account(&app).ok();
-        let manifest_path = account.as_ref()
-            .map(|a| sync::get_manifest_path_for_account(&lyra_dir, &a.account_key))
-            .unwrap_or_else(|| sync::get_legacy_manifest_path(&lyra_dir));
-        let mut manifest = if let Some(a) = &account {
-            sync::load_manifest_for_account_dir(&lyra_dir, &a.account_key, Some(&a.email))
+        let pending = if let Some(ref acc) = account {
+            record_v3_file_deletion_at(&lyra_dir, &acc.sub, &acc.email, &file_name)?
         } else {
-            sync::load_manifest_from_path(&manifest_path)
+            None
         };
 
-        // 2. Extraer drive_id si estaba registrado y conservar copia para posible rollback
-        let drive_id = manifest.files.get(&file_name).map(|item| item.drive_id.clone());
-        let previous_manifest_item = manifest.files.get(&file_name).cloned();
+        // Borrado local durable vía LocalDeleteJournal (staging + limpieza atómica)
+        delete_local_note_at(&lyra_dir, &file_name, &local_file_path, |path| {
+            trash::delete(path).map_err(|error| std::io::Error::other(error.to_string()))
+        })?;
 
-        let deletion_identity = match (&account, &drive_id) {
-            (Some(account), Some(id)) => provenance::authorized_deletion(
-                &lyra_dir, &file_name, &account.account_key, id,
-            )?,
-            _ => None,
-        };
-
-        // Retire before deletion so any later reuse of the name cannot inherit
-        // permissions, even if the process stops between file and ledger writes.
-        provenance::retire_note(&lyra_dir, &file_name)?;
-
-        // Only a bound note may create a remote tombstone. A local deletion is
-        // still allowed when no account is connected or the binding is absent.
-        let now = chrono::Utc::now().timestamp_millis();
-        let mut pending_for_remote = None;
-        if let (Some(account), Some(note_id), Some(id)) = (&account, &deletion_identity, &drive_id) {
-            let pending = types::PendingDeletion {
-                drive_id: Some(id.clone()), deleted_at: now,
-                account_key: Some(account.account_key.clone()), note_id: Some(note_id.clone()),
-            };
-            manifest.pending_deletions.insert(file_name.clone(), pending.clone());
-            pending_for_remote = Some(pending);
-            manifest.files.remove(&file_name);
-        }
-
-        // 4. Guardar manifiesto de forma atómica antes del borrado físico
-        sync::save_manifest_to_path(&manifest_path, &manifest)?;
-
-        // 5. Eliminar el archivo local del disco
-        if local_file_path.exists() {
-            if let Err(e) = trash::delete(&local_file_path) {
-                // ROLLBACK: si falla la eliminación física local, revertir el manifiesto inmediatamente
-                #[cfg(debug_assertions)]
-                eprintln!("[gdrive_delete_file] Error eliminando '{}': {e}. Revertiendo tombstone en manifiesto...", local_file_path.display());
-                manifest.pending_deletions.remove(&file_name);
-                if let Some(prev) = previous_manifest_item {
-                    manifest.files.insert(file_name.clone(), prev);
-                }
-                if let Err(save_err) = sync::save_manifest_to_path(&manifest_path, &manifest) {
-                    #[cfg(debug_assertions)]
-                    eprintln!("[gdrive_delete_file] Error al persistir el rollback del manifiesto: {save_err}");
-                    return Err(format!("No se pudo eliminar el archivo local ({e}) y falló el guardado del rollback: {save_err}"));
-                }
-                return Err(format!("No se pudo enviar el archivo a la papelera del sistema: {e}"));
-            }
-        }
-
-        account.zip(pending_for_remote).map(|(account, pending)| (account, pending, manifest_path))
+        account.zip(pending)
     };
 
-    // 6. Si hay drive_id y credenciales activas, intentar enviar a papelera inmediatamente
-    // La nota eliminada deja de estar asociada a esta cuenta.
-    if let Some((account, pending, manifest_path)) = remote_deletion {
+    if let Some((account, _pending)) = account_and_pending {
         if let Ok(client) = client::DriveClient::new_with_app_for_account(&app, &account.account_key, account.epoch) {
-            let did = pending.drive_id.clone().ok_or("Missing remote deletion ID")?;
-            if let Err(_e) = execute_remote_deletion(
-                &lyra_dir, &manifest_path, &file_name, &pending, &account.account_key,
-                || client.trash_file("", &did),
-            ).await {
-                #[cfg(debug_assertions)]
-                eprintln!("[gdrive_delete_file] La eliminación remota de '{file_name}' queda pendiente: {_e}");
-            }
+            let derived_key = auth::derive_account_key(&account.sub);
+            let mut manifest = {
+                let _guard = sync::MANIFEST_LOCK.lock().await;
+                journal::load_manifest_v3(&lyra_dir, "desktop", &account.sub, &account.email)?
+            };
+            let mut tombstones_cache = tombstones::load_tombstones_cache(&lyra_dir)?;
+            let (cancel, _cancel_guard) = crate::workspace::CycleCancellation::register_new();
+            let _ = restore::publish_pending_deletions(
+                &client,
+                "",
+                &lyra_dir,
+                &derived_key,
+                &mut manifest,
+                &mut tombstones_cache,
+                &cancel,
+            )
+            .await;
+            let _ = tombstones::save_tombstones_cache(&lyra_dir, &tombstones_cache);
         }
     }
 
     Ok(())
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 async fn execute_remote_deletion<F, Fut>(
     lyra_dir: &std::path::Path,
     manifest_path: &std::path::Path,
@@ -776,7 +1037,8 @@ pub async fn gdrive_manage_local_notes(_app: tauri::AppHandle, _reopen_declined:
 #[tauri::command]
 pub async fn gdrive_is_internal_welcome(app: tauri::AppHandle, file_name: String) -> Result<bool, String> {
     // Operación local de procedencia; debe seguir disponible con sincronización remota deshabilitada.
-    let lyra_dir = resolve_lyra_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     sync::resolve_safe_path(&lyra_dir, &file_name)?;
     let _guard = sync::MANIFEST_LOCK.lock().await;
     provenance::is_verified_internal_welcome(&lyra_dir, &file_name)
@@ -803,9 +1065,12 @@ pub async fn gdrive_note_renamed(
     app: tauri::AppHandle,
     old_name: String,
     new_name: String,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<bool, String> {
     // Operación local de identidad/procedencia y renombrado físico; no depende de red remota.
-    let lyra_dir = resolve_lyra_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let lyra_dir = ws.workspace_dir.clone();
     let old_path = sync::resolve_safe_path(&lyra_dir, &old_name)?;
     let new_path = sync::ensure_safe_parent_hierarchy(&lyra_dir, &new_name)?;
     let _guard = sync::MANIFEST_LOCK.lock().await;
@@ -828,8 +1093,13 @@ pub async fn gdrive_note_renamed(
 }
 
 #[tauri::command]
-pub async fn archive_initialize(app: tauri::AppHandle, archived_names: Vec<String>) -> Result<archive::ArchiveProjection, String> {
-    let lyra_dir = resolve_lyra_dir(&app)?;
+pub async fn archive_initialize(
+    app: tauri::AppHandle,
+    archived_names: Vec<String>,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<archive::ArchiveProjection, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = archive::ARCHIVE_LOCK.lock().await;
     archive::initialize_legacy(&lyra_dir, &archived_names)?;
@@ -838,8 +1108,14 @@ pub async fn archive_initialize(app: tauri::AppHandle, archived_names: Vec<Strin
 }
 
 #[tauri::command]
-pub async fn archive_set(app: tauri::AppHandle, file_name: String, archived: bool) -> Result<archive::ArchiveProjection, String> {
-    let lyra_dir = resolve_lyra_dir(&app)?;
+pub async fn archive_set(
+    app: tauri::AppHandle,
+    file_name: String,
+    archived: bool,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<archive::ArchiveProjection, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = archive::ARCHIVE_LOCK.lock().await;
     let account = if REMOTE_SYNC_ENABLED { auth::verify_current_account(&app).ok() } else { None };
@@ -852,11 +1128,231 @@ pub async fn archive_set(app: tauri::AppHandle, file_name: String, archived: boo
 
 #[tauri::command]
 pub async fn archive_get_projection(app: tauri::AppHandle) -> Result<archive::ArchiveProjection, String> {
-    let lyra_dir = resolve_lyra_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_dir = ws.workspace_dir.clone();
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = archive::ARCHIVE_LOCK.lock().await;
     let account = if REMOTE_SYNC_ENABLED { auth::verify_current_account(&app).ok() } else { None };
     archive::projection(&lyra_dir, account.as_ref().map(|a| a.account_key.as_str()))
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveWorkspacePayload {
+    pub workspace_id: String,
+    pub workspace_rel: String,
+    pub account_sub: Option<String>,
+    pub epoch: u64,
+}
+
+#[tauri::command]
+pub async fn workspace_get_active(app: tauri::AppHandle) -> Result<ActiveWorkspacePayload, String> {
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    Ok(ActiveWorkspacePayload {
+        workspace_id: ws.workspace_id.clone(),
+        workspace_rel: ws.workspace_rel.clone(),
+        account_sub: ws.account_sub.clone(),
+        epoch: ws.epoch,
+    })
+}
+
+/// Transición pura de workspace hacia una cuenta Google bajo `L1 (write)` sin re-entrada.
+pub async fn transition_to_account_workspace(
+    gate: &tokio::sync::RwLock<crate::workspace::WorkspaceState>,
+    base_lyra_dir: &std::path::Path,
+    account_sub: &str,
+    account_email: &str,
+    copy_local_to_account: bool,
+    expected_workspace_epoch: u64,
+) -> Result<crate::workspace::WorkspaceState, String> {
+    let desc = crate::workspace::ensure_account_workspace_at(base_lyra_dir, account_sub, account_email)?;
+    let dst_dir = crate::workspace::resolve_workspace_dir(base_lyra_dir, &desc.id)?;
+
+    crate::workspace::transition_workspace_with_timeout(
+        gate,
+        crate::workspace::TRANSITION_ACQUIRE_TIMEOUT,
+        |ws| {
+            crate::workspace::require_expected_epoch(
+                &crate::workspace::WorkspaceState {
+                    epoch: ws.epoch - 1,
+                    ..ws.clone()
+                },
+                expected_workspace_epoch,
+            )?;
+            if copy_local_to_account && ws.workspace_dir != dst_dir && ws.workspace_dir.exists() {
+                crate::workspace::copy_workspace_contents_isolated_at(&ws.workspace_dir, &dst_dir)?;
+            }
+            ws.workspace_id = desc.id.clone();
+            ws.workspace_dir = dst_dir.clone();
+            ws.workspace_rel = format!("{}/{}", crate::workspace::WORKSPACES_DIR_NAME, desc.id);
+            ws.account_sub = Some(account_sub.to_string());
+            Ok(())
+        },
+    )
+    .await
+}
+
+/// Transición pura de vuelta al workspace `local` bajo `L1 (write)` sin re-entrada.
+pub async fn transition_to_local_workspace(
+    gate: &tokio::sync::RwLock<crate::workspace::WorkspaceState>,
+    base_lyra_dir: &std::path::Path,
+    copy_to_local: bool,
+    expected_workspace_epoch: u64,
+) -> Result<crate::workspace::WorkspaceState, String> {
+    let local_dir = crate::workspace::resolve_workspace_dir(base_lyra_dir, "local")?;
+    std::fs::create_dir_all(&local_dir).map_err(|e| format!("No se pudo preparar workspace local: {e}"))?;
+
+    crate::workspace::transition_workspace_with_timeout(
+        gate,
+        crate::workspace::TRANSITION_ACQUIRE_TIMEOUT,
+        |ws| {
+            crate::workspace::require_expected_epoch(
+                &crate::workspace::WorkspaceState {
+                    epoch: ws.epoch - 1,
+                    ..ws.clone()
+                },
+                expected_workspace_epoch,
+            )?;
+            if copy_to_local && ws.workspace_dir != local_dir && ws.workspace_dir.exists() {
+                crate::workspace::copy_workspace_contents_isolated_at(&ws.workspace_dir, &local_dir)?;
+            }
+            ws.workspace_id = "local".to_string();
+            ws.workspace_dir = local_dir.clone();
+            ws.workspace_rel = format!("{}/local", crate::workspace::WORKSPACES_DIR_NAME);
+            ws.account_sub = None;
+            Ok(())
+        },
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn gdrive_login_complete(
+    app: tauri::AppHandle,
+    copy_local_to_account: bool,
+    expected_workspace_epoch: u64,
+) -> Result<ActiveWorkspacePayload, String> {
+    if !REMOTE_SYNC_ENABLED {
+        return Err("Google Drive está deshabilitado en esta versión".to_string());
+    }
+    let account = auth::verify_current_account(&app)?;
+    let doc_dir = app
+        .path()
+        .document_dir()
+        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
+    let base_lyra_dir = doc_dir.join("lyra");
+    let next = transition_to_account_workspace(
+        crate::workspace::workspace_gate(),
+        &base_lyra_dir,
+        &account.sub,
+        &account.email,
+        copy_local_to_account,
+        expected_workspace_epoch,
+    )
+    .await?;
+    Ok(ActiveWorkspacePayload {
+        workspace_id: next.workspace_id,
+        workspace_rel: next.workspace_rel,
+        account_sub: next.account_sub,
+        epoch: next.epoch,
+    })
+}
+
+#[tauri::command]
+pub async fn gdrive_logout_v3(
+    app: tauri::AppHandle,
+    copy_to_local: bool,
+    expected_workspace_epoch: u64,
+) -> Result<ActiveWorkspacePayload, String> {
+    if !REMOTE_SYNC_ENABLED {
+        return Err("Google Drive está deshabilitado en esta versión".to_string());
+    }
+    let (state, _readable) = {
+        let _guard = sync::MANIFEST_LOCK.lock().await;
+        auth::take_auth_state_for_logout(&app)?
+    };
+    let _ = auth::revoke_logout_state(state).await;
+
+    let doc_dir = app
+        .path()
+        .document_dir()
+        .map_err(|e| format!("No se pudo resolver Documentos: {e}"))?;
+    let base_lyra_dir = doc_dir.join("lyra");
+    let next = transition_to_local_workspace(
+        crate::workspace::workspace_gate(),
+        &base_lyra_dir,
+        copy_to_local,
+        expected_workspace_epoch,
+    )
+    .await?;
+    Ok(ActiveWorkspacePayload {
+        workspace_id: next.workspace_id,
+        workspace_rel: next.workspace_rel,
+        account_sub: next.account_sub,
+        epoch: next.epoch,
+    })
+}
+
+#[tauri::command]
+pub async fn gdrive_get_notifications(
+    app: tauri::AppHandle,
+) -> Result<Vec<tombstones::PersistentSyncNotification>, String> {
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let _guard = sync::MANIFEST_LOCK.lock().await;
+    let cache = tombstones::load_tombstones_cache(&ws.workspace_dir)?;
+    Ok(cache.notifications.into_values().collect())
+}
+
+#[tauri::command]
+pub async fn gdrive_acknowledge_notification(
+    app: tauri::AppHandle,
+    notification_id: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<bool, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _guard = sync::MANIFEST_LOCK.lock().await;
+    let mut cache = tombstones::load_tombstones_cache(&ws.workspace_dir)?;
+    let changed = cache.acknowledge_notification(&notification_id);
+    if changed {
+        tombstones::save_tombstones_cache(&ws.workspace_dir, &cache)?;
+    }
+    Ok(changed)
+}
+
+#[tauri::command]
+pub async fn gdrive_resolve_conflict(
+    app: tauri::AppHandle,
+    conflict_id: String,
+    resolution: types::ConflictResolutionAction,
+    expected_local_sha256: String,
+    expected_workspace_epoch: u64,
+) -> Result<(), String> {
+    if !REMOTE_SYNC_ENABLED {
+        return Err("Google Drive está deshabilitado en esta versión".to_string());
+    }
+    let ws = crate::workspace::acquire_workspace_mutation(&app, Some(expected_workspace_epoch)).await?;
+    let _sync_guard = crate::workspace::sync_execution_lock().lock().await;
+    let account = auth::verify_current_account(&app)?;
+    let derived_key = auth::derive_account_key(&account.sub);
+    let client = client::DriveClient::new_with_app_for_account(&app, &account.account_key, account.epoch)?;
+    let (cancel, _cancel_guard) = crate::workspace::CycleCancellation::register_new();
+
+    let mut manifest = {
+        let _mguard = sync::MANIFEST_LOCK.lock().await;
+        journal::load_manifest_v3(&ws.workspace_dir, "desktop", &account.sub, &account.email)?
+    };
+    restore::resolve_conflict_core(
+        &client,
+        "",
+        &ws.workspace_dir,
+        &derived_key,
+        &mut manifest,
+        &conflict_id,
+        resolution,
+        &expected_local_sha256,
+        &cancel,
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -1279,5 +1775,148 @@ mod disabled_release_tests {
         assert!(!REMOTE_SYNC_ENABLED);
         let pending: Option<provenance::PendingAuthorizationView> = None;
         assert!(pending.is_none());
+    }
+
+    pub(super) static PHASE4_GLOBAL_CYCLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    #[tokio::test]
+    async fn phase4_account_transitions_isolate_workspaces_and_reject_stale_epoch() {
+        let _serial = PHASE4_GLOBAL_CYCLE_LOCK.lock().await;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let lyra_root = tmp.path().join("lyra");
+        std::fs::create_dir_all(lyra_root.join("workspaces/local")).unwrap();
+        let local_dir = lyra_root.join("workspaces/local");
+        std::fs::write(local_dir.join("nota_local.md"), b"contenido local").unwrap();
+
+        let gate = tokio::sync::RwLock::new(crate::workspace::WorkspaceState {
+            workspace_id: "local".into(),
+            workspace_dir: local_dir.clone(),
+            workspace_rel: "workspaces/local".into(),
+            account_sub: None,
+            epoch: 1,
+        });
+
+        // 1. Transición a Cuenta A copiando contenido local de forma aislada
+        let ws_a = transition_to_account_workspace(
+            &gate,
+            &lyra_root,
+            "sub_A",
+            "a@example.com",
+            true,
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws_a.epoch, 2);
+        assert!(ws_a.workspace_dir.join("nota_local.md").exists());
+        assert_eq!(
+            std::fs::read_to_string(ws_a.workspace_dir.join("nota_local.md")).unwrap(),
+            "contenido local"
+        );
+        // Verificar cero hard-links compartidos entre local y Cuenta A
+        assert!(
+            !crate::local_identity::same_physical(
+                &local_dir.join("nota_local.md"),
+                &ws_a.workspace_dir.join("nota_local.md")
+            )
+            .unwrap()
+        );
+
+        // 2. Operación con epoch antiguo (1) falla cerrada
+        {
+            let guard = gate.read().await;
+            assert_eq!(
+                crate::workspace::require_expected_epoch(&guard, 1).unwrap_err(),
+                "WORKSPACE_EPOCH_MISMATCH"
+            );
+        }
+
+        // 3. Crear nota exclusiva en Cuenta A, desconectar (sin copiar a local) y conectar Cuenta B
+        std::fs::write(ws_a.workspace_dir.join("solo_A.md"), b"secreto A").unwrap();
+        let ws_local_back = transition_to_local_workspace(&gate, &lyra_root, false, 2)
+            .await
+            .unwrap();
+        assert_eq!(ws_local_back.epoch, 3);
+        assert!(!ws_local_back.workspace_dir.join("solo_A.md").exists());
+
+        let ws_b = transition_to_account_workspace(
+            &gate,
+            &lyra_root,
+            "sub_B",
+            "b@example.com",
+            false,
+            3,
+        )
+        .await
+        .unwrap();
+        assert_eq!(ws_b.epoch, 4);
+        assert!(!ws_b.workspace_dir.join("solo_A.md").exists());
+        assert!(!ws_b.workspace_dir.join("nota_local.md").exists());
+    }
+
+    #[tokio::test]
+    async fn phase4_transition_cancels_blocked_http_backup_within_timeout() {
+        let _serial = PHASE4_GLOBAL_CYCLE_LOCK.lock().await;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let lyra_root = tmp.path().join("lyra");
+        std::fs::create_dir_all(lyra_root.join("workspaces/local")).unwrap();
+        let ws_dir = lyra_root.join("workspaces/local");
+
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let base_url = format!("http://127.0.0.1:{port}");
+        let (http_reached_tx, http_reached_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+
+        let server_handle = std::thread::spawn(move || {
+            if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                let _ = http_reached_tx.send(());
+                let _ = release_rx.recv_timeout(std::time::Duration::from_secs(5));
+                let _ = req.respond(tiny_http::Response::from_string("{}"));
+            }
+        });
+
+        let gate = std::sync::Arc::new(tokio::sync::RwLock::new(crate::workspace::WorkspaceState {
+            workspace_id: "local".into(),
+            workspace_dir: ws_dir.clone(),
+            workspace_rel: "workspaces/local".into(),
+            account_sub: None,
+            epoch: 1,
+        }));
+
+        let gate_bg = gate.clone();
+        let ws_bg = ws_dir.clone();
+        let backup_task = tokio::spawn(async move {
+            let _l1 = gate_bg.read().await;
+            let (cancel, _guard) = crate::workspace::CycleCancellation::register_new();
+            let client = client::DriveClient::new_with_base_url(base_url).unwrap();
+            let mut manifest = types::BackupManifestV3::new("d".into(), "s".into(), "e".into());
+            manifest.drive_root_folder_id = "d_root".into();
+            backup::resolve_verified_root_folder(&client, "tok", &ws_bg, &mut manifest, "acct", &cancel).await
+        });
+
+        // Esperar a que el respaldo esté bloqueado en la petición HTTP
+        if http_reached_rx.await.is_err() {
+            let res = backup_task.await.unwrap();
+            panic!("El servidor mock no recibió la petición HTTP; backup_task devolvió: {res:?}");
+        }
+
+        // Iniciar transición: cancela el ciclo HTTP en vuelo y adquiere L1(write) rápido
+        let next = transition_to_account_workspace(
+            &gate,
+            &lyra_root,
+            "sub_X",
+            "x@example.com",
+            false,
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(next.epoch, 2);
+
+        let res = backup_task.await.unwrap();
+        assert_eq!(res.unwrap_err(), "BACKUP_CYCLE_CANCELLED");
+        let _ = release_tx.send(());
+        let _ = server_handle.join();
     }
 }

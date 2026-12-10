@@ -13,6 +13,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useShallow } from "zustand/react/shallow";
 import { searchStore, type SortOptionId } from "../store/searchStore.ts";
 import { fileStore } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import type { Component } from "../utils/types.ts";
 import { AlertCircle } from "lucide-react";
 import { includeRetainedExits, isListPathExiting } from "../utils/listExit.ts";
@@ -110,7 +111,7 @@ const ListFiles = memo(({ arr }: Props): Component => {
       for (const path of folderRoots) {
         try {
           const result = await invoke<{ deletedFiles: string[]; deletedFolders: string[] }>(
-            "delete_archived_folder_permanently", { relativePath: path, expected: null },
+            "delete_archived_folder_permanently", { relativePath: path, expected: null, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() },
           );
           deletedFolders.push(...result.deletedFolders);
           cleanupAfterDeletedPaths(result.deletedFolders, result.deletedFiles);

@@ -2,7 +2,12 @@ import { exists, mkdir, readTextFile, writeTextFile } from "@tauri-apps/plugin-f
 import { join } from "@tauri-apps/api/path";
 import { BASE_DIRECTORY, MAIN_FOLDER } from "./consts.ts";
 import { configStore } from "../store/configStore.ts";
+import { getActiveWorkspaceFolder, workspaceStore } from "../store/workspaceStore.ts";
 import { logger } from "./logger.ts";
+
+const GLOBAL_PREFERENCES_FILE_NAME = ".global_preferences.json";
+const GLOBAL_PREFERENCES_BACKUP_FILE_NAME = ".global_preferences.json.bak";
+const GLOBAL_PREFERENCES_CORRUPT_FILE_NAME = ".global_preferences.corrupt.json";
 
 const PREFERENCES_FILE_NAME = ".preferences.json";
 // The webview can only truncate-and-write files (no atomic rename is granted to
@@ -14,9 +19,10 @@ const PREFERENCES_CORRUPT_FILE_NAME = ".preferences.corrupt.json";
 
 export async function ensurePreferencesDirectory(): Promise<void> {
   try {
-    const mainFolderExists = await exists(MAIN_FOLDER, BASE_DIRECTORY);
-    if (!mainFolderExists) {
-      await mkdir(MAIN_FOLDER, { ...BASE_DIRECTORY, recursive: true });
+    const activeFolder = getActiveWorkspaceFolder();
+    const folderExists = await exists(activeFolder, BASE_DIRECTORY);
+    if (!folderExists) {
+      await mkdir(activeFolder, { ...BASE_DIRECTORY, recursive: true });
     }
   } catch (err: unknown) {
     const msg = String(err);
@@ -30,7 +36,7 @@ export async function ensurePreferencesDirectory(): Promise<void> {
   }
 }
 
-export const PERSISTENT_KEYS = [
+export const GLOBAL_PERSISTENT_KEYS = [
   "theme",
   "font",
   "font-size",
@@ -39,6 +45,14 @@ export const PERSISTENT_KEYS = [
   "word-count",
   "last-modified",
   "paragraph-focus",
+  "language",
+  "lyra_theme_migrated_v2",
+  "scroll-speed",
+  "show-file-extension",
+  "caret-particles",
+] as const;
+
+export const WORKSPACE_PERSISTENT_KEYS = [
   "sortOption",
   "folderOrder",
   "fileOrder",
@@ -54,14 +68,14 @@ export const PERSISTENT_KEYS = [
   "metadataIdentityBindings",
   "metadataIdentityHistory",
   "paper",
-  "language",
   "lyra_initialized",
-  "lyra_theme_migrated_v2",
   "welcome_dismissed",
   "welcome_manually_restored",
-  "scroll-speed",
-  "show-file-extension",
-  "caret-particles",
+] as const;
+
+export const PERSISTENT_KEYS = [
+  ...GLOBAL_PERSISTENT_KEYS,
+  ...WORKSPACE_PERSISTENT_KEYS,
 ] as const;
 
 export type PersistentKey = (typeof PERSISTENT_KEYS)[number];
@@ -104,12 +118,20 @@ export interface PreferencesData {
 
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
+export async function getGlobalPreferencesFilePath(): Promise<string> {
+  return join(MAIN_FOLDER, GLOBAL_PREFERENCES_FILE_NAME);
+}
+
+async function getGlobalPreferencesBackupFilePath(): Promise<string> {
+  return join(MAIN_FOLDER, GLOBAL_PREFERENCES_BACKUP_FILE_NAME);
+}
+
 export async function getPreferencesFilePath(): Promise<string> {
-  return join(MAIN_FOLDER, PREFERENCES_FILE_NAME);
+  return join(getActiveWorkspaceFolder(), PREFERENCES_FILE_NAME);
 }
 
 async function getPreferencesBackupFilePath(): Promise<string> {
-  return join(MAIN_FOLDER, PREFERENCES_BACKUP_FILE_NAME);
+  return join(getActiveWorkspaceFolder(), PREFERENCES_BACKUP_FILE_NAME);
 }
 
 function parsePreferencesObject(raw: string): PreferencesData | null {
@@ -122,13 +144,11 @@ function parsePreferencesObject(raw: string): PreferencesData | null {
   }
 }
 
-/**
- * Reads the preferences file. When the main file is empty or unreadable (for
- * example after a crash during a write) the corrupt bytes are preserved and the
- * last complete backup is used instead. The caller must rewrite the main file
- * when `recovered` is true.
- */
-async function readPreferencesWithRecovery(filePath: string): Promise<{ data: PreferencesData | null; recovered: boolean }> {
+async function readJsonWithRecovery(
+  filePath: string,
+  backupPath: string,
+  corruptPath: string
+): Promise<{ data: PreferencesData | null; recovered: boolean }> {
   const content = await readTextFile(filePath, BASE_DIRECTORY);
   const data = parsePreferencesObject(content);
   if (data) return { data, recovered: false };
@@ -136,13 +156,12 @@ async function readPreferencesWithRecovery(filePath: string): Promise<{ data: Pr
   logger.error("El archivo de preferencias está vacío o dañado; se intentará restaurar la copia de respaldo");
   if (content.length > 0) {
     try {
-      await writeTextFile(await join(MAIN_FOLDER, PREFERENCES_CORRUPT_FILE_NAME), content, BASE_DIRECTORY);
+      await writeTextFile(corruptPath, content, BASE_DIRECTORY);
     } catch (err) {
       logger.error("No se pudo conservar el archivo de preferencias dañado:", err);
     }
   }
   try {
-    const backupPath = await getPreferencesBackupFilePath();
     if (await exists(backupPath, BASE_DIRECTORY)) {
       const backup = parsePreferencesObject(await readTextFile(backupPath, BASE_DIRECTORY));
       if (backup) return { data: backup, recovered: true };
@@ -154,14 +173,66 @@ async function readPreferencesWithRecovery(filePath: string): Promise<{ data: Pr
   return { data: null, recovered: false };
 }
 
-async function writePreferencesFile(filePath: string, serialized: string): Promise<void> {
+async function writeJsonWithBackup(
+  filePath: string,
+  backupPath: string,
+  serialized: string
+): Promise<void> {
   try {
-    await writeTextFile(await getPreferencesBackupFilePath(), serialized, BASE_DIRECTORY);
+    await writeTextFile(backupPath, serialized, BASE_DIRECTORY);
   } catch (err) {
-    // The backup is a safety net; the main file is still written and reported on failure.
     logger.warn("No se pudo actualizar la copia de respaldo de preferencias:", err);
   }
   await writeTextFile(filePath, serialized, BASE_DIRECTORY);
+}
+
+async function loadGlobalPreferencesFromDisk(): Promise<void> {
+  try {
+    if (!(await exists(MAIN_FOLDER, BASE_DIRECTORY))) {
+      await mkdir(MAIN_FOLDER, { ...BASE_DIRECTORY, recursive: true });
+    }
+    const globalPath = await getGlobalPreferencesFilePath();
+    if (!(await exists(globalPath, BASE_DIRECTORY))) return;
+
+    const { data, recovered } = await readJsonWithRecovery(
+      globalPath,
+      await getGlobalPreferencesBackupFilePath(),
+      await join(MAIN_FOLDER, GLOBAL_PREFERENCES_CORRUPT_FILE_NAME)
+    );
+    if (!data) return;
+
+    for (const key of GLOBAL_PERSISTENT_KEYS) {
+      const val = data[key];
+      if (val !== undefined && val !== null) {
+        window.localStorage.setItem(key, String(val));
+      }
+    }
+    if (recovered) {
+      await writeJsonWithBackup(
+        globalPath,
+        await getGlobalPreferencesBackupFilePath(),
+        JSON.stringify(data, null, 2)
+      );
+    }
+  } catch (err) {
+    logger.warn("No se pudo cargar .global_preferences.json:", err);
+  }
+}
+
+/**
+ * Recarga exclusivamente las preferencias del workspace activo tras una transición
+ * de cuenta, limpiando primero las claves de contenido del workspace anterior y
+ * conservando intactas las preferencias globales del equipo.
+ */
+export async function reloadWorkspacePreferences(): Promise<void> {
+  for (const key of WORKSPACE_PERSISTENT_KEYS) {
+    if (key === "paper") {
+      window.localStorage.setItem("paper", JSON.stringify([]));
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  }
+  await initPersistentPreferencesInternal();
 }
 
 let initPreferencesPromise: Promise<void> | null = null;
@@ -184,12 +255,19 @@ export async function initPersistentPreferences(): Promise<void> {
 
 async function initPersistentPreferencesInternal(): Promise<void> {
   try {
+    await workspaceStore.getState().initWorkspace();
+    await loadGlobalPreferencesFromDisk();
     await ensurePreferencesDirectory();
+    const activeFolder = getActiveWorkspaceFolder();
     const filePath = await getPreferencesFilePath();
     const hasFile = await exists(filePath, BASE_DIRECTORY);
 
     if (hasFile) {
-      const { data: fileData, recovered } = await readPreferencesWithRecovery(filePath);
+      const { data: fileData, recovered } = await readJsonWithRecovery(
+        filePath,
+        await getPreferencesBackupFilePath(),
+        await join(activeFolder, PREFERENCES_CORRUPT_FILE_NAME)
+      );
       if (fileData) {
         let needsSave = recovered;
 
@@ -205,8 +283,6 @@ async function initPersistentPreferencesInternal(): Promise<void> {
 
         const filePaper = Array.isArray(fileData.paper) ? fileData.paper : null;
 
-        // Al iniciar la aplicación, .preferences.json en disco es la fuente autoritativa
-        // persistente en ~/Documents/lyra/.preferences.json (incluyendo backups externos).
         if (filePaper !== null) {
           window.localStorage.setItem("paper", JSON.stringify(filePaper));
         } else if (localPaper !== null) {
@@ -218,7 +294,7 @@ async function initPersistentPreferencesInternal(): Promise<void> {
           needsSave = true;
         }
 
-        // 2. Sincronizar el resto de preferencias
+        // 2. Sincronizar el resto de preferencias de workspace
         const isThemeMigrated =
           fileData.lyra_theme_migrated_v2 === true ||
           fileData.lyra_theme_migrated_v2 === "true" ||
@@ -232,7 +308,7 @@ async function initPersistentPreferencesInternal(): Promise<void> {
           needsSave = true;
         }
 
-        for (const key of PERSISTENT_KEYS) {
+        for (const key of WORKSPACE_PERSISTENT_KEYS) {
           if (key === "paper") continue;
           const fileVal = fileData[key];
           const localVal = window.localStorage.getItem(key);
@@ -256,7 +332,11 @@ async function initPersistentPreferencesInternal(): Promise<void> {
           const now = Date.now();
           fileData.updatedAt = now;
           window.localStorage.setItem("lyra_preferences_updated_at", String(now));
-          await writePreferencesFile(filePath, JSON.stringify(fileData, null, 2));
+          await writeJsonWithBackup(
+            filePath,
+            await getPreferencesBackupFilePath(),
+            JSON.stringify(fileData, null, 2)
+          );
         }
 
         configStore.getState().bumpPrefTick();
@@ -308,30 +388,49 @@ async function processSaveQueue(): Promise<void> {
 
   try {
     await ensurePreferencesDirectory();
+    const globalPath = await getGlobalPreferencesFilePath();
     const filePath = await getPreferencesFilePath();
     const now = Date.now();
-    const data: PreferencesData = {
+
+    const globalData: Record<string, unknown> = {
+      schema_version: 1,
+      updatedAt: now,
+    };
+    for (const key of GLOBAL_PERSISTENT_KEYS) {
+      const val = window.localStorage.getItem(key);
+      if (val !== null) {
+        globalData[key] = val;
+      }
+    }
+    await writeJsonWithBackup(
+      globalPath,
+      await getGlobalPreferencesBackupFilePath(),
+      JSON.stringify(globalData, null, 2)
+    );
+
+    const wsData: PreferencesData = {
       updatedAt: now,
       initialized: true,
     };
-
-    // El snapshot se captura en el momento exacto de escribir
-    for (const key of PERSISTENT_KEYS) {
+    for (const key of WORKSPACE_PERSISTENT_KEYS) {
       const val = window.localStorage.getItem(key);
       if (val !== null) {
         if (key === "paper") {
           try {
-            data.paper = JSON.parse(val);
+            wsData.paper = JSON.parse(val);
           } catch {
-            data.paper = [];
+            wsData.paper = [];
           }
         } else {
-          (data as Record<string, unknown>)[key] = val;
+          (wsData as Record<string, unknown>)[key] = val;
         }
       }
     }
-
-    await writePreferencesFile(filePath, JSON.stringify(data, null, 2));
+    await writeJsonWithBackup(
+      filePath,
+      await getPreferencesBackupFilePath(),
+      JSON.stringify(wsData, null, 2)
+    );
     window.localStorage.setItem("lyra_preferences_updated_at", String(now));
 
     for (const req of currentBatch) {

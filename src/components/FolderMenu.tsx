@@ -2,6 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Archive, Calendar, FilePlus, FileText, FolderPlus, HardDrive, Info, Move as MoveIcon, Paintbrush, Pencil, RotateCcw, Trash2 } from "lucide-react";
 import { fileStore, publishAfterListExit } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import { configStore } from "../store/configStore.ts";
 import useStorage from "../hooks/useStorage.ts";
 import { expandParentPath, readFolderExpandedState } from "../utils/folderTree.ts";
@@ -105,7 +106,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
         return;
       }
       const selectedBefore = fileStore.getState().selectedFile.name;
-      const paths = await invoke<string[]>("set_folder_archived", { relativePath: path, archived: next });
+      const paths = await invoke<string[]>("set_folder_archived", { relativePath: path, archived: next, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
       setMode(null);
       const publish = () => fileStore.setState(state => ({
         archivedFolders: paths,
@@ -177,7 +178,7 @@ export default function FolderMenu({ path, archived = false, structural = false,
       const expected = deleteCounts
         ? { totalFiles: deleteCounts.totalFiles, totalFolders: deleteCounts.totalFolders, scopeFingerprint: deleteCounts.scopeFingerprint ?? "" }
         : null;
-      const result = await invoke<DeleteFolderResult>("delete_archived_folder_permanently", { relativePath: path, expected });
+      const result = await invoke<DeleteFolderResult>("delete_archived_folder_permanently", { relativePath: path, expected, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
       cleanupAfterDeletedPaths(result.deletedFolders, result.deletedFiles);
       try {
         await refreshArchiveState();

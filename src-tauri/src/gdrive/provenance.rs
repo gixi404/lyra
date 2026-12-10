@@ -432,6 +432,7 @@ pub fn end_account_session(lyra_dir: &Path, account_key: &str) -> Result<(), Str
 }
 
 /// Retira una nota del libro cuando se elimina localmente de forma intencional.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn retire_note(lyra_dir: &Path, name: &str) -> Result<(), String> {
     let path = get_ledger_path(lyra_dir);
     let Some(mut ledger) = load_ledger(&path)? else {
@@ -608,6 +609,7 @@ pub fn invalidate_changed_note(lyra_dir: &Path, name: &str) -> Result<(), String
     save_ledger(&ledger_path, &ledger)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn authorized_deletion(
     lyra_dir: &Path, name: &str, account_key: &str, drive_id: &str,
 ) -> Result<Option<String>, String> {

@@ -9,7 +9,7 @@ import {
 import useStorage from "../src/hooks/useStorage.ts";
 import { useToastStore } from "../src/store/toastStore.ts";
 
-const PREFS_PATH = "lyra/.preferences.json";
+const PREFS_PATH = "lyra/workspaces/local/.preferences.json";
 
 function setup(initialDisk: Record<string, string> = {}, initialLocal: Record<string, string> = {}) {
   const disk = new Map<string, string>(Object.entries(initialDisk));

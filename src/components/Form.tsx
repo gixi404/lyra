@@ -7,6 +7,7 @@ import Modal from "./Modal.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import { configStore } from "../store/configStore.ts";
 import { fileStore } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import useStorage from "../hooks/useStorage.ts";
 import { expandParentPath, readFolderExpandedState } from "../utils/folderTree.ts";
 import { PAGES } from "../utils/consts.ts";
@@ -289,7 +290,7 @@ function Form(): Component {
     const validation = validateVisibleEntryName(name, "folder");
     if (!validation.ok) throw new Error(validation.reason ?? d.InvalidName);
     const { physicalPath, visibleSegment } = resolveNewFolderPhysicalPath(name, parent);
-    await invoke("create_folder", { relativePath: physicalPath });
+    await invoke("create_folder", { relativePath: physicalPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
     fileStore.getState().setFolders([...fileStore.getState().folders, physicalPath]);
     commitVisibleName(physicalPath, "folder", visibleSegment);
     if (parent) {

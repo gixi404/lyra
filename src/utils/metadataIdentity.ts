@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { configStore } from "../store/configStore.ts";
 import { scheduleSavePersistentPreferences } from "./persistentPreferences.ts";
 import { useToastStore } from "../store/toastStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 
 export type MetadataKind = "file" | "folder";
 const KEY = "metadataIdentityBindings";
@@ -139,7 +140,7 @@ export async function bindMetadata(kind: MetadataKind, path: string): Promise<bo
   if (!inTauri()) return true;
   const key = entryKey(kind, path);
   let identity: string | null;
-  try { identity = await invoke<string | null>("metadata_identity", { kind, path, create: true, legacy: false }); }
+  try { identity = await invoke<string | null>("metadata_identity", { kind, path, create: true, legacy: false, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() }); }
   catch (error) { pendingBindings.delete(key); throw error; }
   if (!identity) { pendingBindings.delete(key); return false; }
   const bindings = readBindings();
@@ -188,7 +189,7 @@ export async function refreshMetadataIdentities(files: readonly string[], folder
   ].filter(([kind, path]) => Boolean(bindings[entryKey(kind, path)] || legacyPaths.has(entryKey(kind, path))));
   const results = await Promise.all(paths.map(async ([kind, path]) => {
     const isLegacy = !bindings[entryKey(kind, path)];
-    try { return await invoke<string | null>("metadata_identity", { kind, path, create: isLegacy, legacy: isLegacy }); }
+    try { return await invoke<string | null>("metadata_identity", { kind, path, create: isLegacy, legacy: isLegacy, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() }); }
     catch { return null; }
   }));
   if (version !== refreshVersion) return;

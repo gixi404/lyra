@@ -10,6 +10,7 @@ import { join } from "@tauri-apps/api/path";
 import { invoke } from "@tauri-apps/api/core";
 import { scheduleSavePersistentPreferences } from "./persistentPreferences.ts";
 import { fileStore } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch, getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
 import { setArchiveState } from "./archiveState.ts";
 import { hasSupportedNoteExtension } from "./noteName.ts";
 import { logger } from "./logger.ts";
@@ -196,8 +197,9 @@ export async function ensureWelcomeFileState(
   fsOps: WelcomeFsOps = defaultFsOps,
   storageOps: WelcomeStorageOps = defaultStorageOps
 ): Promise<WelcomeStateResult> {
+  const baseFolder = fsOps === defaultFsOps ? getActiveWorkspaceFolder() : MAIN_FOLDER;
   try {
-    const folderExists = await fsOps.exists(MAIN_FOLDER);
+    const folderExists = await fsOps.exists(baseFolder);
     if (!folderExists) {
       storageOps.removeItem("welcome_dismissed");
       storageOps.removeItem("welcome_manually_restored");
@@ -205,7 +207,7 @@ export async function ensureWelcomeFileState(
         storageOps.setItem("paper", JSON.stringify([]));
       } catch {}
       try {
-        await fsOps.mkdir(MAIN_FOLDER, { recursive: true });
+        await fsOps.mkdir(baseFolder, { recursive: true });
       } catch (mkdirErr: unknown) {
         const msg = String(mkdirErr);
         if (
@@ -218,7 +220,7 @@ export async function ensureWelcomeFileState(
       }
     }
 
-    const validFiles = await getSupportedFilesRecursively(fsOps, MAIN_FOLDER);
+    const validFiles = await getSupportedFilesRecursively(fsOps, baseFolder);
 
     const existingWelcome = validFiles.find(name => isWelcomeFileName(name));
     const realNotes = validFiles.filter(name => !isWelcomeFileName(name));
@@ -257,9 +259,9 @@ export async function ensureWelcomeFileState(
       }
 
       // Crear el archivo de bienvenida
-      const welcomePath = await resolveWelcomePath(MAIN_FOLDER, WELCOME_FILE_NAME);
+      const welcomePath = await resolveWelcomePath(baseFolder, WELCOME_FILE_NAME);
       const created = fsOps === defaultFsOps && typeof window !== "undefined" && window.__TAURI_INTERNALS__
-        ? await invoke<boolean>("create_internal_welcome", { content: INTRO_ES })
+        ? await invoke<boolean>("create_internal_welcome", { content: INTRO_ES, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() })
         : await fsOps.writeTextFile(welcomePath, INTRO_ES, { createNew: true }).then(() => true);
 
       // Asegurarse de que el nuevo archivo de bienvenida no esté en archivados
@@ -299,8 +301,9 @@ export async function autoArchiveWelcomeOnSync(
     return false;
   }
 
+  const baseFolder = fsOps === defaultFsOps ? getActiveWorkspaceFolder() : MAIN_FOLDER;
   try {
-    const validFiles = await getSupportedFilesRecursively(fsOps, MAIN_FOLDER);
+    const validFiles = await getSupportedFilesRecursively(fsOps, baseFolder);
 
     const existingWelcome = validFiles.find(name => isWelcomeFileName(name));
     if (!existingWelcome) {
@@ -324,7 +327,7 @@ export async function autoArchiveWelcomeOnSync(
       return false;
     }
 
-    const welcomePath = await resolveWelcomePath(MAIN_FOLDER, existingWelcome);
+    const welcomePath = await resolveWelcomePath(baseFolder, existingWelcome);
     const content = await fsOps.readTextFile(welcomePath);
 
     // Sólo autoarchivar si no fue modificado por el usuario

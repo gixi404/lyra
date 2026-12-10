@@ -59,19 +59,11 @@ interface DraftPayload {
   eolMetadata?: EOLMetadata;
 }
 
-let cloudSyncTimer: ReturnType<typeof setTimeout> | null = null;
-const CLOUD_SYNC_DEBOUNCE_MS = 15_000; // 15 segundos de inactividad de escritura para sincronizar con Google Drive
-
 function scheduleCloudSync(onSyncStart?: () => void): void {
   if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
   const syncState = useSyncStore.getState();
-  if (!syncState.isConnected) return;
-  if (cloudSyncTimer) clearTimeout(cloudSyncTimer);
-  cloudSyncTimer = setTimeout(() => {
-    cloudSyncTimer = null;
-    onSyncStart?.();
-    void useSyncStore.getState().syncNow(true);
-  }, CLOUD_SYNC_DEBOUNCE_MS);
+  if (!syncState.isConnected || !syncState.autoBackupEnabled) return;
+  syncState.scheduleAutoBackup(onSyncStart);
 }
 
 
@@ -339,14 +331,8 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
     if (!coordinator) return;
     const release = registerEditorSession(coordinator);
     return () => {
-      const hadUnsyncedChanges =
-        Boolean(cloudSyncTimer) ||
-        Boolean(coordinatorRef.current?.getHasUnsyncedChanges());
-
-      if (cloudSyncTimer) {
-        clearTimeout(cloudSyncTimer);
-        cloudSyncTimer = null;
-      }
+      const hadUnsyncedChanges = Boolean(coordinatorRef.current?.getHasUnsyncedChanges());
+      useSyncStore.getState().cancelAutoBackup();
       if (coordinator) {
         void coordinator.handleUnmount().then(savedSuccessfully => {
           if (!savedSuccessfully) markDetachedSaveFailure(coordinator.getFileName());

@@ -2,7 +2,8 @@ import { folderOrderKey, folderOrderParent } from "./folderOrderKey.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { join } from "@tauri-apps/api/path";
 import { readTextFile } from "@tauri-apps/plugin-fs";
-import { BASE_DIRECTORY, MAIN_FOLDER } from "./consts.ts";
+import { BASE_DIRECTORY } from "./consts.ts";
+import { getActiveWorkspaceEpoch, getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
 import { draftIdFor } from "./draftStore.ts";
 import { flushActiveEditors, flushEditorDrafts, moveDetachedSaveFailure } from "./editorPersistence.ts";
 import { getCompatibleStorageKeys } from "./helpers.ts";
@@ -49,7 +50,7 @@ async function reconcileLocalDrafts(changes: PathChange[], aborted: boolean): Pr
         if (JSON.stringify(JSON.parse(migrated)) !== JSON.stringify(JSON.parse(newDisk))) {
           throw new Error(`Conflicting disk drafts at ${change.newPath} were retained`);
         }
-        await invoke("delete_draft_file", { draftId: draftIdFor(change.newPath) });
+        await invoke("delete_draft_file", { draftId: draftIdFor(change.newPath), expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
       }
       continue;
     }
@@ -74,7 +75,7 @@ export function recoverPendingLocalMove(): Promise<void> {
       await migratePreferences(pending.notes, folderMove, pending.destinationFileOrder);
       remapOpenedNoteIdentities(pending.notes);
     }
-    await invoke("acknowledge_local_move", { sourcePath: pending.sourcePath, destinationPath: pending.destinationPath });
+    await invoke("acknowledge_local_move", { sourcePath: pending.sourcePath, destinationPath: pending.destinationPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
   });
 }
 
@@ -372,6 +373,7 @@ async function moveLocalPathLocked(
     changes = await invoke<PathChange[]>(command, {
       sourcePath, destinationPath, ...(kind === "folder" && !recovery ? { expectedNotes: predicted.map(change => change.oldPath) } : {}),
       ...(destinationFileOrder && command === "move_note_local" ? { destinationFileOrder } : {}),
+      expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
     });
   } catch (error) {
     const status = await invoke<"notMoved" | "pending" | "unknown">("local_move_status", {
@@ -379,7 +381,7 @@ async function moveLocalPathLocked(
     }).catch(() => "unknown" as const);
     if (status === "notMoved") await drafts.rollback();
     if (status === "notMoved") {
-      await invoke("acknowledge_local_move", { sourcePath, destinationPath }).catch(() => undefined);
+      await invoke("acknowledge_local_move", { sourcePath, destinationPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() }).catch(() => undefined);
     }
     throw error;
   }
@@ -403,7 +405,7 @@ async function moveLocalPathLocked(
   const selectedNew = changes.find(change => change.oldPath === selected.name)?.newPath;
   if (selectedNew) {
     try {
-      const content = await readTextFile(await join(MAIN_FOLDER, selectedNew), BASE_DIRECTORY);
+      const content = await readTextFile(await join(getActiveWorkspaceFolder(), selectedNew), BASE_DIRECTORY);
       fileStore.getState().setSelectedFile({ ...selected, name: selectedNew, content });
     } catch { fileStore.getState().setSelectedFile({ name: "", content: "" }); warnings.push("The moved note could not be reopened automatically"); }
   }
@@ -455,6 +457,6 @@ async function moveLocalPathLocked(
       if (retainNote) fileStore.getState().releaseRetainedExit(sourcePath);
     }
   } else publish();
-  await invoke("acknowledge_local_move", { sourcePath, destinationPath });
+  await invoke("acknowledge_local_move", { sourcePath, destinationPath, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
   return warnings;
 }

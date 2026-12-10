@@ -154,6 +154,21 @@ pub(crate) fn physical_id_at_path(path: &Path) -> Result<String, String> {
     physical_id(&open_regular(path)?)
 }
 
+pub(crate) fn validate_registry_at(base: &Path) -> Result<(), String> {
+    let _ = read_registry(base)?;
+    Ok(())
+}
+
+/// Devuelve todas las identidades activas (`note_id -> rel_path`) del registro local.
+pub(crate) fn list_live_identities(base: &Path) -> Result<BTreeMap<String, String>, String> {
+    let registry = read_registry(base)?;
+    Ok(registry
+        .notes
+        .into_iter()
+        .map(|(rel_path, entry)| (entry.id, rel_path))
+        .collect())
+}
+
 pub(crate) fn registered_note_id(base: &Path, name: &str) -> Result<Option<String>, String> {
     Ok(read_registry(base)?.notes.get(name).map(|note| note.id.clone()))
 }
@@ -513,6 +528,46 @@ pub(crate) fn open_note(base: &Path, name: &str) -> Result<(String, String), Str
     registry.notes.insert(name.to_string(), NoteIdentity { id: logical_id.clone(), anchor: anchor_name });
     write_registry(base, &registry)?;
     Ok((logical_id, content))
+}
+
+/// Registra en el índice local una nota recién restaurada desde Google Drive
+/// preservando su `lyra_id` canónico para que tombstones y reemplazos remotos
+/// coincidan entre dispositivos.
+pub(crate) fn register_restored_note_id(base: &Path, name: &str, lyra_id: &str) -> Result<(), String> {
+    if lyra_id.is_empty()
+        || lyra_id.contains('/')
+        || lyra_id.contains('\\')
+        || lyra_id.contains("..")
+    {
+        return Err("Identidad remota inválida al restaurar nota".into());
+    }
+    let path = crate::gdrive::sync::resolve_safe_path(base, name)?;
+    let mut registry = read_registry(base)?;
+    if let Some(existing) = registry.notes.get(name) {
+        if existing.id == lyra_id {
+            return Ok(());
+        }
+        return Err(format!("La nota '{name}' ya tiene otra identidad local registrada"));
+    }
+    let dir = metadata_dir(base)?;
+    let anchor_name = format!("{lyra_id}.anchor");
+    let anchor = dir.join(&anchor_name);
+    if anchor.exists() {
+        let _ = fs::remove_file(&anchor);
+    }
+    fs::hard_link(&path, &anchor)
+        .map_err(|e| format!("Cannot establish restored note identity on this volume: {e}"))?;
+    if !same_physical(&path, &anchor)? {
+        return Err("Note path changed while registering restored identity".into());
+    }
+    registry.notes.insert(
+        name.to_string(),
+        NoteIdentity {
+            id: lyra_id.to_string(),
+            anchor: anchor_name,
+        },
+    );
+    write_registry(base, &registry)
 }
 
 pub(crate) fn is_registered_note(base: &Path, name: &str) -> bool {

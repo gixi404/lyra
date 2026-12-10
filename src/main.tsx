@@ -1,7 +1,7 @@
 import { RouterProvider } from "react-router-dom";
 import { StrictMode, Suspense } from "react";
 import Toast from "./components/Toast.tsx";
-import PendingAuthorizationDialog from "./components/PendingAuthorizationDialog.tsx";
+import DriveConnectionModal from "./components/DriveConnectionModal.tsx";
 import "./styles.css";
 import { type Container, createRoot } from "react-dom/client";
 import { checkAndApplyUpdate, notifyIfJustUpdated } from "./utils/updater.ts";
@@ -68,7 +68,7 @@ createRoot(root).render(
       <RouterProvider router={router} future={{ v7_startTransition: true }} />
     </Suspense>
     <Toast />
-    {GDRIVE_REMOTE_SYNC_ENABLED ? <PendingAuthorizationDialog /> : null}
+    {GDRIVE_REMOTE_SYNC_ENABLED ? <DriveConnectionModal /> : null}
   </StrictMode>
 );
 
@@ -118,9 +118,6 @@ void (async () => {
   }
 })();
 
-let lastFocusSyncTimestamp = Date.now();
-const FOCUS_SYNC_THROTTLE_MS = 180_000; // 3 minutos de throttle
-
 if (typeof window !== "undefined") {
   window.addEventListener("online", () => {
     void checkAndApplyUpdate(false);
@@ -133,19 +130,5 @@ if (typeof window !== "undefined") {
 
   window.addEventListener("focus", () => {
     void initRecoveryNotifier();
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
-    const now = Date.now();
-    if (now - lastFocusSyncTimestamp < FOCUS_SYNC_THROTTLE_MS) {
-      return;
-    }
-    const syncState = useSyncStore.getState();
-    if (
-      syncState.isConnected &&
-      typeof navigator !== "undefined" &&
-      navigator.onLine
-    ) {
-      lastFocusSyncTimestamp = now;
-      void syncState.syncNow(true);
-    }
   });
 }

@@ -2,7 +2,6 @@ use std::path::{Path, PathBuf};
 use std::collections::BTreeMap;
 use std::io::Write;
 
-use tauri::Manager;
 use serde::{Deserialize, Serialize};
 
 const STATE_FILE: &str = ".lyra_folder_state.json";
@@ -966,8 +965,29 @@ pub(crate) fn recover_pending_folder_delete_at(base: &Path) -> Result<(), String
     remove_delete_journal(base)
 }
 
-fn delete_archived_folder_permanently_with<F>(base: &Path, relative_path: &str, expected: Option<DeleteFolderExpected>, send_to_trash: F) -> Result<DeleteFolderResult, String>
-where F: FnOnce(&Path) -> Result<(), String> {
+#[cfg(test)]
+fn delete_archived_folder_permanently_with<F>(
+    base: &Path,
+    relative_path: &str,
+    expected: Option<DeleteFolderExpected>,
+    send_to_trash: F,
+) -> Result<DeleteFolderResult, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
+    delete_archived_folder_permanently_with_account(base, relative_path, expected, None, send_to_trash)
+}
+
+fn delete_archived_folder_permanently_with_account<F>(
+    base: &Path,
+    relative_path: &str,
+    expected: Option<DeleteFolderExpected>,
+    account: Option<(&str, &str)>,
+    send_to_trash: F,
+) -> Result<DeleteFolderResult, String>
+where
+    F: FnOnce(&Path) -> Result<(), String>,
+{
     crate::gdrive::sync::ensure_safe_base_dir(base)?;
     let canonical_base = base.canonicalize().map_err(|e| format!("Cannot inspect notes directory: {e}"))?;
     let base = canonical_base.as_path();
@@ -1032,6 +1052,16 @@ where F: FnOnce(&Path) -> Result<(), String> {
     write_delete_journal(base, &journal)?;
 
     write_delete_journal(base, &DeleteJournal { phase: DeletePhase::Deleting, ..journal.clone() })?;
+    if let Some((sub, email)) = account {
+        crate::gdrive::record_v3_folder_tree_deletion_at(
+            base,
+            sub,
+            email,
+            relative_path,
+            &deleted_folders,
+            &note_paths,
+        )?;
+    }
 
     delete_interference_point(&target);
     let (_, current_scope) = collect_delete_scope(base, &target, relative_path)?;
@@ -1057,12 +1087,22 @@ where F: FnOnce(&Path) -> Result<(), String> {
     Ok(DeleteFolderResult { deleted_files: note_paths, deleted_folders, counts })
 }
 
-fn delete_archived_folder_permanently_at(base: &Path, relative_path: &str, expected: Option<DeleteFolderExpected>) -> Result<DeleteFolderResult, String> {
+fn delete_archived_folder_permanently_at_with_account(
+    base: &Path,
+    relative_path: &str,
+    expected: Option<DeleteFolderExpected>,
+    account: Option<(&str, &str)>,
+) -> Result<DeleteFolderResult, String> {
     #[cfg(test)]
     let send_to_trash = |path: &Path| std::fs::remove_dir_all(path).map_err(|e| e.to_string());
     #[cfg(not(test))]
     let send_to_trash = |path: &Path| trash::delete(path).map_err(|e| format!("Cannot move folder to the system trash: {e}"));
-    delete_archived_folder_permanently_with(base, relative_path, expected, send_to_trash)
+    delete_archived_folder_permanently_with_account(base, relative_path, expected, account, send_to_trash)
+}
+
+#[cfg(test)]
+fn delete_archived_folder_permanently_at(base: &Path, relative_path: &str, expected: Option<DeleteFolderExpected>) -> Result<DeleteFolderResult, String> {
+    delete_archived_folder_permanently_at_with_account(base, relative_path, expected, None)
 }
 
 #[derive(Deserialize)]
@@ -1079,17 +1119,38 @@ pub async fn delete_archived_folder_permanently(
     app: tauri::AppHandle,
     relative_path: String,
     expected: Option<DeleteFolderExpected>,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<DeleteFolderResult, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = crate::gdrive::archive::ARCHIVE_LOCK.lock().await;
-    delete_archived_folder_permanently_at(&base, &relative_path, expected)
+    let account = if crate::gdrive::REMOTE_SYNC_ENABLED {
+        crate::gdrive::auth::verify_current_account(&app).ok()
+    } else {
+        None
+    };
+    delete_archived_folder_permanently_at_with_account(
+        &base,
+        &relative_path,
+        expected,
+        account.as_ref().map(|a| (a.sub.as_str(), a.email.as_str())),
+    )
 }
 
 
 #[tauri::command]
-pub async fn move_folder_local(app: tauri::AppHandle, source_path: String, destination_path: String, expected_notes: Vec<String>) -> Result<Vec<PathChange>, String> {
-    let base = base_dir(&app)?;
+pub async fn move_folder_local(
+    app: tauri::AppHandle,
+    source_path: String,
+    destination_path: String,
+    expected_notes: Vec<String>,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<Vec<PathChange>, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     move_folder_at(&base, &source_path, &destination_path, Some(&expected_notes))
 }
@@ -1169,23 +1230,40 @@ pub async fn move_note_local(
     source_path: String,
     destination_path: String,
     destination_file_order: Option<Vec<String>>,
+    expected_workspace_epoch: Option<u64>,
 ) -> Result<Vec<PathChange>, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     move_note_at_inner(&base, &source_path, &destination_path, false, destination_file_order)
 }
 
 #[tauri::command]
-pub async fn recover_archived_folder_to(app: tauri::AppHandle, source_path: String, destination_path: String) -> Result<Vec<PathChange>, String> {
-    let base = base_dir(&app)?;
+pub async fn recover_archived_folder_to(
+    app: tauri::AppHandle,
+    source_path: String,
+    destination_path: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<Vec<PathChange>, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = crate::gdrive::archive::ARCHIVE_LOCK.lock().await;
     move_folder_at_inner(&base, &source_path, &destination_path, None, true)
 }
 
 #[tauri::command]
-pub async fn recover_archived_note_to(app: tauri::AppHandle, source_path: String, destination_path: String) -> Result<Vec<PathChange>, String> {
-    let base = base_dir(&app)?;
+pub async fn recover_archived_note_to(
+    app: tauri::AppHandle,
+    source_path: String,
+    destination_path: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<Vec<PathChange>, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = crate::gdrive::archive::ARCHIVE_LOCK.lock().await;
     move_note_at_inner(&base, &source_path, &destination_path, true, None)
@@ -1261,15 +1339,21 @@ fn move_note_at(base: &Path, source_path: &str, destination_path: &str) -> Resul
 }
 
 #[tauri::command]
-pub async fn recover_folder_move(app: tauri::AppHandle) -> Result<(), String> {
-    let base = base_dir(&app)?;
+pub async fn recover_folder_move(
+    app: tauri::AppHandle,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<(), String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     recover_move_at(&base)
 }
 
 #[tauri::command]
 pub async fn local_move_status(app: tauri::AppHandle, source_path: String, destination_path: String) -> Result<String, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     match read_move_journal(&base) {
         Ok(None) => Ok("notMoved".into()),
@@ -1294,7 +1378,8 @@ pub struct PendingMove {
 
 #[tauri::command]
 pub async fn pending_local_move(app: tauri::AppHandle) -> Result<Option<PendingMove>, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     recover_move_at(&base)?;
     Ok(read_move_journal(&base)?.map(|journal| PendingMove {
@@ -1308,8 +1393,15 @@ pub async fn pending_local_move(app: tauri::AppHandle) -> Result<Option<PendingM
 }
 
 #[tauri::command]
-pub async fn acknowledge_local_move(app: tauri::AppHandle, source_path: String, destination_path: String) -> Result<(), String> {
-    let base = base_dir(&app)?;
+pub async fn acknowledge_local_move(
+    app: tauri::AppHandle,
+    source_path: String,
+    destination_path: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<(), String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let journal = read_move_journal(&base)?.ok_or("Move journal is already clear")?;
     if journal.source != source_path || journal.destination != destination_path
@@ -1369,10 +1461,6 @@ fn write_state(base: &Path, state: &FolderState) -> Result<(), String> {
         .map_err(|e| format!("Cannot save folder state: {e}"))
 }
 
-fn base_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    app.path().document_dir().map(|dir| dir.join("lyra")).map_err(|e| e.to_string())
-}
-
 fn folder_path(base: &Path, relative: &str) -> Result<PathBuf, String> {
     // The virtual root is an empty path. A physical directory named Lyra is
     // otherwise an ordinary user directory.
@@ -1392,8 +1480,14 @@ fn validate_new_folder_name_length(relative_path: &str) -> Result<(), String> {
 }
 
 #[tauri::command]
-pub async fn create_folder(app: tauri::AppHandle, relative_path: String) -> Result<(), String> {
-    let base = base_dir(&app)?;
+pub async fn create_folder(
+    app: tauri::AppHandle,
+    relative_path: String,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<(), String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     recover_move_at(&base)?;
     create_folder_at(&base, &relative_path)
@@ -1401,7 +1495,8 @@ pub async fn create_folder(app: tauri::AppHandle, relative_path: String) -> Resu
 
 #[tauri::command]
 pub async fn folder_info(app: tauri::AppHandle, relative_path: String) -> Result<FolderInfo, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let base = ws.workspace_dir.clone();
     let target = if relative_path.is_empty() { base.clone() } else { folder_path(&base, &relative_path)? };
     folder_info_at(&target, &relative_path)
 }
@@ -1457,15 +1552,23 @@ fn folder_info_at(target: &Path, relative_path: &str) -> Result<FolderInfo, Stri
 
 #[tauri::command]
 pub async fn list_archived_folders(app: tauri::AppHandle) -> Result<Vec<String>, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _ = recover_pending_folder_delete_at(&base);
     archived_paths(&base)
 }
 
 #[tauri::command]
-pub async fn set_folder_archived(app: tauri::AppHandle, relative_path: String, archived: bool) -> Result<Vec<String>, String> {
-    let base = base_dir(&app)?;
+pub async fn set_folder_archived(
+    app: tauri::AppHandle,
+    relative_path: String,
+    archived: bool,
+    expected_workspace_epoch: Option<u64>,
+) -> Result<Vec<String>, String> {
+    let ws = crate::workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    let _tree_guard = crate::workspace::tree_mutation_gate().read().await;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _ = recover_pending_folder_delete_at(&base);
     set_folder_archived_at(&base, &relative_path, archived)
@@ -1473,7 +1576,8 @@ pub async fn set_folder_archived(app: tauri::AppHandle, relative_path: String, a
 
 #[tauri::command]
 pub async fn is_folder_explicitly_archived(app: tauri::AppHandle, relative_path: String) -> Result<bool, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _ = recover_pending_folder_delete_at(&base);
     let target = folder_path(&base, &relative_path)?;
@@ -3747,7 +3851,8 @@ mod tests {
 
 #[tauri::command]
 pub async fn filter_existing_relative_paths(app: tauri::AppHandle, paths: Vec<String>) -> Result<Vec<String>, String> {
-    let base = base_dir(&app)?;
+    let ws = crate::workspace::acquire_workspace_read(&app, None).await?;
+    let base = ws.workspace_dir.clone();
     let mut existing = Vec::new();
     for rel in paths {
         if rel.is_empty() { continue; }

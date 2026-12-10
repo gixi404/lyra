@@ -14,7 +14,8 @@ test("AUD2-010: deleted welcome stays dismissed after restart and manual restora
     },
     __TAURI_INTERNALS__: {
       invoke: async (command: string, args: { path?: string; paths?: string[] }) => {
-        if (command === "plugin:fs|exists") return args.path === "lyra" || present;
+        if (command === "plugin:fs|exists") return args.path === "lyra" || args.path === "lyra/workspaces/local" || present;
+        if (command === "plugin:fs|mkdir") return undefined;
         if (command === "plugin:fs|read_dir") return present ? [{ name: WELCOME_FILE_NAME, isFile: true, isDirectory: false }] : [];
         if (command === "plugin:path|join") return args.paths?.join("/");
         if (command === "was_welcome_deleted") return true;

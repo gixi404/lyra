@@ -22,6 +22,12 @@
         "$DOCUMENT/lyra",
         "$DOCUMENT/lyra/*",
         "$DOCUMENT/lyra/**",
+        "$DOCUMENT/lyra/.global_preferences.json",
+        "$DOCUMENT/lyra/.global_preferences.json.bak",
+        "$DOCUMENT/lyra/.global_preferences.corrupt.json",
+        "$DOCUMENT/lyra/workspaces/*/.preferences.json",
+        "$DOCUMENT/lyra/workspaces/*/.preferences.json.bak",
+        "$DOCUMENT/lyra/workspaces/*/.preferences.corrupt.json",
         "$DOCUMENT/lyra/.preferences.json",
         "$DOCUMENT/lyra/.preferences.json.bak",
         "$DOCUMENT/lyra/.preferences.corrupt.json"

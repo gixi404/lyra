@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { logger } from "./logger.ts";
 import { canAttachDraft, getOpenedNoteIdentity } from "./noteIdentity.ts";
 import { getNoteEOL, type EOLMetadata } from "./eol.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 
 /** M9 — Respaldo persistente de borradores con cola por nota y estado observable. */
 
@@ -125,12 +126,16 @@ async function saveDraftDisk(payload: DraftDiskPayload): Promise<void> {
   await invoke("save_draft_file", {
     draftId: payload.draftId,
     payloadJson: JSON.stringify(payload),
+    expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
   });
 }
 
 async function deleteDraftDisk(draftId: string): Promise<void> {
   if (!isTauri()) return;
-  await invoke("delete_draft_file", { draftId });
+  await invoke("delete_draft_file", {
+    draftId,
+    expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
+  });
 }
 
 export async function readDraftDisk(noteName: string): Promise<DraftDiskPayload | null> {

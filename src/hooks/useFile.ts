@@ -1,7 +1,8 @@
 import { useCallback } from "react";
 import useStorage from "./useStorage.ts";
-import { BASE_DIRECTORY, INTRO_ES, MAIN_FOLDER, PAGES } from "../utils/consts.ts";
+import { BASE_DIRECTORY, INTRO_ES, PAGES } from "../utils/consts.ts";
 import { fileStore, type FileItemStats } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch, getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
 import { clearDetachedSaveFailure, moveDetachedSaveFailure } from "../utils/editorPersistence.ts";
 import { join } from "@tauri-apps/api/path";
 import { invoke } from "@tauri-apps/api/core";
@@ -25,7 +26,7 @@ import {
 } from "@tauri-apps/plugin-fs";
 import { clearDraft as clearDraftStore, migrateDraftDisk } from "../utils/draftStore.ts";
 import { logger } from "../utils/logger.ts";
-import { confirmNotePhysicalHash, getOpenedNoteIdentity, getOpenedNotePhysicalHash, rememberNoteIdentity, remapOpenedNoteIdentities } from "../utils/noteIdentity.ts";
+import { confirmNotePhysicalHash, getOpenedNoteIdentity, getOpenedNotePhysicalHash, getOpenedNoteWorkspaceEpoch, rememberNoteIdentity, remapOpenedNoteIdentities } from "../utils/noteIdentity.ts";
 import { runPathOperation } from "../utils/pathOperationLock.ts";
 import { clearVisibleName, removeVisibleNamesForPath, setVisibleNameForPath } from "../utils/visibleNames.ts";
 import { bindMetadata, bindMetadataWithFeedback, forgetMetadataBinding, prepareMetadataWrite, remapMetadataBindings } from "../utils/metadataIdentity.ts";
@@ -63,7 +64,7 @@ function useFile(): Files {
 
   const getFilePath = useCallback(async (fileName: string): Promise<{ pathFile: string }> => {
     if (!fileName) throw new Error("File name is required");
-    const pathFile: string = await join(MAIN_FOLDER, resolveFileName(fileName));
+    const pathFile: string = await join(getActiveWorkspaceFolder(), resolveFileName(fileName));
     return { pathFile };
   }, []);
 
@@ -81,8 +82,9 @@ function useFile(): Files {
       return newName;
     }
     if (await fileExists(newName)) throw new Error(`File "${newName}" already exists`);
-    await invoke("gdrive_note_renamed", { oldName, newName });
-    await invoke("remap_note_identity", { oldName, newName });
+    const expectedWorkspaceEpoch = getActiveWorkspaceEpoch();
+    await invoke("gdrive_note_renamed", { oldName, newName, expectedWorkspaceEpoch });
+    await invoke("remap_note_identity", { oldName, newName, expectedWorkspaceEpoch });
 
     moveCompatibleValue(oldName, newName, "", DRAFT_STORAGE_PREFIX);
     moveCompatibleValue(oldName, newName, "-modified");
@@ -141,7 +143,7 @@ function useFile(): Files {
     if (!name) throw new Error("File name is required");
     // Eliminación autoritativa e íntegra vía gdrive_delete_file (registra tombstone antes del borrado físico).
     // No se utiliza fallback que omita el tombstone, garantizando que no haya desincronizaciones ni resurrecciones.
-    await invoke("gdrive_delete_file", { fileName: name });
+    await invoke("gdrive_delete_file", { fileName: name, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
     if (isWelcomeFileName(name)) {
       handleWelcomeFileDeleted(name);
       await savePersistentPreferencesNow();
@@ -166,14 +168,15 @@ function useFile(): Files {
     const isTauri = typeof window !== "undefined" &&
       Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
     if (isTauri) {
-      await invoke("create_note", { fileName: displayName, content });
+      const openedEpoch = getActiveWorkspaceEpoch();
+      await invoke("create_note", { fileName: displayName, content, expectedWorkspaceEpoch: openedEpoch });
       const opened = await invoke<{ identity: string; physicalHash: string; firstSeen: boolean; pathReused: boolean; saveUnavailable?: string }>("open_note_identity", { fileName: displayName });
       // No limpiar aquí el nombre visible: en flujos de creación el llamador lo confirma
       // después (y una reutilización detectada invalida metadatos previos, no el recién asignado).
       if (opened.pathReused) {
         try { clearVisibleName(displayName, "file"); } catch { /* metadatos corruptos: no bloquear apertura */ }
       }
-      rememberNoteIdentity(displayName, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash);
+      rememberNoteIdentity(displayName, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash, openedEpoch);
       if (opened.saveUnavailable) notification("error", `This note can be read, but saves require identity recovery: ${opened.saveUnavailable}`);
     } else {
       const { pathFile } = await getFilePath(displayName);
@@ -207,7 +210,7 @@ function useFile(): Files {
       }
       return res;
     };
-    const files = await readSubdir(MAIN_FOLDER);
+    const files = await readSubdir(getActiveWorkspaceFolder());
     return files.sort((a, b) => a.localeCompare(b));
   }, []);
 
@@ -248,7 +251,7 @@ function useFile(): Files {
       return res;
     };
 
-    const items = await readSubdir(MAIN_FOLDER);
+    const items = await readSubdir(getActiveWorkspaceFolder());
     const validNames = items.map(i => i.rel).sort((a, b) => a.localeCompare(b));
     const stats: Record<string, FileItemStats> = {};
     for (const item of items) {
@@ -277,7 +280,15 @@ function useFile(): Files {
       if (!expectedIdentity) throw new Error("Note identity is unavailable; reopen the note. Your draft remains recoverable.");
       const expectedPhysicalHash = getOpenedNotePhysicalHash(name);
       if (!expectedPhysicalHash) throw new Error("Note content version is unavailable; reopen the note. Your draft remains recoverable.");
-      const saved = await invoke<{ physicalHash: string }>("save_note_atomic", { fileName: name, content: text, expectedIdentity, expectedPhysicalHash });
+      const expectedWorkspaceEpoch = getOpenedNoteWorkspaceEpoch(name);
+      if (expectedWorkspaceEpoch === undefined) throw new Error("Note workspace epoch is unavailable; reopen the note. Your draft remains recoverable.");
+      const saved = await invoke<{ physicalHash: string }>("save_note_atomic", {
+        fileName: name,
+        content: text,
+        expectedIdentity,
+        expectedPhysicalHash,
+        expectedWorkspaceEpoch,
+      });
       confirmNotePhysicalHash(name, expectedIdentity, saved.physicalHash);
       return;
     }
@@ -307,12 +318,13 @@ function useFile(): Files {
   const readFile = useCallback(async (name: string): Promise<string> => {
     const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
     if (isTauri) {
+      const openedEpoch = getActiveWorkspaceEpoch();
       const opened = await invoke<{ identity: string; content: string; physicalHash: string; firstSeen: boolean; pathReused: boolean; saveUnavailable?: string }>("open_note_identity", { fileName: name });
       // Si la ruta fue reutilizada por otro elemento, los metadatos visuales previos no son confiables.
       if (opened.pathReused) {
         try { clearVisibleName(name, "file"); } catch { /* metadatos corruptos: no bloquear lectura */ }
       }
-      rememberNoteIdentity(name, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash);
+      rememberNoteIdentity(name, opened.identity, opened.firstSeen, opened.pathReused, opened.physicalHash, openedEpoch);
       if (opened.saveUnavailable) notification("error", `This note can be read, but saves require identity recovery: ${opened.saveUnavailable}`);
 
       const { metadata } = normalizeToLF(opened.content);
@@ -321,7 +333,7 @@ function useFile(): Files {
       if (isWelcomeFileName(name) &&
         (opened.content.includes("<p>") || (opened.content.includes("&oacute;") && opened.content.includes("&ntilde;")))) {
         try {
-          const saved = await invoke<{ physicalHash: string }>("save_note_atomic", { fileName: name, content: INTRO_ES, expectedIdentity: opened.identity, expectedPhysicalHash: opened.physicalHash });
+          const saved = await invoke<{ physicalHash: string }>("save_note_atomic", { fileName: name, content: INTRO_ES, expectedIdentity: opened.identity, expectedPhysicalHash: opened.physicalHash, expectedWorkspaceEpoch: openedEpoch });
           confirmNotePhysicalHash(name, opened.identity, saved.physicalHash);
         } catch (err) { logger.warn("Could not update legacy welcome file:", err); }
         return INTRO_ES;

@@ -1,9 +1,294 @@
 use super::auth::TokenProvider;
-use super::types::DriveFileMetadata;
+use super::types::{
+    CreateOrConflict, DriveFileMetadata, OwnershipVerificationError, ProtocolCompatibility,
+    RemoteItemStatus, ResourceKind, APP_PROP_ACCT, APP_PROP_ID, APP_PROP_KIND, APP_PROP_MIN_R,
+    APP_PROP_MIN_W, APP_PROP_OWNER, APP_PROP_OWNER_VALUE, APP_PROP_PROTO,
+    CURRENT_PROTOCOL_VERSION, MIN_SUPPORTED_READ_PROTOCOL,
+};
 use serde::Deserialize;
 use serde_json::json;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
+
+#[allow(dead_code)]
+pub const MAX_GENERATE_IDS_BATCH: usize = 1000;
+#[allow(dead_code)]
+const FULL_ITEM_FIELDS: &str = "id,name,mimeType,modifiedTime,createdTime,md5Checksum,headRevisionId,trashed,parents,appProperties";
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+struct GeneratedIdsResponse {
+    #[serde(default)]
+    ids: Vec<String>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+struct GoogleErrorBody {
+    error: Option<GoogleErrorDetail>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+struct GoogleErrorDetail {
+    #[serde(default)]
+    message: String,
+    #[serde(default)]
+    errors: Vec<GoogleErrorReasonEntry>,
+}
+
+#[allow(dead_code)]
+#[derive(Deserialize, Debug)]
+struct GoogleErrorReasonEntry {
+    #[serde(default)]
+    reason: String,
+    #[serde(default)]
+    message: String,
+}
+
+#[allow(dead_code)]
+pub fn classify_forbidden_response(
+    body_text: &str,
+    retry_after_secs: Option<u64>,
+) -> RemoteItemStatus {
+    let parsed = serde_json::from_str::<GoogleErrorBody>(body_text).ok();
+    let detail = parsed.as_ref().and_then(|b| b.error.as_ref());
+    let first_reason = detail
+        .and_then(|d| d.errors.first())
+        .map(|e| e.reason.trim().to_string())
+        .unwrap_or_default();
+    let msg = detail
+        .and_then(|d| {
+            d.errors
+                .first()
+                .map(|e| e.message.clone())
+                .filter(|m| !m.is_empty())
+                .or_else(|| (!d.message.is_empty()).then(|| d.message.clone()))
+        })
+        .unwrap_or_else(|| body_text.to_string());
+
+    match first_reason.as_str() {
+        "rateLimitExceeded" | "userRateLimitExceeded" | "sharingRateLimitExceeded" => {
+            RemoteItemStatus::RateLimited { retry_after_secs }
+        }
+        "storageQuotaExceeded" | "quotaExceeded" => RemoteItemStatus::QuotaExceeded,
+        "insufficientFilePermissions"
+        | "appNotAuthorizedToFile"
+        | "insufficientPermissions"
+        | "domainPolicy"
+        | "forbidden" => RemoteItemStatus::AccessLost {
+            reason: first_reason,
+        },
+        "" => RemoteItemStatus::AccessLost {
+            reason: "forbidden".to_string(),
+        },
+        other => RemoteItemStatus::Restricted {
+            reason: other.to_string(),
+            message: msg,
+        },
+    }
+}
+
+#[allow(dead_code)]
+pub fn check_protocol_compatibility(meta: &DriveFileMetadata) -> ProtocolCompatibility {
+    let Some(ref props) = meta.app_properties else {
+        return ProtocolCompatibility::LegacyUpgradeable;
+    };
+    let Some(proto_raw) = props.get(APP_PROP_PROTO) else {
+        return ProtocolCompatibility::LegacyUpgradeable;
+    };
+    let Ok(proto) = proto_raw.trim().parse::<u32>() else {
+        return ProtocolCompatibility::Unsupported {
+            reason: format!("Etiqueta lyra_proto inválida: '{proto_raw}'"),
+        };
+    };
+    let min_r = match props.get(APP_PROP_MIN_R) {
+        Some(raw) => match raw.trim().parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => {
+                return ProtocolCompatibility::Unsupported {
+                    reason: format!("Etiqueta lyra_min_r inválida: '{raw}'"),
+                };
+            }
+        },
+        None => proto,
+    };
+    let min_w = match props.get(APP_PROP_MIN_W) {
+        Some(raw) => match raw.trim().parse::<u32>() {
+            Ok(v) => v,
+            Err(_) => {
+                return ProtocolCompatibility::Unsupported {
+                    reason: format!("Etiqueta lyra_min_w inválida: '{raw}'"),
+                };
+            }
+        },
+        None => proto,
+    };
+
+    if CURRENT_PROTOCOL_VERSION < min_r || proto < MIN_SUPPORTED_READ_PROTOCOL {
+        return ProtocolCompatibility::Unsupported {
+            reason: format!(
+                "Protocolo remoto v{proto} (min_r={min_r}, min_w={min_w}) incompatible con este cliente v{CURRENT_PROTOCOL_VERSION}"
+            ),
+        };
+    }
+    if CURRENT_PROTOCOL_VERSION < min_w {
+        return ProtocolCompatibility::ReadOnlyIncompatible { min_writer: min_w };
+    }
+    if proto < CURRENT_PROTOCOL_VERSION {
+        return ProtocolCompatibility::LegacyUpgradeable;
+    }
+    ProtocolCompatibility::Compatible
+}
+
+/// Verificación integral multifactor de propiedad en Drive:
+/// exige conjuntamente marca de dueño, cuenta (`lyra_acct`), tipo (`lyra_kind`),
+/// `lyra_id`, `drive_id` de manifiesto (si ya estaba rastreado), MIME coherente,
+/// protocolo legible y cadena jerárquica ininterrumpida hasta `verified_root_id`.
+#[allow(dead_code)]
+pub fn verify_remote_ownership(
+    meta: &DriveFileMetadata,
+    expected_account_key: &str,
+    expected_kind: ResourceKind,
+    expected_lyra_id: Option<&str>,
+    expected_manifest_drive_id: Option<&str>,
+    verified_root_id: Option<&str>,
+    items_by_id: &HashMap<String, DriveFileMetadata>,
+) -> Result<ProtocolCompatibility, OwnershipVerificationError> {
+    if let Some(expected_did) = expected_manifest_drive_id {
+        if meta.id != expected_did {
+            return Err(OwnershipVerificationError::ManifestDriveIdMismatch);
+        }
+    }
+
+    let is_folder_mime = meta.mime_type.as_deref() == Some("application/vnd.google-apps.folder");
+    match expected_kind {
+        ResourceKind::Root | ResourceKind::Folder | ResourceKind::TombstonesDir => {
+            if !is_folder_mime {
+                return Err(OwnershipVerificationError::MimeMismatch);
+            }
+        }
+        ResourceKind::Note | ResourceKind::Meta | ResourceKind::Tombstone => {
+            if is_folder_mime
+                || meta
+                    .mime_type
+                    .as_deref()
+                    .is_some_and(|m| m.starts_with("application/vnd.google-apps."))
+            {
+                return Err(OwnershipVerificationError::MimeMismatch);
+            }
+        }
+    }
+
+    let props = meta
+        .app_properties
+        .as_ref()
+        .ok_or(OwnershipVerificationError::MissingOrInvalidOwner)?;
+
+    if props.get(APP_PROP_OWNER).map(String::as_str) != Some(APP_PROP_OWNER_VALUE) {
+        return Err(OwnershipVerificationError::MissingOrInvalidOwner);
+    }
+    if props.get(APP_PROP_KIND).map(String::as_str) != Some(expected_kind.as_str()) {
+        return Err(OwnershipVerificationError::KindMismatch);
+    }
+    let actual_lyra_id = props
+        .get(APP_PROP_ID)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(OwnershipVerificationError::IdMismatch)?;
+    if let Some(expected_id) = expected_lyra_id {
+        if actual_lyra_id != expected_id {
+            return Err(OwnershipVerificationError::IdMismatch);
+        }
+    }
+
+    let actual_acct = props
+        .get(APP_PROP_ACCT)
+        .map(String::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .ok_or(OwnershipVerificationError::AccountMismatch)?;
+    if actual_acct != expected_account_key {
+        return Err(OwnershipVerificationError::AccountMismatch);
+    }
+
+    let proto_compat = check_protocol_compatibility(meta);
+    if let ProtocolCompatibility::Unsupported { reason } = &proto_compat {
+        return Err(OwnershipVerificationError::ProtocolUnsupported(reason.clone()));
+    }
+
+    if expected_kind != ResourceKind::Root {
+        let root_id = verified_root_id.ok_or_else(|| {
+            OwnershipVerificationError::InvalidParentHierarchy("Falta raíz verificada".to_string())
+        })?;
+        let mut cursor_id = meta.id.as_str();
+        let mut visited = HashSet::new();
+        let mut reached_root = false;
+
+        for _ in 0..128 {
+            if !visited.insert(cursor_id.to_string()) {
+                return Err(OwnershipVerificationError::InvalidParentHierarchy(
+                    "Ciclo detectado en cadena de parents".to_string(),
+                ));
+            }
+            let current = if cursor_id == meta.id {
+                meta
+            } else {
+                items_by_id.get(cursor_id).ok_or_else(|| {
+                    OwnershipVerificationError::InvalidParentHierarchy(format!(
+                        "Padre '{cursor_id}' ausente en el escaneo verificado"
+                    ))
+                })?
+            };
+
+            let parents = current.parents.as_ref().ok_or_else(|| {
+                OwnershipVerificationError::InvalidParentHierarchy(format!(
+                    "'{cursor_id}' no informa parents"
+                ))
+            })?;
+            if parents.len() != 1 {
+                return Err(OwnershipVerificationError::InvalidParentHierarchy(format!(
+                    "'{cursor_id}' tiene {} parents (se requiere exactamente 1)",
+                    parents.len()
+                )));
+            }
+            let parent_id = &parents[0];
+            if parent_id == root_id {
+                reached_root = true;
+                break;
+            }
+            let parent_meta = items_by_id.get(parent_id).ok_or_else(|| {
+                OwnershipVerificationError::InvalidParentHierarchy(format!(
+                    "Ancestro '{parent_id}' no pertenece al árbol verificado"
+                ))
+            })?;
+            let parent_props = parent_meta
+                .app_properties
+                .as_ref()
+                .ok_or(OwnershipVerificationError::MissingOrInvalidOwner)?;
+            if parent_props.get(APP_PROP_OWNER).map(String::as_str) != Some(APP_PROP_OWNER_VALUE)
+                || parent_props.get(APP_PROP_ACCT).map(String::as_str) != Some(expected_account_key)
+                || parent_props.get(APP_PROP_KIND).map(String::as_str)
+                    != Some(ResourceKind::Folder.as_str())
+                    && parent_props.get(APP_PROP_KIND).map(String::as_str)
+                        != Some(ResourceKind::TombstonesDir.as_str())
+            {
+                return Err(OwnershipVerificationError::InvalidParentHierarchy(format!(
+                    "Ancestro '{parent_id}' no superó verificación de propiedad"
+                )));
+            }
+            cursor_id = parent_id.as_str();
+        }
+
+        if !reached_root {
+            return Err(OwnershipVerificationError::InvalidParentHierarchy(
+                "La cadena de parents no alcanza la raíz verificada de Lyra".to_string(),
+            ));
+        }
+    }
+
+    Ok(proto_compat)
+}
 
 #[cfg(test)]
 thread_local! { pub(crate) static NETWORK_ACCESS_COUNT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
@@ -16,6 +301,7 @@ pub struct FileListResponse {
     pub next_page_token: Option<String>,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RemoteFileStatus {
     Trashed,
@@ -625,6 +911,408 @@ impl DriveClient {
         } else {
             Ok(RemoteFileStatus::Active(meta))
         }
+    }
+
+    /// Solicita `count` IDs preasignados a Google Drive en lotes de hasta 1.000 por llamada.
+    #[allow(dead_code)]
+    pub async fn generate_ids(&self, token: &str, count: usize) -> Result<Vec<String>, String> {
+        if count == 0 {
+            return Ok(Vec::new());
+        }
+        let mut all_ids = Vec::with_capacity(count);
+        let mut remaining = count;
+
+        while remaining > 0 {
+            let batch = remaining.min(MAX_GENERATE_IDS_BATCH);
+            let url = format!(
+                "{}/drive/v3/files/generateIds?count={batch}&space=drive",
+                self.base_url
+            );
+            let res = self
+                .execute_with_auth(token, |tok| self.client.get(&url).bearer_auth(tok).send())
+                .await?;
+            if !res.status().is_success() {
+                let status = res.status();
+                let err = res.text().await.unwrap_or_default();
+                return Err(format!("Error solicitando IDs preasignados a Drive (HTTP {status}): {err}"));
+            }
+            let parsed: GeneratedIdsResponse = res
+                .json()
+                .await
+                .map_err(|e| format!("Error decodificando respuesta de generateIds: {e}"))?;
+            if parsed.ids.len() != batch || parsed.ids.iter().any(|id| id.trim().is_empty()) {
+                return Err(format!(
+                    "Drive devolvió {} IDs inválidos o insuficientes (esperados {batch})",
+                    parsed.ids.len()
+                ));
+            }
+            all_ids.extend(parsed.ids);
+            remaining -= batch;
+        }
+
+        Ok(all_ids)
+    }
+
+    /// Consulta directa por ID para recuperar el estado remoto con clasificación granular de 403 y 404.
+    #[allow(dead_code)]
+    pub async fn get_item_status_granular(
+        &self,
+        token: &str,
+        file_id: &str,
+    ) -> Result<RemoteItemStatus, String> {
+        let clean_id = file_id.trim();
+        if clean_id.is_empty() {
+            return Err("El identificador del recurso remoto está vacío".to_string());
+        }
+        let url = format!(
+            "{}/drive/v3/files/{clean_id}?fields={FULL_ITEM_FIELDS}",
+            self.base_url
+        );
+        let res = self
+            .execute_with_auth(token, |tok| self.client.get(&url).bearer_auth(tok).send())
+            .await?;
+
+        let status = res.status();
+        if status == reqwest::StatusCode::NOT_FOUND || status == reqwest::StatusCode::GONE {
+            return Ok(RemoteItemStatus::NotFound);
+        }
+        if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            let retry_after = res
+                .headers()
+                .get("Retry-After")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            return Ok(RemoteItemStatus::RateLimited {
+                retry_after_secs: retry_after,
+            });
+        }
+        if status == reqwest::StatusCode::FORBIDDEN {
+            let retry_after = res
+                .headers()
+                .get("Retry-After")
+                .and_then(|h| h.to_str().ok())
+                .and_then(|s| s.parse::<u64>().ok());
+            let body = res.text().await.unwrap_or_default();
+            return Ok(classify_forbidden_response(&body, retry_after));
+        }
+        if !status.is_success() {
+            let body = res.text().await.unwrap_or_default();
+            return Ok(RemoteItemStatus::Unknown(format!("HTTP {status}: {body}")));
+        }
+
+        let meta: DriveFileMetadata = res
+            .json()
+            .await
+            .map_err(|e| format!("Error parseando metadatos de '{clean_id}': {e}"))?;
+        if meta.trashed.unwrap_or(false) {
+            Ok(RemoteItemStatus::Trashed(meta))
+        } else {
+            Ok(RemoteItemStatus::Active(meta))
+        }
+    }
+
+    /// Lista todos los hijos directos (archivos y subcarpetas activos) de una carpeta en Drive.
+    #[allow(dead_code)]
+    pub async fn list_children_in_folder(
+        &self,
+        token: &str,
+        folder_id: &str,
+    ) -> Result<Vec<DriveFileMetadata>, String> {
+        let mut all_items = Vec::new();
+        let mut page_token: Option<String> = None;
+        let mut seen_tokens = HashSet::new();
+        const MAX_PAGES: usize = 500;
+
+        let query = format!("'{folder_id}' in parents and trashed = false");
+        let encoded_query = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
+
+        loop {
+            let mut list_url = format!(
+                "{}/drive/v3/files?q={encoded_query}&pageSize=1000&fields=nextPageToken,files({FULL_ITEM_FIELDS})",
+                self.base_url
+            );
+            if let Some(ref pt) = page_token {
+                let encoded_pt = url::form_urlencoded::byte_serialize(pt.as_bytes()).collect::<String>();
+                list_url.push_str(&format!("&pageToken={encoded_pt}"));
+            }
+
+            let res = self
+                .execute_with_auth(token, |tok| self.client.get(&list_url).bearer_auth(tok).send())
+                .await?;
+
+            if !res.status().is_success() {
+                let status = res.status();
+                let err = res.text().await.unwrap_or_default();
+                return Err(format!("Error listando hijos de carpeta en Drive (HTTP {status}): {err}"));
+            }
+
+            let list_data: FileListResponse = res
+                .json()
+                .await
+                .map_err(|e| format!("Error parseando lista de hijos de Drive: {e}"))?;
+
+            all_items.extend(list_data.files);
+
+            match list_data.next_page_token {
+                Some(next) if !next.trim().is_empty() => {
+                    if !seen_tokens.insert(next.clone()) {
+                        return Err(format!("Bucle infinito detectado en paginación de Drive: '{next}'"));
+                    }
+                    if seen_tokens.len() >= MAX_PAGES {
+                        return Err(format!("Límite de páginas ({MAX_PAGES}) excedido en Drive"));
+                    }
+                    page_token = Some(next);
+                }
+                _ => break,
+            }
+        }
+
+        Ok(all_items)
+    }
+
+    /// Busca únicamente carpetas raíz verificadas pertenecientes a esta cuenta.
+    #[allow(dead_code)]
+    pub async fn list_verified_root_folders(
+        &self,
+        token: &str,
+        account_key: &str,
+    ) -> Result<Vec<DriveFileMetadata>, String> {
+        let query = format!(
+            "mimeType = 'application/vnd.google-apps.folder' and trashed = false \
+             and appProperties has {{ key='{APP_PROP_OWNER}' and value='{APP_PROP_OWNER_VALUE}' }} \
+             and appProperties has {{ key='{APP_PROP_KIND}' and value='root' }} \
+             and appProperties has {{ key='{APP_PROP_ACCT}' and value='{account_key}' }}"
+        );
+        let encoded_query = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
+        let url = format!(
+            "{}/drive/v3/files?q={encoded_query}&spaces=drive&pageSize=100&fields=files({FULL_ITEM_FIELDS})",
+            self.base_url
+        );
+        let res = self
+            .execute_with_auth(token, |tok| self.client.get(&url).bearer_auth(tok).send())
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error buscando carpeta raíz verificada en Drive (HTTP {status}): {err}"));
+        }
+        let data: FileListResponse = res
+            .json()
+            .await
+            .map_err(|e| format!("Error decodificando raíces verificadas: {e}"))?;
+        Ok(data.files)
+    }
+
+    /// Crea una carpeta en Drive utilizando un ID preasignado obligatorio.
+    #[allow(dead_code)]
+    pub async fn create_folder_with_id(
+        &self,
+        token: &str,
+        allocated_id: &str,
+        parent_id: Option<&str>,
+        name: &str,
+        app_properties: HashMap<String, String>,
+    ) -> Result<CreateOrConflict<DriveFileMetadata>, String> {
+        let mut body = json!({
+            "id": allocated_id,
+            "name": name,
+            "mimeType": "application/vnd.google-apps.folder",
+            "appProperties": app_properties,
+        });
+        if let Some(pid) = parent_id {
+            body["parents"] = json!([pid]);
+        }
+
+        let url = format!("{}/drive/v3/files?fields={FULL_ITEM_FIELDS}", self.base_url);
+        let res = self
+            .execute_with_auth_idempotent(token, false, |tok| {
+                self.client.post(&url).bearer_auth(tok).json(&body).send()
+            })
+            .await?;
+
+        if res.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(CreateOrConflict::ConflictAlreadyExists);
+        }
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error creando carpeta '{name}' en Drive (HTTP {status}): {err}"));
+        }
+        let meta: DriveFileMetadata = res
+            .json()
+            .await
+            .map_err(|e| format!("Error decodificando carpeta creada '{name}': {e}"))?;
+        Ok(CreateOrConflict::Created(meta))
+    }
+
+    /// Sube un archivo nuevo en Drive utilizando un ID preasignado obligatorio.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub async fn upload_file_with_id(
+        &self,
+        token: &str,
+        allocated_id: &str,
+        parent_id: &str,
+        file_name: &str,
+        content: &[u8],
+        mtime_rfc3339: &str,
+        app_properties: HashMap<String, String>,
+    ) -> Result<CreateOrConflict<DriveFileMetadata>, String> {
+        let boundary = "-------LyraMultipartBoundary7MA4YWxkTrZu0gW";
+        let metadata = json!({
+            "id": allocated_id,
+            "name": file_name,
+            "parents": [parent_id],
+            "modifiedTime": mtime_rfc3339,
+            "appProperties": app_properties,
+        });
+        let mime = mime_type_for_file(file_name);
+
+        let mut body = Vec::new();
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes());
+        body.extend_from_slice(metadata.to_string().as_bytes());
+        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
+        body.extend_from_slice(content);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+        let upload_url = format!(
+            "{}/files?uploadType=multipart&fields={FULL_ITEM_FIELDS}",
+            self.upload_url
+        );
+        let content_type = format!("multipart/related; boundary={boundary}");
+
+        let res = self
+            .execute_with_auth_idempotent(token, false, |tok| {
+                self.client
+                    .post(&upload_url)
+                    .bearer_auth(tok)
+                    .header("Content-Type", &content_type)
+                    .body(body.clone())
+                    .send()
+            })
+            .await?;
+
+        if res.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(CreateOrConflict::ConflictAlreadyExists);
+        }
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error al subir '{file_name}' con ID preasignado (HTTP {status}): {err}"));
+        }
+        let meta: DriveFileMetadata = res
+            .json()
+            .await
+            .map_err(|e| format!("Error decodificando metadatos tras subir '{file_name}': {e}"))?;
+        Ok(CreateOrConflict::Created(meta))
+    }
+
+    #[allow(dead_code)]
+    pub async fn patch_app_properties(
+        &self,
+        token: &str,
+        item_id: &str,
+        app_properties: HashMap<String, String>,
+    ) -> Result<DriveFileMetadata, String> {
+        let url = format!(
+            "{}/drive/v3/files/{item_id}?fields={FULL_ITEM_FIELDS}",
+            self.base_url
+        );
+        let body = json!({ "appProperties": app_properties });
+        let res = self
+            .execute_with_auth(token, |tok| self.client.patch(&url).bearer_auth(tok).json(&body).send())
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error actualizando appProperties de '{item_id}' (HTTP {status}): {err}"));
+        }
+        res.json()
+            .await
+            .map_err(|e| format!("Error decodificando respuesta de patch_app_properties: {e}"))
+    }
+
+    #[allow(dead_code)]
+    pub async fn move_or_rename_item(
+        &self,
+        token: &str,
+        item_id: &str,
+        new_name: Option<&str>,
+        add_parent_id: Option<&str>,
+        remove_parent_id: Option<&str>,
+    ) -> Result<DriveFileMetadata, String> {
+        let mut query_parts = vec![format!("fields={FULL_ITEM_FIELDS}")];
+        if let Some(add) = add_parent_id {
+            let enc = url::form_urlencoded::byte_serialize(add.as_bytes()).collect::<String>();
+            query_parts.push(format!("addParents={enc}"));
+        }
+        if let Some(rem) = remove_parent_id {
+            let enc = url::form_urlencoded::byte_serialize(rem.as_bytes()).collect::<String>();
+            query_parts.push(format!("removeParents={enc}"));
+        }
+        let url = format!("{}/drive/v3/files/{item_id}?{}", self.base_url, query_parts.join("&"));
+        let body = match new_name {
+            Some(name) => json!({ "name": name }),
+            None => json!({}),
+        };
+        let res = self
+            .execute_with_auth(token, |tok| self.client.patch(&url).bearer_auth(tok).json(&body).send())
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error moviendo/renombrando '{item_id}' en Drive (HTTP {status}): {err}"));
+        }
+        res.json()
+            .await
+            .map_err(|e| format!("Error decodificando respuesta de move_or_rename_item: {e}"))
+    }
+
+    #[allow(dead_code)]
+    pub async fn trash_item_returning_meta(
+        &self,
+        token: &str,
+        item_id: &str,
+    ) -> Result<DriveFileMetadata, String> {
+        let url = format!(
+            "{}/drive/v3/files/{item_id}?fields={FULL_ITEM_FIELDS}",
+            self.base_url
+        );
+        let body = json!({ "trashed": true });
+        let res = self
+            .execute_with_auth(token, |tok| self.client.patch(&url).bearer_auth(tok).json(&body).send())
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error enviando '{item_id}' a papelera de Drive (HTTP {status}): {err}"));
+        }
+        res.json()
+            .await
+            .map_err(|e| format!("Error decodificando metadatos de papelera para '{item_id}': {e}"))
+    }
+
+    #[allow(dead_code)]
+    pub async fn untrash_item_returning_meta(
+        &self,
+        token: &str,
+        item_id: &str,
+    ) -> Result<DriveFileMetadata, String> {
+        let url = format!(
+            "{}/drive/v3/files/{item_id}?fields={FULL_ITEM_FIELDS}",
+            self.base_url
+        );
+        let body = json!({ "trashed": false });
+        let res = self
+            .execute_with_auth(token, |tok| self.client.patch(&url).bearer_auth(tok).json(&body).send())
+            .await?;
+        if !res.status().is_success() {
+            let status = res.status();
+            let err = res.text().await.unwrap_or_default();
+            return Err(format!("Error restaurando '{item_id}' de papelera de Drive (HTTP {status}): {err}"));
+        }
+        res.json()
+            .await
+            .map_err(|e| format!("Error decodificando metadatos al restaurar '{item_id}': {e}"))
     }
 }
 
@@ -1308,5 +1996,233 @@ mod tests {
         assert_eq!(meta.name, "nuevo_nombre.txt");
 
         let _ = handle.join();
+    }
+
+    #[tokio::test]
+    async fn test_mock_generate_ids_batches_over_1000() {
+        let (base_url, handle) = spawn_mock_server(|server| {
+            // Lote 1: 1000 IDs
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                assert!(req.url().contains("count=1000"));
+                let ids: Vec<String> = (0..1000).map(|i| format!("id_a_{i}")).collect();
+                let body = serde_json::json!({ "ids": ids }).to_string();
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+            // Lote 2: 250 IDs
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                assert!(req.url().contains("count=250"));
+                let ids: Vec<String> = (0..250).map(|i| format!("id_b_{i}")).collect();
+                let body = serde_json::json!({ "ids": ids }).to_string();
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+        });
+
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let ids = client.generate_ids("tok", 1250).await.unwrap();
+        assert_eq!(ids.len(), 1250);
+        assert_eq!(ids[0], "id_a_0");
+        assert_eq!(ids[1000], "id_b_0");
+        assert_eq!(ids[1249], "id_b_249");
+
+        let _ = handle.join();
+    }
+
+    #[tokio::test]
+    async fn test_mock_generate_ids_short_response_fails_closed() {
+        let (base_url, handle) = spawn_mock_server(|server| {
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let body = serde_json::json!({ "ids": ["only_one"] }).to_string();
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+        });
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let res = client.generate_ids("tok", 3).await;
+        assert!(res.is_err());
+        let _ = handle.join();
+    }
+
+    #[tokio::test]
+    async fn test_mock_get_item_status_granular_403_and_404() {
+        let (base_url, handle) = spawn_mock_server(|server| {
+            let responses = [
+                (403, r#"{"error":{"errors":[{"reason":"userRateLimitExceeded","message":"Rate limit"}]}}"#, Some("7")),
+                (403, r#"{"error":{"errors":[{"reason":"storageQuotaExceeded","message":"Quota full"}]}}"#, None),
+                (403, r#"{"error":{"errors":[{"reason":"insufficientFilePermissions","message":"No access"}]}}"#, None),
+                (403, r#"{"error":{"errors":[{"reason":"abuse","message":"Abuse flag"}]}}"#, None),
+                (404, "Not found", None),
+                (200, r#"{"id":"f1","name":"n.md","trashed":true}"#, None),
+            ];
+            for (code, body, retry_after) in responses {
+                if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                    let mut resp = tiny_http::Response::from_string(body).with_status_code(code);
+                    if let Some(ra) = retry_after {
+                        resp = resp.with_header(tiny_http::Header::from_bytes(&b"Retry-After"[..], ra.as_bytes()).unwrap());
+                    }
+                    let _ = req.respond(resp);
+                }
+            }
+        });
+
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        assert_eq!(
+            client.get_item_status_granular("tok", "id1").await.unwrap(),
+            RemoteItemStatus::RateLimited { retry_after_secs: Some(7) }
+        );
+        assert_eq!(
+            client.get_item_status_granular("tok", "id2").await.unwrap(),
+            RemoteItemStatus::QuotaExceeded
+        );
+        assert_eq!(
+            client.get_item_status_granular("tok", "id3").await.unwrap(),
+            RemoteItemStatus::AccessLost { reason: "insufficientFilePermissions".to_string() }
+        );
+        assert_eq!(
+            client.get_item_status_granular("tok", "id4").await.unwrap(),
+            RemoteItemStatus::Restricted { reason: "abuse".to_string(), message: "Abuse flag".to_string() }
+        );
+        assert_eq!(
+            client.get_item_status_granular("tok", "id5").await.unwrap(),
+            RemoteItemStatus::NotFound
+        );
+        assert!(matches!(
+            client.get_item_status_granular("tok", "id6").await.unwrap(),
+            RemoteItemStatus::Trashed(_)
+        ));
+        let _ = handle.join();
+    }
+
+    #[tokio::test]
+    async fn test_mock_create_folder_and_upload_with_id_409_conflict() {
+        let (base_url, handle) = spawn_mock_server(|server| {
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let _ = req.respond(tiny_http::Response::from_string("Already exists").with_status_code(409));
+            }
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let _ = req.respond(tiny_http::Response::from_string("Already exists").with_status_code(409));
+            }
+        });
+
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let props = HashMap::new();
+        assert_eq!(
+            client.create_folder_with_id("tok", "pre_1", Some("root_1"), "Trabajo", props.clone()).await.unwrap(),
+            CreateOrConflict::ConflictAlreadyExists
+        );
+        assert_eq!(
+            client.upload_file_with_id("tok", "pre_2", "root_1", "a.md", b"hola", "2026-12-09T00:00:00Z", props).await.unwrap(),
+            CreateOrConflict::ConflictAlreadyExists
+        );
+        let _ = handle.join();
+    }
+
+    #[tokio::test]
+    async fn test_mock_list_children_move_and_trash_returning_meta() {
+        let (base_url, handle) = spawn_mock_server(|server| {
+            // list_children_in_folder
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let body = r#"{"files":[
+                    {"id":"sub_1","name":"Carpeta","mimeType":"application/vnd.google-apps.folder","parents":["root_1"]},
+                    {"id":"note_1","name":"nota.md","mimeType":"text/markdown","parents":["root_1"],"md5Checksum":"abc"}
+                ]}"#;
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+            // move_or_rename_item
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let url = req.url().to_string();
+                assert!(url.contains("addParents=dest_p"));
+                assert!(url.contains("removeParents=src_p"));
+                let body = r#"{"id":"note_1","name":"renombrada.md","parents":["dest_p"]}"#;
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+            // trash_item_returning_meta
+            if let Ok(Some(req)) = server.recv_timeout(Duration::from_secs(5)) {
+                let body = r#"{"id":"note_1","name":"renombrada.md","trashed":true,"md5Checksum":"abc","headRevisionId":"rev_1"}"#;
+                let _ = req.respond(tiny_http::Response::from_string(body));
+            }
+        });
+
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let children = client.list_children_in_folder("tok", "root_1").await.unwrap();
+        assert_eq!(children.len(), 2);
+        let moved = client.move_or_rename_item("tok", "note_1", Some("renombrada.md"), Some("dest_p"), Some("src_p")).await.unwrap();
+        assert_eq!(moved.name, "renombrada.md");
+        let trashed = client.trash_item_returning_meta("tok", "note_1").await.unwrap();
+        assert_eq!(trashed.trashed, Some(true));
+        assert_eq!(trashed.head_revision_id.as_deref(), Some("rev_1"));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_verify_remote_ownership_multifactor_and_protocols() {
+        let mut folder_props: HashMap<String, String> = HashMap::new();
+        folder_props.insert(APP_PROP_OWNER.into(), APP_PROP_OWNER_VALUE.into());
+        folder_props.insert(APP_PROP_KIND.into(), "folder".into());
+        folder_props.insert(APP_PROP_ID.into(), "folder_lyra_1".into());
+        folder_props.insert(APP_PROP_ACCT.into(), "acct_a".into());
+        folder_props.insert(APP_PROP_PROTO.into(), "3".into());
+
+        let mut note_props: HashMap<String, String> = HashMap::new();
+        note_props.insert(APP_PROP_OWNER.into(), APP_PROP_OWNER_VALUE.into());
+        note_props.insert(APP_PROP_KIND.into(), "note".into());
+        note_props.insert(APP_PROP_ID.into(), "note_lyra_1".into());
+        note_props.insert(APP_PROP_ACCT.into(), "acct_a".into());
+        note_props.insert(APP_PROP_PROTO.into(), "3".into());
+        note_props.insert(APP_PROP_MIN_R.into(), "3".into());
+        note_props.insert(APP_PROP_MIN_W.into(), "3".into());
+
+        let folder = DriveFileMetadata {
+            id: "d_folder_1".into(),
+            name: "Trabajo".into(),
+            mime_type: Some("application/vnd.google-apps.folder".into()),
+            parents: Some(vec!["d_root".into()]),
+            app_properties: Some(folder_props),
+            ..Default::default()
+        };
+        let note = DriveFileMetadata {
+            id: "d_note_1".into(),
+            name: "nota.md".into(),
+            mime_type: Some("text/markdown".into()),
+            parents: Some(vec!["d_folder_1".into()]),
+            app_properties: Some(note_props.clone()),
+            ..Default::default()
+        };
+        let mut items = HashMap::new();
+        items.insert("d_folder_1".into(), folder);
+
+        // 1. Válido con todos los factores
+        assert_eq!(
+            verify_remote_ownership(&note, "acct_a", ResourceKind::Note, Some("note_lyra_1"), Some("d_note_1"), Some("d_root"), &items).unwrap(),
+            ProtocolCompatibility::Compatible
+        );
+
+        // 2. Otra cuenta -> rechazado aunque tenga lyra_owner="lyra"
+        assert_eq!(
+            verify_remote_ownership(&note, "acct_b", ResourceKind::Note, Some("note_lyra_1"), Some("d_note_1"), Some("d_root"), &items).unwrap_err(),
+            OwnershipVerificationError::AccountMismatch
+        );
+
+        // 3. Parent externo -> rechazado
+        let mut orphan = note.clone();
+        orphan.parents = Some(vec!["external_folder".into()]);
+        assert!(matches!(
+            verify_remote_ownership(&orphan, "acct_a", ResourceKind::Note, Some("note_lyra_1"), Some("d_note_1"), Some("d_root"), &items),
+            Err(OwnershipVerificationError::InvalidParentHierarchy(_))
+        ));
+
+        // 4. Protocolo min_w > 3 -> ReadOnlyIncompatible
+        let mut ro_note = note.clone();
+        ro_note.app_properties.as_mut().unwrap().insert(APP_PROP_MIN_W.into(), "4".into());
+        assert_eq!(
+            verify_remote_ownership(&ro_note, "acct_a", ResourceKind::Note, None, None, Some("d_root"), &items).unwrap(),
+            ProtocolCompatibility::ReadOnlyIncompatible { min_writer: 4 }
+        );
+
+        // 5. Protocolo min_r > 3 -> ProtocolUnsupported (rechazado en cerrado)
+        let mut unsup_note = note.clone();
+        unsup_note.app_properties.as_mut().unwrap().insert(APP_PROP_MIN_R.into(), "4".into());
+        assert!(matches!(
+            verify_remote_ownership(&unsup_note, "acct_a", ResourceKind::Note, None, None, Some("d_root"), &items),
+            Err(OwnershipVerificationError::ProtocolUnsupported(_))
+        ));
     }
 }

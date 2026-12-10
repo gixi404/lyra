@@ -17,6 +17,7 @@ import { useToastStore } from "./toastStore.ts";
 import { noteLabel } from "../utils/noteName.ts";
 import { logger } from "../utils/logger.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
+import { getActiveWorkspaceEpoch, runWorkspaceTransition } from "./workspaceStore.ts";
 
 export interface SyncStatusPayload {
   is_connected: boolean;
@@ -41,6 +42,9 @@ export interface SyncResultPayload {
   pending_authorization?: boolean;
   blocked_uploads?: string[];
   archive_conflicts?: string[];
+  health_status?: BackupHealthStatus | null;
+  skipped_items?: SkippedBackupItem[];
+  unresolved_conflicts?: ConflictRecordView[];
 }
 
 export type PendingAuthorizationPayload = PendingAuthorizationRequest;
@@ -64,6 +68,42 @@ export interface UserProfilePayload {
   picture?: string | null;
 }
 
+export type BackupHealthStatus =
+  | "Healthy"
+  | "PartialWithSkipped"
+  | "QuotaExceeded"
+  | "NeedsAttention"
+  | "ProtocolUnsupported"
+  | "HasConflicts";
+
+export interface SkippedBackupItem {
+  rel_path: string;
+  reason: string;
+}
+
+export interface ConflictRecordView {
+  conflict_id: string;
+  rel_path: string;
+  conflict_copy_path: string;
+  kind: "DualVersion" | "EditedAfterRemoteDelete";
+  local_sha256: string;
+  remote_available: boolean;
+}
+
+export interface PersistentSyncNotification {
+  notification_id: string;
+  title: string;
+  message: string;
+  acknowledged: boolean;
+  created_at_ms: number;
+}
+
+export type ConflictResolutionAction =
+  | { type: "dual_version"; action: "KeepLocal" | "KeepRemote" | "KeepBoth" }
+  | { type: "remote_deleted"; action: "KeepLocal" | "DiscardLocal" };
+
+export const AUTO_BACKUP_DEBOUNCE_MS = 20_000;
+
 export interface SyncStoreState {
   isConnected: boolean;
   isSyncing: boolean;
@@ -81,12 +121,26 @@ export interface SyncStoreState {
   managementNotes: LocalNoteStatus[] | null;
   managementAccountLabel: string | null;
   hasManageableNotes: boolean;
+  autoBackupEnabled: boolean;
+  healthStatus: BackupHealthStatus;
+  skippedItems: SkippedBackupItem[];
+  unresolvedConflicts: ConflictRecordView[];
+  persistentNotifications: PersistentSyncNotification[];
+  pendingAccountTransition: boolean;
 
   fetchStatus: () => Promise<void>;
   login: () => Promise<void>;
+  loginComplete: (copyLocalToAccount: boolean) => Promise<void>;
   cancelLogin: () => Promise<void>;
   logout: () => Promise<boolean>;
+  logoutV3: (copyToLocal: boolean) => Promise<boolean>;
   syncNow: (silent?: boolean, force?: boolean, reason?: "background" | "authorization") => Promise<void>;
+  scheduleAutoBackup: (onSyncStart?: () => void) => void;
+  cancelAutoBackup: () => void;
+  setAutoBackupEnabled: (enabled: boolean) => void;
+  resolveConflict: (conflictId: string, resolution: ConflictResolutionAction, expectedLocalSha256: string) => Promise<void>;
+  refreshNotifications: () => Promise<void>;
+  acknowledgeNotification: (notificationId: string) => Promise<void>;
   refreshPendingAuthorization: () => Promise<void>;
   checkManageableNotes: () => Promise<boolean>;
   authorizePending: (selectedIds: string[]) => Promise<void>;
@@ -111,6 +165,7 @@ let queuedIsManual = false;
 let queuedReason: "background" | "authorization" = "background";
 let frontendSyncInvokeActive = false;
 let autoSyncThrottleTimer: ReturnType<typeof setTimeout> | null = null;
+let autoBackupDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAutoSyncTimestamp = 0;
 let notifiedArchiveConflicts = new Set<string>();
 const AUTO_SYNC_MIN_INTERVAL_MS = 5_000;
@@ -194,11 +249,15 @@ async function registerSyncListeners(): Promise<void> {
     else if (!isManualSyncActive && isVisibleSyncReason(completedReason) && !res.pending_authorization &&
       res && (res.uploaded.length + res.downloaded.length + res.deleted_remote.length > 0))
       notification("success", "Sincronización completada");
-    useSyncStore.setState({
+    useSyncStore.setState(state => ({
       isSyncing: false,
       lastSyncTimestamp: Date.now(),
       lastError: hasErrors ? res.errors[0] : null,
-    });
+      healthStatus: res.health_status ?? state.healthStatus,
+      skippedItems: res.skipped_items ?? state.skippedItems,
+      unresolvedConflicts: res.unresolved_conflicts ?? state.unresolvedConflicts,
+    }));
+    void useSyncStore.getState().refreshNotifications();
     if (!frontendSyncInvokeActive && syncQueued) {
       const manual = queuedIsManual;
       const reason = queuedReason;
@@ -274,6 +333,12 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   managementNotes: null,
   managementAccountLabel: null,
   hasManageableNotes: false,
+  autoBackupEnabled: true,
+  healthStatus: "Healthy",
+  skippedItems: [],
+  unresolvedConflicts: [],
+  persistentNotifications: [],
+  pendingAccountTransition: false,
 
   fetchStatus: async () => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) {
@@ -360,6 +425,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       dismissedPendingRequestIds.clear();
       set({
         isConnected: true,
+        isSyncing: false,
         userEmail: user.email,
         userName: user.name ?? null,
         userPhoto: user.picture ?? null,
@@ -368,10 +434,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         pendingAuthorizationError: null,
         managementNotes: null,
         managementAccountLabel: null,
+        pendingAccountTransition: true,
       });
-      notification("success", `Conectado a Google Drive como ${user.email}`);
-      await get().fetchStatus();
-      await refreshArchiveState();
     } catch (err) {
       visibleSyncRequests.delete(loginRequestId);
       if (activeLoginRequestId === loginRequestId) activeLoginRequestId = null;
@@ -592,11 +656,15 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       // durationMs trace removed
 
       const hasErrors = res.errors && res.errors.length > 0;
-      set({
+      set(state => ({
         isSyncing: false,
         lastSyncTimestamp: Date.now(),
         lastError: hasErrors ? res.errors[0] : null,
-      });
+        healthStatus: res.health_status ?? state.healthStatus,
+        skippedItems: res.skipped_items ?? state.skippedItems,
+        unresolvedConflicts: res.unresolved_conflicts ?? state.unresolvedConflicts,
+      }));
+      void get().refreshNotifications();
 
       if (shouldRefreshPending(res)) {
         void get().refreshPendingAuthorization();
@@ -783,5 +851,131 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     }
     set({ pendingAuthorization: null, pendingAuthorizationError: null, managementNotes: null,
       managementAccountLabel: null, isAuthorizingPending: false });
+  },
+
+  scheduleAutoBackup: (onSyncStart?: () => void) => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    if (!get().isConnected || !get().autoBackupEnabled) return;
+    if (autoBackupDebounceTimer !== null) {
+      clearTimeout(autoBackupDebounceTimer);
+    }
+    autoBackupDebounceTimer = setTimeout(() => {
+      autoBackupDebounceTimer = null;
+      if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+      const current = get();
+      if (!current.isConnected || !current.autoBackupEnabled) return;
+      onSyncStart?.();
+      void current.syncNow(true);
+    }, AUTO_BACKUP_DEBOUNCE_MS);
+  },
+
+  cancelAutoBackup: () => {
+    if (autoBackupDebounceTimer !== null) {
+      clearTimeout(autoBackupDebounceTimer);
+      autoBackupDebounceTimer = null;
+    }
+  },
+
+  setAutoBackupEnabled: (enabled: boolean) => {
+    if (!enabled) {
+      get().cancelAutoBackup();
+    }
+    set({ autoBackupEnabled: enabled });
+  },
+
+  loginComplete: async (copyLocalToAccount: boolean) => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    get().cancelAutoBackup();
+    await runWorkspaceTransition(expectedEpoch =>
+      invoke("gdrive_login_complete", {
+        copyLocalToAccount,
+        expectedWorkspaceEpoch: expectedEpoch,
+      })
+    );
+    set({ pendingAccountTransition: false });
+    await get().fetchStatus();
+    await get().refreshNotifications();
+  },
+
+  logoutV3: async (copyToLocal: boolean) => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
+      return get().logout();
+    }
+    get().cancelAutoBackup();
+    await runWorkspaceTransition(expectedEpoch =>
+      invoke("gdrive_logout_v3", {
+        copyToLocal,
+        expectedWorkspaceEpoch: expectedEpoch,
+      })
+    );
+    connectionGeneration += 1;
+    set({
+      isConnected: false,
+      isSyncing: false,
+      userEmail: null,
+      userName: null,
+      userPhoto: null,
+      lastSyncTimestamp: null,
+      lastError: null,
+      pendingAuthorization: null,
+      isAuthorizingPending: false,
+      pendingAuthorizationError: null,
+      managementNotes: null,
+      managementAccountLabel: null,
+      hasManageableNotes: false,
+      skippedItems: [],
+      unresolvedConflicts: [],
+      persistentNotifications: [],
+      pendingAccountTransition: false,
+      healthStatus: "Healthy",
+    });
+    return true;
+  },
+
+  resolveConflict: async (
+    conflictId: string,
+    resolution: ConflictResolutionAction,
+    expectedLocalSha256: string,
+  ) => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    await invoke("gdrive_resolve_conflict", {
+      conflictId,
+      resolution,
+      expectedLocalSha256,
+      expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
+    });
+    set(state => {
+      const remaining = state.unresolvedConflicts.filter(c => c.conflict_id !== conflictId);
+      return {
+        unresolvedConflicts: remaining,
+        healthStatus: remaining.length === 0 && state.healthStatus === "HasConflicts"
+          ? "Healthy"
+          : state.healthStatus,
+      };
+    });
+    fileStore.getState().editedFile();
+  },
+
+  refreshNotifications: async () => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    try {
+      const list = await invoke<PersistentSyncNotification[]>("gdrive_get_notifications");
+      set({ persistentNotifications: list });
+    } catch (err) {
+      logger.warn("No se pudieron cargar notificaciones persistentes de Drive:", err);
+    }
+  },
+
+  acknowledgeNotification: async (notificationId: string) => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    await invoke("gdrive_acknowledge_notification", {
+      notificationId,
+      expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
+    });
+    set(state => ({
+      persistentNotifications: state.persistentNotifications.map(n =>
+        n.notification_id === notificationId ? { ...n, acknowledged: true } : n
+      ),
+    }));
   },
 }));

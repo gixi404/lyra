@@ -2958,6 +2958,7 @@ mod tests {
             modified_time: None,
             md5_checksum: None,
             trashed: Some(false),
+            ..Default::default()
         };
 
         // Si sigue activo y hubo cambios locales -> UpdateRemote
