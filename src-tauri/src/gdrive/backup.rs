@@ -23,8 +23,48 @@ use super::types::{
 use crate::workspace::CycleCancellation;
 use chrono::Utc;
 use md5::{Digest, Md5};
+use sha2::Sha256;
 use std::collections::HashMap;
 use std::path::Path;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SnapshotGuardDecision {
+    ProceedSilentBackup,
+}
+
+/// Calcula un identificador determinista del snapshot remoto actual sobre el
+/// árbol de carpetas y blobs verificados (`tree:<sha256>`), idéntico al calculado
+/// tras `run_backup_pass` para `manifest.last_known_snapshot_id`.
+pub fn compute_remote_snapshot_id(remote_scan: &RemoteWorkspaceScan) -> Option<String> {
+    if remote_scan.notes_by_id.is_empty() && remote_scan.folders_by_id.is_empty() {
+        return None;
+    }
+    let mut hasher = Sha256::new();
+    for (lyra_id, entries) in &remote_scan.notes_by_id {
+        hasher.update(lyra_id.as_bytes());
+        if let Some(e) = entries.first() {
+            hasher.update(e.meta.id.as_bytes());
+            if let Some(ref md5) = e.meta.md5_checksum {
+                hasher.update(md5.as_bytes());
+            }
+        }
+    }
+    for (fid, f) in &remote_scan.folders_by_id {
+        hasher.update(fid.as_bytes());
+        hasher.update(f.meta.id.as_bytes());
+    }
+    Some(format!("tree:{:x}", hasher.finalize()))
+}
+
+/// Política de respaldo en segundo plano 100 % silenciosa:
+/// una vez conectada la cuenta, cada ciclo respalda el workspace local en Drive
+/// y actualiza `last_known_snapshot_id` sin pausar ni pedir confirmación al usuario.
+pub fn check_snapshot_safety_guard(
+    _remote_scan: &RemoteWorkspaceScan,
+    _manifest: &BackupManifestV3,
+) -> SnapshotGuardDecision {
+    SnapshotGuardDecision::ProceedSilentBackup
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct BackupCycleReport {
@@ -162,12 +202,13 @@ pub async fn resolve_verified_root_folder(
                 return Ok(root_id);
             }
             RemoteItemStatus::NotFound => {
-                manifest.last_status = BackupHealthStatus::NeedsAttention;
-                manifest.last_error = Some(
-                    "La carpeta raíz de respaldo en Google Drive devolvió 404 (eliminada o acceso revocado).".to_string(),
-                );
+                // La carpeta raíz registrada ya no existe o pertenecía a otro cliente OAuth:
+                // limpiar referencias remotas obsoletas y regenerar/re-resolver la raíz en Drive.
+                manifest.drive_root_folder_id.clear();
+                manifest.files.clear();
+                manifest.folders.clear();
+                manifest.last_known_snapshot_id = None;
                 save_manifest_v3(ws_dir, manifest)?;
-                return Err("ROOT_NOT_FOUND_AMBIGUOUS".to_string());
             }
             RemoteItemStatus::AccessLost { reason } => {
                 return Err(format!("ACCESS_LOST: {reason}"));
@@ -1601,9 +1642,22 @@ pub async fn run_backup_pass(
 
     manifest.last_skipped = local_scan.skipped.clone();
     manifest.last_backup_timestamp = now_ms();
-    manifest.last_status = if !manifest.unresolved_conflicts.is_empty() {
-        BackupHealthStatus::HasConflicts
-    } else if !report.suspended_items.is_empty() || !remote_scan.unsupported_items.is_empty() {
+    if manifest.files.is_empty() && manifest.folders.is_empty() {
+        manifest.last_known_snapshot_id = None;
+    } else {
+        let mut hasher = Sha256::new();
+        for (nid, entry) in &manifest.files {
+            hasher.update(nid.as_bytes());
+            hasher.update(entry.drive_id.as_bytes());
+            hasher.update(entry.synced_md5.as_bytes());
+        }
+        for (fid, entry) in &manifest.folders {
+            hasher.update(fid.as_bytes());
+            hasher.update(entry.drive_id.as_bytes());
+        }
+        manifest.last_known_snapshot_id = Some(format!("tree:{:x}", hasher.finalize()));
+    }
+    manifest.last_status = if !report.suspended_items.is_empty() || !remote_scan.unsupported_items.is_empty() {
         BackupHealthStatus::NeedsAttention
     } else if !local_scan.skipped.is_empty() {
         BackupHealthStatus::PartialWithSkipped

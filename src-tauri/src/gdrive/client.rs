@@ -1157,6 +1157,21 @@ impl DriveClient {
         mtime_rfc3339: &str,
         app_properties: HashMap<String, String>,
     ) -> Result<CreateOrConflict<DriveFileMetadata>, String> {
+        const RESUMABLE_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
+        if content.len() > RESUMABLE_THRESHOLD_BYTES {
+            return self
+                .upload_file_resumable_with_id(
+                    token,
+                    allocated_id,
+                    parent_id,
+                    file_name,
+                    content,
+                    mtime_rfc3339,
+                    app_properties,
+                )
+                .await;
+        }
+
         let boundary = "-------LyraMultipartBoundary7MA4YWxkTrZu0gW";
         let metadata = json!({
             "id": allocated_id,
@@ -1180,30 +1195,209 @@ impl DriveClient {
         );
         let content_type = format!("multipart/related; boundary={boundary}");
 
-        let res = self
-            .execute_with_auth_idempotent(token, false, |tok| {
-                self.client
-                    .post(&upload_url)
-                    .bearer_auth(tok)
-                    .header("Content-Type", &content_type)
-                    .body(body.clone())
-                    .send()
-            })
-            .await?;
+        let max_403_retries = 3u32;
+        for attempt in 0..=max_403_retries {
+            let res = self
+                .execute_with_auth_idempotent(token, false, |tok| {
+                    self.client
+                        .post(&upload_url)
+                        .bearer_auth(tok)
+                        .header("Content-Type", &content_type)
+                        .body(body.clone())
+                        .send()
+                })
+                .await?;
 
-        if res.status() == reqwest::StatusCode::CONFLICT {
-            return Ok(CreateOrConflict::ConflictAlreadyExists);
+            if res.status() == reqwest::StatusCode::CONFLICT {
+                return Ok(CreateOrConflict::ConflictAlreadyExists);
+            }
+            if res.status() == reqwest::StatusCode::FORBIDDEN {
+                let retry_after = res
+                    .headers()
+                    .get("Retry-After")
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok());
+                let err_body = res.text().await.unwrap_or_default();
+                match classify_forbidden_response(&err_body, retry_after) {
+                    RemoteItemStatus::RateLimited { retry_after_secs } if attempt < max_403_retries => {
+                        let delay_ms = retry_after_secs
+                            .map(|s| (s * 1000).min(5000))
+                            .unwrap_or(if cfg!(test) { 5 } else { 300 * (1 << attempt) });
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    RemoteItemStatus::QuotaExceeded => {
+                        return Err(format!(
+                            "STORAGE_QUOTA_EXCEEDED: Sin espacio en Google Drive ({err_body})"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Error al subir '{file_name}' con ID preasignado (HTTP 403 Forbidden): {err_body}"
+                        ));
+                    }
+                }
+            }
+            if !res.status().is_success() {
+                let status = res.status();
+                let err = res.text().await.unwrap_or_default();
+                return Err(format!("Error al subir '{file_name}' con ID preasignado (HTTP {status}): {err}"));
+            }
+            let meta: DriveFileMetadata = res
+                .json()
+                .await
+                .map_err(|e| format!("Error decodificando metadatos tras subir '{file_name}': {e}"))?;
+            return Ok(CreateOrConflict::Created(meta));
         }
-        if !res.status().is_success() {
-            let status = res.status();
-            let err = res.text().await.unwrap_or_default();
-            return Err(format!("Error al subir '{file_name}' con ID preasignado (HTTP {status}): {err}"));
+
+        Err(format!("Error al subir '{file_name}': límite de reintentos 403 alcanzado"))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn upload_file_resumable_with_id(
+        &self,
+        token: &str,
+        allocated_id: &str,
+        parent_id: &str,
+        file_name: &str,
+        content: &[u8],
+        mtime_rfc3339: &str,
+        app_properties: HashMap<String, String>,
+    ) -> Result<CreateOrConflict<DriveFileMetadata>, String> {
+        let metadata = json!({
+            "id": allocated_id,
+            "name": file_name,
+            "parents": [parent_id],
+            "modifiedTime": mtime_rfc3339,
+            "appProperties": app_properties,
+        });
+        let mime = mime_type_for_file(file_name);
+        let init_url = format!(
+            "{}/files?uploadType=resumable&fields={FULL_ITEM_FIELDS}",
+            self.upload_url
+        );
+
+        let max_403_retries = 3u32;
+        let mut session_uri: Option<String> = None;
+        for attempt in 0..=max_403_retries {
+            let res = self
+                .execute_with_auth_idempotent(token, false, |tok| {
+                    self.client
+                        .post(&init_url)
+                        .bearer_auth(tok)
+                        .header("Content-Type", "application/json; charset=UTF-8")
+                        .header("X-Upload-Content-Type", mime)
+                        .header("X-Upload-Content-Length", content.len().to_string())
+                        .json(&metadata)
+                        .send()
+                })
+                .await?;
+
+            if res.status() == reqwest::StatusCode::CONFLICT {
+                return Ok(CreateOrConflict::ConflictAlreadyExists);
+            }
+            if res.status() == reqwest::StatusCode::FORBIDDEN {
+                let retry_after = res
+                    .headers()
+                    .get("Retry-After")
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok());
+                let err_body = res.text().await.unwrap_or_default();
+                match classify_forbidden_response(&err_body, retry_after) {
+                    RemoteItemStatus::RateLimited { retry_after_secs } if attempt < max_403_retries => {
+                        let delay_ms = retry_after_secs
+                            .map(|s| (s * 1000).min(5000))
+                            .unwrap_or(if cfg!(test) { 5 } else { 300 * (1 << attempt) });
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    RemoteItemStatus::QuotaExceeded => {
+                        return Err(format!(
+                            "STORAGE_QUOTA_EXCEEDED: Sin espacio en Google Drive ({err_body})"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Error iniciando subida resumable para '{file_name}' (HTTP 403 Forbidden): {err_body}"
+                        ));
+                    }
+                }
+            }
+            if !res.status().is_success() {
+                let status = res.status();
+                let err = res.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Error iniciando subida resumable para '{file_name}' (HTTP {status}): {err}"
+                ));
+            }
+            session_uri = res
+                .headers()
+                .get("Location")
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            break;
         }
-        let meta: DriveFileMetadata = res
-            .json()
-            .await
-            .map_err(|e| format!("Error decodificando metadatos tras subir '{file_name}': {e}"))?;
-        Ok(CreateOrConflict::Created(meta))
+
+        let session_uri = session_uri
+            .ok_or_else(|| format!("Drive no devolvió cabecera Location para subida resumable de '{file_name}'"))?;
+
+        for attempt in 0..=max_403_retries {
+            let put_res = self
+                .execute_with_auth_idempotent(token, false, |tok| {
+                    self.client
+                        .put(&session_uri)
+                        .bearer_auth(tok)
+                        .header("Content-Type", mime)
+                        .body(content.to_vec())
+                        .send()
+                })
+                .await?;
+
+            if put_res.status() == reqwest::StatusCode::CONFLICT {
+                return Ok(CreateOrConflict::ConflictAlreadyExists);
+            }
+            if put_res.status() == reqwest::StatusCode::FORBIDDEN {
+                let retry_after = put_res
+                    .headers()
+                    .get("Retry-After")
+                    .and_then(|h| h.to_str().ok())
+                    .and_then(|s| s.parse::<u64>().ok());
+                let err_body = put_res.text().await.unwrap_or_default();
+                match classify_forbidden_response(&err_body, retry_after) {
+                    RemoteItemStatus::RateLimited { retry_after_secs } if attempt < max_403_retries => {
+                        let delay_ms = retry_after_secs
+                            .map(|s| (s * 1000).min(5000))
+                            .unwrap_or(if cfg!(test) { 5 } else { 300 * (1 << attempt) });
+                        tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+                        continue;
+                    }
+                    RemoteItemStatus::QuotaExceeded => {
+                        return Err(format!(
+                            "STORAGE_QUOTA_EXCEEDED: Sin espacio en Google Drive ({err_body})"
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "Error en PUT resumable de '{file_name}' (HTTP 403 Forbidden): {err_body}"
+                        ));
+                    }
+                }
+            }
+            if !put_res.status().is_success() {
+                let status = put_res.status();
+                let err = put_res.text().await.unwrap_or_default();
+                return Err(format!(
+                    "Error completando subida resumable de '{file_name}' (HTTP {status}): {err}"
+                ));
+            }
+            let meta: DriveFileMetadata = put_res
+                .json()
+                .await
+                .map_err(|e| format!("Error decodificando metadatos resumables de '{file_name}': {e}"))?;
+            return Ok(CreateOrConflict::Created(meta));
+        }
+
+        Err(format!("Error en subida resumable de '{file_name}': límite de reintentos 403 alcanzado"))
     }
 
     #[allow(dead_code)]

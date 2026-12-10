@@ -16,6 +16,14 @@ const PREFERENCES_FILE_NAME = ".preferences.json";
 const PREFERENCES_BACKUP_FILE_NAME = ".preferences.json.bak";
 // Unreadable main files are preserved here before anything overwrites them.
 const PREFERENCES_CORRUPT_FILE_NAME = ".preferences.corrupt.json";
+export const BACKUP_PREFERENCES_FILE_NAME = ".lyra_preferences.json";
+
+let preferencesDirtyNotifier: (() => void) | null = null;
+let isApplyingRestoredPreferences = false;
+
+export function setPreferencesDirtyNotifier(notifier: (() => void) | null): void {
+  preferencesDirtyNotifier = notifier;
+}
 
 export async function ensurePreferencesDirectory(): Promise<void> {
   try {
@@ -440,6 +448,11 @@ async function processSaveQueue(): Promise<void> {
     );
     window.localStorage.setItem("lyra_preferences_updated_at", String(now));
 
+    const backupChanged = await exportSanitizedPreferencesToWorkspace();
+    if (backupChanged && !isApplyingRestoredPreferences && preferencesDirtyNotifier) {
+      preferencesDirtyNotifier();
+    }
+
     for (const req of currentBatch) {
       req.resolve();
     }
@@ -468,4 +481,158 @@ export function scheduleSavePersistentPreferences(): void {
     saveTimer = null;
     void savePersistentPreferencesNow();
   }, 150);
+}
+
+function buildSanitizedPreferencesBackupPayload(): string {
+  const preferences: Record<string, unknown> = {};
+  for (const key of PERSISTENT_KEYS) {
+    const val = window.localStorage.getItem(key);
+    if (val === null) continue;
+    if (key === "paper") {
+      try {
+        const parsed: unknown = JSON.parse(val);
+        preferences[key] = Array.isArray(parsed) ? parsed : [];
+      } catch {
+        preferences[key] = [];
+      }
+    } else {
+      preferences[key] = val;
+    }
+  }
+  return JSON.stringify(
+    {
+      schemaVersion: 1,
+      preferences,
+    },
+    null,
+    2
+  );
+}
+
+export async function exportSanitizedPreferencesToWorkspace(): Promise<boolean> {
+  try {
+    await ensurePreferencesDirectory();
+    const backupPath = await join(getActiveWorkspaceFolder(), BACKUP_PREFERENCES_FILE_NAME);
+    const serialized = buildSanitizedPreferencesBackupPayload();
+    if (await exists(backupPath, BASE_DIRECTORY)) {
+      try {
+        const current = await readTextFile(backupPath, BASE_DIRECTORY);
+        if (current === serialized) {
+          return false;
+        }
+      } catch {
+        // Si no se pudo leer, reescribir con el contenido sanitizado actualizado.
+      }
+    }
+    await writeTextFile(backupPath, serialized, BASE_DIRECTORY);
+    return true;
+  } catch (err) {
+    logger.warn("No se pudo exportar .lyra_preferences.json:", err);
+    return false;
+  }
+}
+
+const SORTED_PERSISTENT_KEYS = [...PERSISTENT_KEYS].sort();
+
+export function canonicalizeSanitizedPreferences(raw: unknown): Record<string, unknown> | null {
+  let obj: Record<string, unknown> | null = null;
+  if (typeof raw === "string") {
+    obj = parsePreferencesObject(raw) as Record<string, unknown> | null;
+  } else if (raw !== null && typeof raw === "object" && !Array.isArray(raw)) {
+    obj = raw as Record<string, unknown>;
+  }
+  if (!obj) return null;
+
+  const nested = obj.preferences;
+  const source =
+    nested !== null && typeof nested === "object" && !Array.isArray(nested)
+      ? (nested as Record<string, unknown>)
+      : obj;
+
+  const canonical: Record<string, unknown> = {};
+  for (const key of SORTED_PERSISTENT_KEYS) {
+    const val = source[key];
+    if (val === undefined || val === null) continue;
+    if (key === "paper") {
+      canonical[key] = Array.isArray(val) ? val.map(v => String(v)) : [];
+    } else {
+      canonical[key] = String(val);
+    }
+  }
+  return canonical;
+}
+
+export function areSanitizedPreferencesEqual(
+  remoteJson: string,
+  localJsonOverride?: string
+): boolean {
+  const remoteCanonical = canonicalizeSanitizedPreferences(remoteJson);
+  if (!remoteCanonical) return true;
+  const localCanonical = canonicalizeSanitizedPreferences(
+    localJsonOverride ?? buildSanitizedPreferencesBackupPayload()
+  );
+  if (!localCanonical) return false;
+  return JSON.stringify(remoteCanonical) === JSON.stringify(localCanonical);
+}
+
+export async function applyRestoredPreferencesFromJson(raw: string): Promise<boolean> {
+  try {
+    const parsed = parsePreferencesObject(raw) as
+      | (PreferencesData & { preferences?: Record<string, unknown> })
+      | null;
+    if (!parsed) return false;
+
+    const source =
+      parsed.preferences &&
+      typeof parsed.preferences === "object" &&
+      !Array.isArray(parsed.preferences)
+        ? parsed.preferences
+        : (parsed as Record<string, unknown>);
+
+    isApplyingRestoredPreferences = true;
+    try {
+      for (const key of PERSISTENT_KEYS) {
+        const val = source[key];
+        if (val === undefined || val === null) continue;
+        if (key === "paper") {
+          window.localStorage.setItem("paper", JSON.stringify(Array.isArray(val) ? val : []));
+        } else {
+          window.localStorage.setItem(key, String(val));
+        }
+      }
+
+      const config = configStore.getState();
+      config.setLanguage(normalizeAppLanguage(window.localStorage.getItem("app-language")));
+      const spellMode = window.localStorage.getItem("spellcheck-mode");
+      if (spellMode === "off" || spellMode === "es" || spellMode === "en" || spellMode === "es+en") {
+        config.setSpellcheckMode(spellMode);
+      }
+      config.bumpSpellcheckTick();
+
+      await savePersistentPreferencesNow();
+
+      config.bumpPrefTick();
+      config.toggleThemeTick();
+      return true;
+    } finally {
+      isApplyingRestoredPreferences = false;
+    }
+  } catch (err) {
+    logger.warn("No se pudo aplicar .lyra_preferences.json restaurado:", err);
+    return false;
+  }
+}
+
+export async function applyRestoredPreferencesFromBackup(): Promise<boolean> {
+  try {
+    const backupPath = await join(getActiveWorkspaceFolder(), BACKUP_PREFERENCES_FILE_NAME);
+    if (!(await exists(backupPath, BASE_DIRECTORY))) {
+      return false;
+    }
+    const raw = await readTextFile(backupPath, BASE_DIRECTORY);
+    return applyRestoredPreferencesFromJson(raw);
+  } catch (err) {
+    logger.warn("No se pudo aplicar .lyra_preferences.json restaurado:", err);
+    return false;
+  }
 }

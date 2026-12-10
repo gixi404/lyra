@@ -94,30 +94,30 @@ export function DictionaryManager({
         {emptyText}
       </p>
     ) : (
-      <ul className="space-y-1.5">
+      <ul className="flex flex-wrap gap-1.5">
         {words.map(word => (
           <li
             key={word}
             className={twMerge(
-              "flex items-center justify-between px-3 py-2 rounded-lg border text-sm",
+              "inline-flex items-center gap-1.5 pl-2.5 pr-1.5 py-1 rounded-md border text-xs sm:text-sm max-w-full",
               isDay
                 ? "bg-white border-neutral-200 text-neutral-900"
                 : "bg-[#1A1A1A] border-zinc-800 text-zinc-100"
             )}
           >
-            <span className="font-medium">{word}</span>
+            <span className="font-medium truncate">{word}</span>
             <button
               type="button"
               onClick={() => void onRemove(word)}
               aria-label={t("spellcheck.removeWordAria", { word })}
               className={twMerge(
-                "p-1.5 rounded-md transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                "p-1 rounded transition-colors cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent shrink-0",
                 isDay
                   ? "text-neutral-500 hover:text-danger-text hover:bg-danger-subtle"
                   : "text-zinc-400 hover:text-danger hover:bg-danger/15"
               )}
             >
-              <Trash2 size={14} />
+              <Trash2 size={13} />
             </button>
           </li>
         ))}

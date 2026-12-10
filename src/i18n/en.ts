@@ -485,7 +485,7 @@ export const en: Translations = {
   },
   voice: {
     title: "Voice dictation",
-    subtitle: "Optional offline models by language",
+    subtitle: "Turns your voice into text directly in the editor, completely offline. Download a language model and start dictating from the microphone button or Ctrl+M.",
     micStart: "Start dictation (Ctrl+M)",
     micStop: "Stop dictation (Ctrl+M)",
     listening: "Listening…",

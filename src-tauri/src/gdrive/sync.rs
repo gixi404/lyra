@@ -495,6 +495,9 @@ pub fn resolve_safe_path(base_dir: &std::path::Path, file_name: &str) -> Result<
 /// sea un enlace simbólico ni intente escapar de `base_dir` (ofrece mitigación parcial basada en rutas contra condiciones de carrera TOCTOU).
 pub fn ensure_safe_parent_hierarchy(base_dir: &std::path::Path, file_name: &str) -> Result<PathBuf, String> {
     ensure_safe_base_dir(base_dir)?;
+    if file_name == super::types::LYRA_PREFERENCES_BACKUP_FILE {
+        return Ok(base_dir.join(super::types::LYRA_PREFERENCES_BACKUP_FILE));
+    }
     if !is_safe_relative_path(file_name) {
         return Err(format!("Ruta o nombre de archivo inválido o no seguro: '{file_name}'"));
     }

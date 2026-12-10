@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { createPortal } from "react-dom";
 import { twMerge } from "tailwind-merge";
-import { AlertTriangle, CheckCircle2, Cloud, X } from "lucide-react";
+import { Cloud, X } from "lucide-react";
 import { useSyncStore } from "../store/syncStore.ts";
 import { configStore } from "../store/configStore.ts";
 import { themes } from "../utils/helpers.ts";
@@ -13,27 +13,38 @@ export default function DriveConnectionModal() {
   const { isDay } = themes();
 
   const pendingAccountTransition = useSyncStore(state => state.pendingAccountTransition);
+  const pendingPreferencesDecision = useSyncStore(state => state.pendingPreferencesDecision);
   const userEmail = useSyncStore(state => state.userEmail);
   const loginComplete = useSyncStore(state => state.loginComplete);
+  const resolvePreferencesDecision = useSyncStore(state => state.resolvePreferencesDecision);
   const logout = useSyncStore(state => state.logout);
-  const persistentNotifications = useSyncStore(state => state.persistentNotifications);
-  const acknowledgeNotification = useSyncStore(state => state.acknowledgeNotification);
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const nextNotification = persistentNotifications.find(n => !n.acknowledged) ?? null;
-
-  if (!pendingAccountTransition && !nextNotification) {
+  if (!pendingAccountTransition && !pendingPreferencesDecision) {
     return null;
   }
 
-  async function handleCompleteLogin(copyLocalToAccount: boolean): Promise<void> {
+  async function handleCompleteLogin(): Promise<void> {
     if (busy) return;
     setBusy(true);
     setError(null);
     try {
-      await loginComplete(copyLocalToAccount);
+      await loginComplete(true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handlePreferencesDecision(choice: "apply_remote" | "keep_local"): Promise<void> {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await resolvePreferencesDecision(choice);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -47,19 +58,6 @@ export default function DriveConnectionModal() {
     try {
       useSyncStore.setState({ pendingAccountTransition: false });
       await logout();
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  async function handleAcknowledge(notificationId: string): Promise<void> {
-    if (busy) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await acknowledgeNotification(notificationId);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
     }
@@ -94,7 +92,7 @@ export default function DriveConnectionModal() {
             <div className="flex items-center gap-2.5">
               <Cloud size={20} className="text-sky-500 shrink-0" />
               <h2 className="text-sm font-semibold">
-                {t("sync.connectionModalTitle")}
+                Conectar con Google Drive
               </h2>
             </div>
             <button
@@ -109,9 +107,7 @@ export default function DriveConnectionModal() {
           </div>
 
           <p className={twMerge("text-xs leading-relaxed", subTextClass)}>
-            {t("sync.signedInAsPrefix")}
-            <span className="font-medium">{userEmail ?? t("sync.yourGoogleAccount")}</span>.
-            {" "}{t("sync.connectionModalBody")}
+            Vas a vincular <span className="font-medium">{userEmail ?? t("sync.yourGoogleAccount")}</span>. Se respaldarán tus archivos y preferencias locales en Google Drive y se importará lo que ya esté guardado.
           </p>
 
           {error && (
@@ -124,44 +120,53 @@ export default function DriveConnectionModal() {
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleCompleteLogin(false)}
+              onClick={() => void handleCompleteLogin()}
               className="w-full px-3.5 py-2.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              {t("sync.useCleanSpace")}
+              {busy ? "Conectando..." : "Conectar"}
             </button>
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleCompleteLogin(true)}
+              onClick={() => void handleCancelTransition()}
               className={secondaryBtnClass}
             >
-              {t("sync.copyLocalNotesToAccount")}
+              Cancelar
             </button>
           </div>
         </div>
-      ) : nextNotification ? (
+      ) : pendingPreferencesDecision ? (
         <div className={cardClass}>
           <div className="flex items-center gap-2.5">
-            <AlertTriangle size={18} className="text-amber-500 shrink-0" />
-            <h2 className="text-sm font-semibold">{nextNotification.title}</h2>
+            <Cloud size={20} className="text-sky-500 shrink-0" />
+            <h2 className="text-sm font-semibold">
+              Preferencias encontradas en Google Drive
+            </h2>
           </div>
           <p className={twMerge("text-xs leading-relaxed", subTextClass)}>
-            {nextNotification.message}
+            Tu copia de seguridad tiene preferencias distintas (tema, fuente o ajustes del editor). ¿Quieres aplicarlas o mantener tu configuración actual?
           </p>
           {error && (
             <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2 text-xs text-red-400">
               {error}
             </div>
           )}
-          <div className="flex justify-end pt-1">
+          <div className="flex flex-col gap-2 pt-1">
             <button
               type="button"
               disabled={busy}
-              onClick={() => void handleAcknowledge(nextNotification.notification_id)}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer disabled:opacity-50"
+              onClick={() => void handlePreferencesDecision("apply_remote")}
+              className="w-full px-3.5 py-2.5 rounded-lg text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer disabled:opacity-50"
             >
-              <CheckCircle2 size={14} />
-              <span>{t("common.understood")}</span>
+              Aplicar preferencias de Drive
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handlePreferencesDecision("keep_local")}
+              className={secondaryBtnClass}
+            >
+              Mantener las de este equipo
             </button>
           </div>
         </div>

@@ -142,6 +142,16 @@ fn read_folder_marker_if_valid(dir: &Path) -> Result<Option<String>, String> {
 /// Escaneo local completo y recursivo del workspace.
 /// Política fail-closed: falla ante errores de E/S, permisos o symlinks inseguros en directorios.
 pub fn scan_local_complete(ws_dir: &Path) -> Result<LocalWorkspaceScan, String> {
+    scan_local_with_fast_filter(ws_dir, None)
+}
+
+/// Escaneo local completo con filtro rápido `(size, mtime_ms)` opcional:
+/// si el archivo coincide en tamaño y `mtime` con `manifest_files`, reutiliza
+/// `synced_sha256` y `synced_md5` sin releer ni recalcular hashes.
+pub fn scan_local_with_fast_filter(
+    ws_dir: &Path,
+    manifest_files: Option<&BTreeMap<String, super::types::FileManifestEntry>>,
+) -> Result<LocalWorkspaceScan, String> {
     let ws_meta = fs::symlink_metadata(ws_dir)
         .map_err(|e| format!("No se pudo inspeccionar workspace '{}': {e}", ws_dir.display()))?;
     if ws_meta.file_type().is_symlink() || !ws_meta.is_dir() {
@@ -168,7 +178,8 @@ pub fn scan_local_complete(ws_dir: &Path) -> Result<LocalWorkspaceScan, String> 
                 .file_name()
                 .into_string()
                 .map_err(|_| format!("Nombre de archivo no UTF-8 en '{}'", dir_path.display()))?;
-            if fname.starts_with('.') {
+            let is_prefs_backup = rel_prefix.is_empty() && fname == super::types::LYRA_PREFERENCES_BACKUP_FILE;
+            if fname.starts_with('.') && !is_prefs_backup {
                 continue;
             }
             let rel_path = if rel_prefix.is_empty() {
@@ -197,14 +208,14 @@ pub fn scan_local_complete(ws_dir: &Path) -> Result<LocalWorkspaceScan, String> 
                 );
                 stack.push((full_path, rel_path));
             } else if meta.is_file() {
-                if !has_supported_extension(&fname) {
+                if !is_prefs_backup && !has_supported_extension(&fname) {
                     scan.skipped.push(SkippedBackupItem {
                         rel_path,
                         reason: SkipReason::UnsupportedExtension,
                     });
                     continue;
                 }
-                if !is_safe_relative_path(&rel_path) {
+                if !is_prefs_backup && !is_safe_relative_path(&rel_path) {
                     scan.skipped.push(SkippedBackupItem {
                         rel_path,
                         reason: SkipReason::InvalidName,
@@ -222,8 +233,38 @@ pub fn scan_local_complete(ws_dir: &Path) -> Result<LocalWorkspaceScan, String> 
                     });
                     continue;
                 }
-                let (sha256, md5, actual_size, mtime_ms) = stream_file_hashes(&full_path)?;
-                let note_id = id_by_rel.get(&rel_path).cloned();
+                let mtime_ms = meta
+                    .modified()
+                    .ok()
+                    .and_then(|st| st.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_millis() as i64)
+                    .unwrap_or(0);
+                let note_id = if is_prefs_backup {
+                    Some(super::types::LYRA_PREFERENCES_BACKUP_LYRA_ID.to_string())
+                } else {
+                    id_by_rel.get(&rel_path).cloned()
+                };
+                let cached_entry = manifest_files.and_then(|mf| {
+                    note_id
+                        .as_ref()
+                        .and_then(|nid| mf.get(nid))
+                        .filter(|e| {
+                            e.rel_path == rel_path
+                                && e.synced_local_size == size
+                                && e.synced_local_mtime == mtime_ms
+                                && mtime_ms > 0
+                        })
+                });
+                let (sha256, md5, actual_size, actual_mtime) = if let Some(entry) = cached_entry {
+                    (
+                        entry.synced_sha256.clone(),
+                        entry.synced_md5.clone(),
+                        entry.synced_local_size,
+                        entry.synced_local_mtime,
+                    )
+                } else {
+                    stream_file_hashes(&full_path)?
+                };
                 scan.notes.insert(
                     rel_path.clone(),
                     LocalNoteEntry {
@@ -232,7 +273,7 @@ pub fn scan_local_complete(ws_dir: &Path) -> Result<LocalWorkspaceScan, String> 
                         sha256,
                         md5,
                         size: actual_size,
-                        mtime_ms,
+                        mtime_ms: actual_mtime,
                     },
                 );
             } else {

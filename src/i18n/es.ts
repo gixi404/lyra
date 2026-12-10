@@ -477,7 +477,7 @@ export const es = {
   },
   voice: {
     title: "Dictado por voz",
-    subtitle: "Modelos offline opcionales por idioma",
+    subtitle: "Convierte tu voz en texto directamente en el editor sin conexión a internet. Descarga un modelo de idioma y actívalo con el micrófono o Ctrl+M.",
     micStart: "Iniciar dictado (Ctrl+M)",
     micStop: "Detener dictado (Ctrl+M)",
     listening: "Escuchando…",

@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+pub const LYRA_PREFERENCES_BACKUP_FILE: &str = ".lyra_preferences.json";
+pub const LYRA_PREFERENCES_BACKUP_LYRA_ID: &str = "lyra_preferences_v1";
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OAuthTokens {
     pub access_token: String,
@@ -133,6 +136,8 @@ pub struct SyncResult {
     pub skipped_items: Vec<SkippedBackupItem>,
     #[serde(default)]
     pub unresolved_conflicts: Vec<ConflictRecord>,
+    #[serde(default)]
+    pub remote_preferences_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,6 +513,9 @@ pub struct BackupManifestV3 {
     pub tombstoned_orphans: std::collections::BTreeSet<String>,
     #[serde(default)]
     pub last_skipped: Vec<SkippedBackupItem>,
+    /// Única guarda de seguridad por cuenta (`account_sub`): último snapshot remoto conocido.
+    #[serde(default)]
+    pub last_known_snapshot_id: Option<String>,
 }
 
 impl BackupManifestV3 {
@@ -523,6 +531,7 @@ impl BackupManifestV3 {
             last_backup_timestamp: 0,
             last_status: BackupHealthStatus::Healthy,
             last_error: None,
+            last_known_snapshot_id: None,
             folders: std::collections::BTreeMap::new(),
             files: std::collections::BTreeMap::new(),
             meta: None,

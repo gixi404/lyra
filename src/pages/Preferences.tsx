@@ -7,11 +7,13 @@ import {
   AlignLeft as AlignIcon,
   AppWindow,
   CaseSensitive as FontIcon,
+  Cloud,
   Command,
   FileText,
   Folder as FolderIcon,
   Focus as FocusIcon,
   Languages,
+  Mic,
   Mouse,
   RefreshCw as RefreshCwIcon,
   SlidersHorizontal,
@@ -23,6 +25,7 @@ import { twMerge } from "tailwind-merge";
 import MainContainer from "../components/MainContainer.tsx";
 import DefaultAppModal from "../components/DefaultAppModal.tsx";
 import DriveBackupSection from "../components/DriveBackupSection.tsx";
+import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import VoiceModelsSection from "../components/VoiceModelsSection.tsx";
 import { DictionaryManager } from "../components/IgnoredWordsModal.tsx";
 import CustomSelect from "../components/CustomSelect.tsx";
@@ -411,10 +414,18 @@ function Preferences(): Component {
   const panelHeaderClass = `text-base font-semibold tracking-tight pb-3 border-b ${
     isDay ? "text-neutral-900 border-neutral-200" : "text-zinc-100 border-zinc-800/80"
   }`;
-  const navItems: readonly { id: PreferencesTab; label: string; icon: typeof AppWindow }[] = [
+  const navItems: readonly {
+    id: PreferencesTab;
+    label: string;
+    icon: (props: { size?: number; className?: string }) => Component;
+  }[] = [
     { id: "general", label: t("preferences.tabs.general"), icon: AppWindow },
+    ...(GDRIVE_REMOTE_SYNC_ENABLED
+      ? [{ id: "backup" as const, label: "Respaldo", icon: Cloud }]
+      : []),
     { id: "editor", label: t("preferences.tabs.editor"), icon: SlidersHorizontal },
     { id: "dictionary", label: t("preferences.tabs.dictionary"), icon: SpellCheck },
+    { id: "dictation", label: "Dictado", icon: Mic },
     { id: "shortcuts", label: t("preferences.tabs.shortcuts"), icon: Command },
     { id: "novedades", label: t("preferences.tabs.changelog"), icon: Sparkles },
   ];
@@ -729,12 +740,20 @@ function Preferences(): Component {
                     </span>
                   </button>
                 </div>
+              </>
+            )}
 
-                {/* Copia de seguridad (Google Drive) */}
-                <DriveBackupSection isDay={isDay} />
-
-                {/* Dictado por voz (modelos offline opcionales) */}
+            {activeTab === "dictation" && (
+              <>
+                <h2 className={panelHeaderClass}>Dictado</h2>
                 <VoiceModelsSection isDay={isDay} />
+              </>
+            )}
+
+            {GDRIVE_REMOTE_SYNC_ENABLED && activeTab === "backup" && (
+              <>
+                <h2 className={panelHeaderClass}>Copia de seguridad</h2>
+                <DriveBackupSection isDay={isDay} />
               </>
             )}
 
@@ -832,7 +851,7 @@ function Preferences(): Component {
 
 export default Preferences;
 
-type PreferencesTab = "general" | "editor" | "dictionary" | "shortcuts" | "novedades";
+type PreferencesTab = "general" | "backup" | "editor" | "dictionary" | "dictation" | "shortcuts" | "novedades";
 
 type Options = {
   readonly value: string;

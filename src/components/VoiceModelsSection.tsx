@@ -77,12 +77,7 @@ export default function VoiceModelsSection({ isDay }: VoiceModelsSectionProps) {
   );
 
   return (
-    <div
-      className={twMerge(
-        "w-full pt-3 mt-1 border-t flex flex-col gap-y-2.5",
-        isDay ? "border-gray-200" : "border-zinc-800"
-      )}
-    >
+    <div className="w-full flex flex-col gap-y-3">
       <div className="flex items-center gap-x-2 sm:gap-x-3">
         <Mic size={20} className="shrink-0 sm:w-[22px] sm:h-[22px]" />
         <div className="flex items-center gap-x-2 min-w-0">

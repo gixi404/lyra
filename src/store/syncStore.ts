@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { notification } from "../utils/helpers.ts";
 import { autoArchiveWelcomeOnSync } from "../utils/welcome.ts";
 import { refreshArchiveState } from "../utils/archiveState.ts";
@@ -19,6 +20,15 @@ import { logger } from "../utils/logger.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import { getActiveWorkspaceEpoch, runWorkspaceTransition } from "./workspaceStore.ts";
 import { t } from "../i18n/index.ts";
+import {
+  applyRestoredPreferencesFromBackup,
+  applyRestoredPreferencesFromJson,
+  areSanitizedPreferencesEqual,
+  BACKUP_PREFERENCES_FILE_NAME,
+  exportSanitizedPreferencesToWorkspace,
+  flushPersistentPreferences,
+  setPreferencesDirtyNotifier,
+} from "../utils/persistentPreferences.ts";
 
 export interface SyncStatusPayload {
   is_connected: boolean;
@@ -46,6 +56,7 @@ export interface SyncResultPayload {
   health_status?: BackupHealthStatus | null;
   skipped_items?: SkippedBackupItem[];
   unresolved_conflicts?: ConflictRecordView[];
+  remote_preferences_json?: string | null;
 }
 
 export type PendingAuthorizationPayload = PendingAuthorizationRequest;
@@ -103,7 +114,9 @@ export type ConflictResolutionAction =
   | { type: "dual_version"; action: "KeepLocal" | "KeepRemote" | "KeepBoth" }
   | { type: "remote_deleted"; action: "KeepLocal" | "DiscardLocal" };
 
-export const AUTO_BACKUP_DEBOUNCE_MS = 20_000;
+export const AUTO_BACKUP_DEBOUNCE_MS = 120_000;
+export const AUTO_BACKUP_MAX_WAIT_MS = 600_000;
+export const CLOSE_FLUSH_TIMEOUT_MS = 5_000;
 
 export interface SyncStoreState {
   isConnected: boolean;
@@ -128,17 +141,22 @@ export interface SyncStoreState {
   unresolvedConflicts: ConflictRecordView[];
   persistentNotifications: PersistentSyncNotification[];
   pendingAccountTransition: boolean;
+  pendingPreferencesDecision: string | null;
+  dirty: boolean;
 
   fetchStatus: () => Promise<void>;
   login: () => Promise<void>;
-  loginComplete: (copyLocalToAccount: boolean) => Promise<void>;
+  loginComplete: (copyLocalToAccount?: boolean) => Promise<void>;
   cancelLogin: () => Promise<void>;
   logout: () => Promise<boolean>;
   logoutV3: (copyToLocal: boolean) => Promise<boolean>;
-  syncNow: (silent?: boolean, force?: boolean, reason?: "background" | "authorization") => Promise<void>;
+  syncNow: (silent?: boolean, force?: boolean, reason?: "background" | "authorization" | "snapshot_restore" | "snapshot_use_local" | "initial_merge_backup") => Promise<void>;
   scheduleAutoBackup: (onSyncStart?: () => void) => void;
   cancelAutoBackup: () => void;
+  flushBackupOnClose: () => Promise<void>;
+  resumePendingBackupIfOnline: () => void;
   setAutoBackupEnabled: (enabled: boolean) => void;
+  resolvePreferencesDecision: (choice: "apply_remote" | "keep_local") => Promise<void>;
   resolveConflict: (conflictId: string, resolution: ConflictResolutionAction, expectedLocalSha256: string) => Promise<void>;
   refreshNotifications: () => Promise<void>;
   acknowledgeNotification: (notificationId: string) => Promise<void>;
@@ -167,6 +185,7 @@ let queuedReason: "background" | "authorization" = "background";
 let frontendSyncInvokeActive = false;
 let autoSyncThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 let autoBackupDebounceTimer: ReturnType<typeof setTimeout> | null = null;
+let autoBackupMaxWaitTimer: ReturnType<typeof setTimeout> | null = null;
 let lastAutoSyncTimestamp = 0;
 let notifiedArchiveConflicts = new Set<string>();
 const AUTO_SYNC_MIN_INTERVAL_MS = 5_000;
@@ -313,8 +332,53 @@ async function registerSyncListeners(): Promise<void> {
   listenersInitialized = true;
 }
 
+let unlistenCloseRequested: (() => void) | null = null;
+let isClosing = false;
+
+export async function initCloseFlushListener(): Promise<() => void> {
+  if (unlistenCloseRequested || typeof window === "undefined") {
+    return () => {};
+  }
+  const isTauri = Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+  if (!isTauri) {
+    return () => {};
+  }
+  const appWindow = getCurrentWindow();
+  const unlisten = await appWindow.onCloseRequested(async event => {
+    const state = useSyncStore.getState();
+    const isOnline = typeof navigator === "undefined" || navigator.onLine;
+    if (!state.dirty || !state.isConnected || !isOnline || isClosing) {
+      return;
+    }
+    event.preventDefault();
+    isClosing = true;
+    try {
+      await Promise.race([
+        (async () => {
+          if (preSyncHandler) {
+            await preSyncHandler();
+          }
+          await state.flushBackupOnClose();
+        })(),
+        new Promise<void>(resolve => setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS)),
+      ]);
+    } finally {
+      await appWindow.destroy();
+    }
+  });
+  unlistenCloseRequested = unlisten;
+  return () => {
+    unlistenCloseRequested?.();
+    unlistenCloseRequested = null;
+  };
+}
+
 if (typeof window !== "undefined" && GDRIVE_REMOTE_SYNC_ENABLED) {
   void initSyncListeners().catch(error => logger.warn("Google Drive listeners unavailable", error));
+  void initCloseFlushListener().catch(error => logger.warn("Google Drive close flush listener unavailable", error));
+  window.addEventListener("online", () => {
+    useSyncStore.getState().resumePendingBackupIfOnline();
+  });
 }
 
 export const useSyncStore = create<SyncStoreState>((set, get) => ({
@@ -340,6 +404,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   unresolvedConflicts: [],
   persistentNotifications: [],
   pendingAccountTransition: false,
+  pendingPreferencesDecision: null,
+  dirty: false,
 
   fetchStatus: async () => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) {
@@ -360,6 +426,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         managementNotes: null,
         managementAccountLabel: null,
         hasManageableNotes: false,
+        pendingAccountTransition: false,
+        pendingPreferencesDecision: null,
       });
       return;
     }
@@ -497,6 +565,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         managementNotes: null,
         managementAccountLabel: null,
         hasManageableNotes: false,
+        pendingAccountTransition: false,
+        pendingPreferencesDecision: null,
       });
       return true;
     }
@@ -530,6 +600,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         managementNotes: null,
         managementAccountLabel: null,
         hasManageableNotes: false,
+        pendingAccountTransition: false,
+        pendingPreferencesDecision: null,
       });
       if (remoteRevoked === false) {
         notification(
@@ -648,6 +720,10 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     const visibleRequestId = reason === "authorization" ? reqId : null;
     if (visibleRequestId) visibleSyncRequests.add(visibleRequestId);
     try {
+      if (reason !== "snapshot_restore") {
+        await flushPersistentPreferences();
+        await exportSanitizedPreferencesToWorkspace();
+      }
       // trace log removed
       const res = await invoke<SyncResultPayload>("gdrive_sync_now", { reason, requestId: visibleRequestId });
       if (res.sync_id === "queued") {
@@ -697,6 +773,21 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
           notification("success", t("sync.allSynced"));
         } else {
           notification("success", t("sync.syncCompleted"));
+        }
+      }
+
+      if (reason === "snapshot_restore" || res.downloaded.includes(BACKUP_PREFERENCES_FILE_NAME)) {
+        await applyRestoredPreferencesFromBackup();
+      }
+
+      if (reason === "initial_merge_backup") {
+        if (
+          res.remote_preferences_json &&
+          !areSanitizedPreferencesEqual(res.remote_preferences_json)
+        ) {
+          set({ pendingPreferencesDecision: res.remote_preferences_json });
+        } else {
+          set({ pendingPreferencesDecision: null });
         }
       }
 
@@ -856,17 +947,35 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   scheduleAutoBackup: (onSyncStart?: () => void) => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     if (!get().isConnected || !get().autoBackupEnabled) return;
+    set({ dirty: true });
+
+    if (typeof navigator !== "undefined" && !navigator.onLine) {
+      if (autoBackupDebounceTimer !== null) {
+        clearTimeout(autoBackupDebounceTimer);
+        autoBackupDebounceTimer = null;
+      }
+      return;
+    }
+
+    const triggerBackup = () => {
+      get().cancelAutoBackup();
+      if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+      const current = get();
+      if (!current.isConnected || !current.autoBackupEnabled || !current.dirty) return;
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      set({ dirty: false });
+      onSyncStart?.();
+      void current.syncNow(true);
+    };
+
     if (autoBackupDebounceTimer !== null) {
       clearTimeout(autoBackupDebounceTimer);
     }
-    autoBackupDebounceTimer = setTimeout(() => {
-      autoBackupDebounceTimer = null;
-      if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
-      const current = get();
-      if (!current.isConnected || !current.autoBackupEnabled) return;
-      onSyncStart?.();
-      void current.syncNow(true);
-    }, AUTO_BACKUP_DEBOUNCE_MS);
+    autoBackupDebounceTimer = setTimeout(triggerBackup, AUTO_BACKUP_DEBOUNCE_MS);
+
+    if (autoBackupMaxWaitTimer === null) {
+      autoBackupMaxWaitTimer = setTimeout(triggerBackup, AUTO_BACKUP_MAX_WAIT_MS);
+    }
   },
 
   cancelAutoBackup: () => {
@@ -874,6 +983,46 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       clearTimeout(autoBackupDebounceTimer);
       autoBackupDebounceTimer = null;
     }
+    if (autoBackupMaxWaitTimer !== null) {
+      clearTimeout(autoBackupMaxWaitTimer);
+      autoBackupMaxWaitTimer = null;
+    }
+  },
+
+  flushBackupOnClose: async () => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    const current = get();
+    if (!current.isConnected || !current.dirty) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    current.cancelAutoBackup();
+    set({ dirty: false });
+    await Promise.race([
+      current.syncNow(true, true),
+      new Promise<void>(resolve => setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS)),
+    ]);
+  },
+
+  resumePendingBackupIfOnline: () => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    const current = get();
+    if (!current.isConnected || !current.dirty) return;
+    if (typeof navigator !== "undefined" && !navigator.onLine) return;
+    current.cancelAutoBackup();
+    set({ dirty: false });
+    void current.syncNow(true, true);
+  },
+
+  resolvePreferencesDecision: async (choice: "apply_remote" | "keep_local") => {
+    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+    const remoteJson = get().pendingPreferencesDecision;
+    set({ pendingPreferencesDecision: null });
+    if (choice === "apply_remote" && remoteJson) {
+      await applyRestoredPreferencesFromJson(remoteJson);
+    } else {
+      await flushPersistentPreferences();
+      await exportSanitizedPreferencesToWorkspace();
+    }
+    await get().syncNow(false, true, "snapshot_use_local");
   },
 
   setAutoBackupEnabled: (enabled: boolean) => {
@@ -883,7 +1032,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     set({ autoBackupEnabled: enabled });
   },
 
-  loginComplete: async (copyLocalToAccount: boolean) => {
+  loginComplete: async (copyLocalToAccount = true) => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     get().cancelAutoBackup();
     await runWorkspaceTransition(expectedEpoch =>
@@ -895,6 +1044,10 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     set({ pendingAccountTransition: false });
     await get().fetchStatus();
     await get().refreshNotifications();
+    await get().syncNow(true, true, "initial_merge_backup");
+    if (!get().pendingPreferencesDecision && !get().lastError) {
+      await get().syncNow(false, true, "snapshot_use_local");
+    }
   },
 
   logoutV3: async (copyToLocal: boolean) => {
@@ -927,6 +1080,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       unresolvedConflicts: [],
       persistentNotifications: [],
       pendingAccountTransition: false,
+      pendingPreferencesDecision: null,
       healthStatus: "Healthy",
     });
     return true;
@@ -979,3 +1133,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     }));
   },
 }));
+
+setPreferencesDirtyNotifier(() => {
+  useSyncStore.getState().scheduleAutoBackup();
+});

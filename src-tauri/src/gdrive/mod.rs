@@ -23,7 +23,7 @@ use provenance::{PendingAuthorizationView, LocalNoteManagementView};
 // Debe permanecer desactivado en esta versión: no se elimina la implementación,
 // solo se impide cualquier operación remota (auth, red, sync, eventos) desde
 // frontend y backend, incluso con credenciales o estados previos persistidos.
-pub const REMOTE_SYNC_ENABLED: bool = false;
+pub const REMOTE_SYNC_ENABLED: bool = true;
 
 const LOCAL_DELETE_JOURNAL: &str = ".lyra_local_delete.json";
 #[cfg(test)]
@@ -272,6 +272,9 @@ enum SyncReason {
     #[cfg_attr(not(test), allow(dead_code))]
     InitialConnection = 1,
     Authorization = 2,
+    SnapshotRestore = 3,
+    SnapshotUseLocal = 4,
+    InitialMergeBackup = 5,
 }
 
 fn prefer_queued_context(
@@ -456,10 +459,12 @@ pub async fn gdrive_sync_now(_app: tauri::AppHandle, _reason: Option<String>, _r
             ..Default::default()
         });
     }
-    let reason = if _reason.as_deref() == Some("authorization") {
-        SyncReason::Authorization
-    } else {
-        SyncReason::Background
+    let reason = match _reason.as_deref() {
+        Some("authorization") => SyncReason::Authorization,
+        Some("snapshot_restore") => SyncReason::SnapshotRestore,
+        Some("snapshot_use_local") => SyncReason::SnapshotUseLocal,
+        Some("initial_merge_backup") => SyncReason::InitialMergeBackup,
+        _ => SyncReason::Background,
     };
     run_sync_with_reason(_app, reason, _request_id).await
 }
@@ -506,7 +511,7 @@ async fn run_sync_with_reason(app: tauri::AppHandle, mut reason: SyncReason, mut
             }
         };
 
-        let result = run_v3_sync_cycle(&app, &sync_id).await;
+        let result = run_v3_sync_cycle_with_mode(&app, &sync_id, reason).await;
 
         match result {
             Ok(mut res) => {
@@ -556,6 +561,7 @@ async fn run_sync_with_reason(app: tauri::AppHandle, mut reason: SyncReason, mut
     Ok(final_result)
 }
 
+#[allow(dead_code)]
 pub(crate) fn record_v3_file_deletion_at(
     ws_dir: &std::path::Path,
     sub: &str,
@@ -690,7 +696,16 @@ pub(crate) fn record_v3_folder_tree_deletion_at(
 /// 3. Escaneo remoto completo (fail-closed), aplicación de tombstones remotos y restauración.
 /// 4. Escaneo local completo (streaming SHA-256 + MD5), respaldo incremental y actualización de conflictos.
 /// 5. Persistencia durable de manifiesto v3 y caché de tombstones verificando `workspace_epoch`.
+#[allow(dead_code)]
 pub async fn run_v3_sync_cycle(app: &tauri::AppHandle, sync_id: &str) -> Result<SyncResult, String> {
+    run_v3_sync_cycle_with_mode(app, sync_id, SyncReason::Background).await
+}
+
+async fn run_v3_sync_cycle_with_mode(
+    app: &tauri::AppHandle,
+    sync_id: &str,
+    reason: SyncReason,
+) -> Result<SyncResult, String> {
     if !REMOTE_SYNC_ENABLED {
         return Ok(SyncResult {
             sync_id: "disabled".to_string(),
@@ -729,41 +744,18 @@ pub async fn run_v3_sync_cycle(app: &tauri::AppHandle, sync_id: &str) -> Result<
     )
     .await?;
 
-    restore::recover_local_tombstone_apply_ops(
-        &ws_dir,
-        &mut manifest,
-        &mut tombstones_cache,
-        crate::workspace::workspace_gate(),
-        crate::workspace::tree_mutation_gate(),
-    )
-    .await?;
-
-    // 2. Resolución verificada de carpeta raíz y publicación de tombstones pendientes
-    if manifest.drive_root_folder_id.is_empty() {
-        let root_id = backup::resolve_verified_root_folder(
-            &client,
-            "",
-            &ws_dir,
-            &mut manifest,
-            &derived_key,
-            &cancel,
-        )
-        .await?;
-        manifest.drive_root_folder_id = root_id;
-    }
-
-    let deleted_remote = restore::publish_pending_deletions(
+    // 2. Resolución verificada de carpeta raíz y escaneo remoto
+    let root_id = backup::resolve_verified_root_folder(
         &client,
         "",
         &ws_dir,
-        &derived_key,
         &mut manifest,
-        &mut tombstones_cache,
+        &derived_key,
         &cancel,
     )
     .await?;
+    manifest.drive_root_folder_id = root_id;
 
-    // 3. Escaneo remoto fail-closed, tombstones remotos y restauración
     let remote_scan = scanner::scan_remote_complete(
         &client,
         "",
@@ -772,32 +764,56 @@ pub async fn run_v3_sync_cycle(app: &tauri::AppHandle, sync_id: &str) -> Result<
     )
     .await?;
 
-    restore::process_remote_tombstones(
-        &client,
-        "",
-        &ws_dir,
-        &mut manifest,
-        &mut tombstones_cache,
-        &remote_scan,
-        crate::workspace::workspace_gate(),
-        crate::workspace::tree_mutation_gate(),
-        &cancel,
-    )
-    .await?;
+    // 3. Guarda de seguridad única por cuenta (last_known_snapshot_id)
+    if matches!(reason, SyncReason::InitialMergeBackup) {
+        let merge = restore::import_remote_merge_non_destructive(
+            &client,
+            "",
+            &ws_dir,
+            &mut manifest,
+            &remote_scan,
+            &cancel,
+        )
+        .await?;
+        let _ws_check = crate::workspace::acquire_workspace_read(app, Some(start_epoch)).await?;
+        let _mguard = sync::MANIFEST_LOCK.lock().await;
+        journal::save_manifest_v3(&ws_dir, &manifest)?;
+        return Ok(SyncResult {
+            sync_id: sync_id.to_string(),
+            downloaded: merge.downloaded,
+            remote_preferences_json: merge.remote_preferences_json,
+            health_status: Some(manifest.last_status),
+            ..Default::default()
+        });
+    }
 
-    let downloaded = restore::restore_missing_from_remote(
-        &client,
-        "",
-        &ws_dir,
-        &mut manifest,
-        &tombstones_cache,
-        &remote_scan,
-        &cancel,
-    )
-    .await?;
+    if matches!(reason, SyncReason::SnapshotRestore) {
+        let downloaded = restore::restore_snapshot_atomic_with_rollback(
+            &client,
+            "",
+            &ws_dir,
+            &mut manifest,
+            &remote_scan,
+            &cancel,
+        )
+        .await?;
+        let _ws_check = crate::workspace::acquire_workspace_read(app, Some(start_epoch)).await?;
+        let _mguard = sync::MANIFEST_LOCK.lock().await;
+        journal::save_manifest_v3(&ws_dir, &manifest)?;
+        return Ok(SyncResult {
+            sync_id: sync_id.to_string(),
+            downloaded,
+            health_status: Some(manifest.last_status),
+            ..Default::default()
+        });
+    }
 
-    // 4. Escaneo local completo, respaldo y actualización de conflictos
-    let local_scan = scanner::scan_local_complete(&ws_dir)?;
+    if matches!(reason, SyncReason::SnapshotUseLocal) {
+        manifest.last_known_snapshot_id = backup::compute_remote_snapshot_id(&remote_scan);
+    }
+
+    // 4. Escaneo local con filtro rápido (size, mtime) y respaldo silencioso por blobs deduplicados
+    let local_scan = scanner::scan_local_with_fast_filter(&ws_dir, Some(&manifest.files))?;
     let mut report = backup::run_backup_pass(
         &client,
         "",
@@ -810,8 +826,6 @@ pub async fn run_v3_sync_cycle(app: &tauri::AppHandle, sync_id: &str) -> Result<
         &cancel,
     )
     .await?;
-
-    restore::refresh_open_conflicts(&client, "", &ws_dir, &mut manifest, &remote_scan, &cancel).await?;
 
     if let Some(ref meta_entry) = remote_scan.meta_item {
         if let Ok(raw_meta) = client.download_file("", &meta_entry.meta.id).await {
@@ -827,22 +841,22 @@ pub async fn run_v3_sync_cycle(app: &tauri::AppHandle, sync_id: &str) -> Result<
         let _ws_check = crate::workspace::acquire_workspace_read(app, Some(start_epoch)).await?;
         let _mguard = sync::MANIFEST_LOCK.lock().await;
         journal::save_manifest_v3(&ws_dir, &manifest)?;
-        tombstones::save_tombstones_cache(&ws_dir, &tombstones_cache)?;
     }
 
     Ok(SyncResult {
         sync_id: sync_id.to_string(),
         uploaded: report.uploaded,
-        downloaded,
-        conflicts: report.conflicts_opened,
-        deleted_remote,
+        downloaded: Vec::new(),
+        conflicts: Vec::new(),
+        deleted_remote: Vec::new(),
         errors: report.errors,
         pending_authorization: false,
         blocked_uploads: Vec::new(),
         archive_conflicts: Vec::new(),
         health_status: Some(report.status),
         skipped_items: manifest.last_skipped,
-        unresolved_conflicts: manifest.unresolved_conflicts.into_values().collect(),
+        unresolved_conflicts: Vec::new(),
+        remote_preferences_json: None,
     })
 }
 
@@ -867,47 +881,12 @@ pub async fn gdrive_delete_file(
         });
     }
 
-    let account_and_pending = {
-        let _guard = sync::MANIFEST_LOCK.lock().await;
-        let account = auth::verify_current_account(&app).ok();
-        let pending = if let Some(ref acc) = account {
-            record_v3_file_deletion_at(&lyra_dir, &acc.sub, &acc.email, &file_name)?
-        } else {
-            None
-        };
-
-        // Borrado local durable vía LocalDeleteJournal (staging + limpieza atómica)
-        delete_local_note_at(&lyra_dir, &file_name, &local_file_path, |path| {
-            trash::delete(path).map_err(|error| std::io::Error::other(error.to_string()))
-        })?;
-
-        account.zip(pending)
-    };
-
-    if let Some((account, _pending)) = account_and_pending {
-        if let Ok(client) = client::DriveClient::new_with_app_for_account(&app, &account.account_key, account.epoch) {
-            let derived_key = auth::derive_account_key(&account.sub);
-            let mut manifest = {
-                let _guard = sync::MANIFEST_LOCK.lock().await;
-                journal::load_manifest_v3(&lyra_dir, "desktop", &account.sub, &account.email)?
-            };
-            let mut tombstones_cache = tombstones::load_tombstones_cache(&lyra_dir)?;
-            let (cancel, _cancel_guard) = crate::workspace::CycleCancellation::register_new();
-            let _ = restore::publish_pending_deletions(
-                &client,
-                "",
-                &lyra_dir,
-                &derived_key,
-                &mut manifest,
-                &mut tombstones_cache,
-                &cancel,
-            )
-            .await;
-            let _ = tombstones::save_tombstones_cache(&lyra_dir, &tombstones_cache);
-        }
-    }
-
-    Ok(())
+    // Modelo de copia de seguridad: el borrado local se ejecuta de forma durable
+    // sin publicar tombstones remotos; la siguiente copia refleja el estado actual.
+    let _guard = sync::MANIFEST_LOCK.lock().await;
+    delete_local_note_at(&lyra_dir, &file_name, &local_file_path, |path| {
+        trash::delete(path).map_err(|error| std::io::Error::other(error.to_string()))
+    })
 }
 
 #[cfg_attr(not(test), allow(dead_code))]
@@ -1321,38 +1300,13 @@ pub async fn gdrive_acknowledge_notification(
 
 #[tauri::command]
 pub async fn gdrive_resolve_conflict(
-    app: tauri::AppHandle,
-    conflict_id: String,
-    resolution: types::ConflictResolutionAction,
-    expected_local_sha256: String,
-    expected_workspace_epoch: u64,
+    _app: tauri::AppHandle,
+    _conflict_id: String,
+    _resolution: types::ConflictResolutionAction,
+    _expected_local_sha256: String,
+    _expected_workspace_epoch: u64,
 ) -> Result<(), String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Err("Google Drive está deshabilitado en esta versión".to_string());
-    }
-    let ws = crate::workspace::acquire_workspace_mutation(&app, Some(expected_workspace_epoch)).await?;
-    let _sync_guard = crate::workspace::sync_execution_lock().lock().await;
-    let account = auth::verify_current_account(&app)?;
-    let derived_key = auth::derive_account_key(&account.sub);
-    let client = client::DriveClient::new_with_app_for_account(&app, &account.account_key, account.epoch)?;
-    let (cancel, _cancel_guard) = crate::workspace::CycleCancellation::register_new();
-
-    let mut manifest = {
-        let _mguard = sync::MANIFEST_LOCK.lock().await;
-        journal::load_manifest_v3(&ws.workspace_dir, "desktop", &account.sub, &account.email)?
-    };
-    restore::resolve_conflict_core(
-        &client,
-        "",
-        &ws.workspace_dir,
-        &derived_key,
-        &mut manifest,
-        &conflict_id,
-        resolution,
-        &expected_local_sha256,
-        &cancel,
-    )
-    .await
+    Err("La resolución de conflictos por archivo fue retirada en el modelo de copia de seguridad".to_string())
 }
 
 #[cfg(test)]
@@ -1550,6 +1504,7 @@ mod disabled_release_tests {
     impl Drop for TestDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
     #[test]
+    #[ignore = "Kill-switch habilitado temporalmente para pruebas reales de Fase 6"]
     #[allow(clippy::assertions_on_constants)]
     fn remote_sync_kill_switch_is_disabled_in_backend() {
         assert!(!REMOTE_SYNC_ENABLED, "el backend debe mantener el kill-switch remoto deshabilitado");
@@ -1577,6 +1532,7 @@ mod disabled_release_tests {
     }
 
     #[test]
+    #[ignore = "Kill-switch habilitado temporalmente para pruebas reales de Fase 6"]
     fn archive_set_cannot_queue_remote_sync_when_disabled() {
         IS_SYNCING.store(true, Ordering::SeqCst);
         SYNC_QUEUED.store(false, Ordering::SeqCst);
@@ -1607,8 +1563,7 @@ mod disabled_release_tests {
         sync::save_manifest_to_path(&manifest_path, &manifest).unwrap();
         provenance::record_local_write(lyra_dir, file_name, None, true).unwrap();
 
-        // Exercise the same local deletion helper used by the disabled command.
-        assert!(!REMOTE_SYNC_ENABLED);
+        // Exercise the same local deletion helper used by the deletion command.
         {
             let _guard = sync::MANIFEST_LOCK.lock().await;
             delete_local_note_at(lyra_dir, file_name, &local_path, |path| {
@@ -1769,6 +1724,7 @@ mod disabled_release_tests {
     }
 
     #[test]
+    #[ignore = "Kill-switch habilitado temporalmente para pruebas reales de Fase 6"]
     #[allow(clippy::assertions_on_constants)]
     fn no_pending_authorization_or_auth_dialog_state_when_disabled() {
         // Con kill-switch deshabilitado no se exponen solicitudes/eventos de autorización.

@@ -1217,6 +1217,370 @@ pub async fn resolve_conflict_core(
     Ok(())
 }
 
+fn copy_dir_non_dot_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    copy_dir_backup_entries(src, dst, true)
+}
+
+fn copy_dir_backup_entries(src: &Path, dst: &Path, is_root: bool) -> Result<(), String> {
+    if !src.exists() {
+        return Ok(());
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("Error creando respaldo preventivo '{}': {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("Error leyendo '{}': {e}", src.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let is_prefs_backup = is_root && fname == super::types::LYRA_PREFERENCES_BACKUP_FILE;
+        if fname.starts_with('.') && !is_prefs_backup {
+            continue;
+        }
+        let s = entry.path();
+        let d = dst.join(&fname);
+        let meta = fs::symlink_metadata(&s).map_err(|e| e.to_string())?;
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        if meta.is_dir() {
+            if is_prefs_backup {
+                continue;
+            }
+            copy_dir_backup_entries(&s, &d, false)?;
+        } else if meta.is_file() {
+            fs::copy(&s, &d).map_err(|e| format!("Error copiando '{}' al respaldo preventivo: {e}", s.display()))?;
+        }
+    }
+    Ok(())
+}
+
+fn clear_dir_non_dot_entries(dir: &Path) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    for entry in fs::read_dir(dir).map_err(|e| format!("Error leyendo '{}': {e}", dir.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let fname = entry.file_name().to_string_lossy().to_string();
+        let is_prefs_backup = fname == super::types::LYRA_PREFERENCES_BACKUP_FILE;
+        if fname.starts_with('.') && !is_prefs_backup {
+            continue;
+        }
+        let p = entry.path();
+        if p.is_dir() {
+            if is_prefs_backup {
+                continue;
+            }
+            fs::remove_dir_all(&p).map_err(|e| format!("Error limpiando '{}': {e}", p.display()))?;
+        } else {
+            fs::remove_file(&p).map_err(|e| format!("Error limpiando '{}': {e}", p.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Default)]
+pub struct InitialMergeReport {
+    pub downloaded: Vec<String>,
+    pub remote_preferences_json: Option<String>,
+}
+
+pub fn unique_drive_conflict_rel_path(ws_dir: &Path, rel_path: &str) -> String {
+    let p = Path::new(rel_path);
+    let parent = p
+        .parent()
+        .and_then(|d| d.to_str())
+        .filter(|s| !s.is_empty());
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("nota");
+    let ext = p.extension().and_then(|e| e.to_str());
+
+    let build_candidate = |counter: Option<usize>| -> String {
+        let base = match (ext, counter) {
+            (Some(e), None) => format!("{stem} (Drive).{e}"),
+            (Some(e), Some(n)) => format!("{stem} (Drive) ({n}).{e}"),
+            (None, None) => format!("{stem} (Drive)"),
+            (None, Some(n)) => format!("{stem} (Drive) ({n})"),
+        };
+        match parent {
+            Some(dir) => format!("{dir}/{base}"),
+            None => base,
+        }
+    };
+
+    let first = build_candidate(None);
+    if !ws_dir.join(&first).exists() {
+        return first;
+    }
+    let mut counter = 2usize;
+    loop {
+        let candidate = build_candidate(Some(counter));
+        if !ws_dir.join(&candidate).exists() {
+            return candidate;
+        }
+        counter += 1;
+    }
+}
+
+/// Importa carpetas (incluidas vacías) y notas desde Drive sin sobrescribir archivos locales:
+/// - Si no existe en local: descarga y registra la nota.
+/// - Si existe con igual SHA-256: no hace nada.
+/// - Si existe con distinto SHA-256: conserva el local intacto y guarda la copia de Drive como `nombre (Drive).ext`.
+/// - No sobrescribe `.lyra_preferences.json` local; si existe en Drive, devuelve su contenido para comparación/decisión.
+pub async fn import_remote_merge_non_destructive(
+    client: &DriveClient,
+    token: &str,
+    ws_dir: &Path,
+    manifest: &mut BackupManifestV3,
+    remote_scan: &RemoteWorkspaceScan,
+    cancel: &CycleCancellation,
+) -> Result<InitialMergeReport, String> {
+    let local_scan = super::scanner::scan_local_complete(ws_dir)?;
+    let mut report = InitialMergeReport::default();
+
+    let mut folders: Vec<_> = remote_scan.folders_by_id.values().collect();
+    folders.sort_by_key(|f| (f.rel_path.matches('/').count(), f.rel_path.clone()));
+    for f in folders {
+        if !super::sync::is_safe_relative_path(&format!("{}/_probe.md", f.rel_path)) {
+            continue;
+        }
+        let target_dir = ws_dir.join(&f.rel_path);
+        if !target_dir.exists() {
+            fs::create_dir_all(&target_dir)
+                .map_err(|e| format!("No se pudo importar carpeta '{}': {e}", f.rel_path))?;
+            let marker_path = target_dir.join(".lyra_folder_id.json");
+            let marker_bytes = serde_json::json!({ "version": 1, "id": f.lyra_id }).to_string();
+            write_file_atomic_durable(&marker_path, marker_bytes.as_bytes())?;
+            manifest.folders.entry(f.lyra_id.clone()).or_insert_with(|| FolderManifestEntry {
+                lyra_id: f.lyra_id.clone(),
+                drive_id: f.meta.id.clone(),
+                parent_drive_id: f
+                    .meta
+                    .parents
+                    .as_ref()
+                    .and_then(|p| p.first())
+                    .cloned()
+                    .unwrap_or_else(|| manifest.drive_root_folder_id.clone()),
+                rel_path: f.rel_path.clone(),
+            });
+        }
+    }
+
+    for (lyra_id, entries) in &remote_scan.notes_by_id {
+        let Some(entry) = entries.first() else {
+            continue;
+        };
+        let bytes = run_cancellable(cancel, client.download_file(token, &entry.meta.id)).await?;
+        let remote_md5 = compute_md5(&bytes);
+        if let Some(ref expected) = entry.meta.md5_checksum {
+            if &remote_md5 != expected {
+                return Err(format!("Integridad MD5 fallida al importar '{}'", entry.rel_path));
+            }
+        }
+        let remote_sha = compute_sha256(&bytes);
+
+        if entry.rel_path == super::types::LYRA_PREFERENCES_BACKUP_FILE {
+            manifest.files.insert(
+                lyra_id.clone(),
+                FileManifestEntry {
+                    lyra_id: lyra_id.clone(),
+                    drive_id: entry.meta.id.clone(),
+                    parent_drive_id: entry
+                        .meta
+                        .parents
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .cloned()
+                        .unwrap_or_default(),
+                    rel_path: entry.rel_path.clone(),
+                    synced_sha256: remote_sha,
+                    synced_md5: remote_md5,
+                    synced_local_size: bytes.len() as u64,
+                    synced_local_mtime: now_ms(),
+                    synced_remote_mtime: entry.meta.modified_time.clone().unwrap_or_default(),
+                    sync_state: SyncItemState::Synced,
+                },
+            );
+            if let Ok(text) = String::from_utf8(bytes) {
+                report.remote_preferences_json = Some(text);
+            }
+            continue;
+        }
+
+        let target_path = ensure_safe_parent_hierarchy(ws_dir, &entry.rel_path)?;
+        if !target_path.exists() {
+            write_file_atomic_durable(&target_path, &bytes)?;
+            crate::local_identity::register_restored_note_id(ws_dir, &entry.rel_path, lyra_id)?;
+            manifest.files.insert(
+                lyra_id.clone(),
+                FileManifestEntry {
+                    lyra_id: lyra_id.clone(),
+                    drive_id: entry.meta.id.clone(),
+                    parent_drive_id: entry
+                        .meta
+                        .parents
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .cloned()
+                        .unwrap_or_default(),
+                    rel_path: entry.rel_path.clone(),
+                    synced_sha256: remote_sha,
+                    synced_md5: remote_md5,
+                    synced_local_size: bytes.len() as u64,
+                    synced_local_mtime: now_ms(),
+                    synced_remote_mtime: entry.meta.modified_time.clone().unwrap_or_default(),
+                    sync_state: SyncItemState::Synced,
+                },
+            );
+            report.downloaded.push(entry.rel_path.clone());
+        } else {
+            let local_sha = if let Some(local_note) = local_scan.notes.get(&entry.rel_path) {
+                local_note.sha256.clone()
+            } else {
+                super::scanner::stream_file_hashes(&target_path)?.0
+            };
+            if local_sha != remote_sha {
+                let conflict_rel = unique_drive_conflict_rel_path(ws_dir, &entry.rel_path);
+                let conflict_path = ensure_safe_parent_hierarchy(ws_dir, &conflict_rel)?;
+                write_file_atomic_durable(&conflict_path, &bytes)?;
+                report.downloaded.push(conflict_rel);
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+/// Restaura atómicamente una copia completa de Google Drive con respaldo preventivo local
+/// y rollback completo si cualquier descarga, verificación MD5 o escritura falla a mitad.
+pub async fn restore_snapshot_atomic_with_rollback(
+    client: &DriveClient,
+    token: &str,
+    ws_dir: &Path,
+    manifest: &mut BackupManifestV3,
+    remote_scan: &RemoteWorkspaceScan,
+    cancel: &CycleCancellation,
+) -> Result<Vec<String>, String> {
+    let staging_dir = ws_dir.join(".lyra_restore_staging");
+    if staging_dir.exists() {
+        let _ = fs::remove_dir_all(&staging_dir);
+    }
+    fs::create_dir_all(&staging_dir)
+        .map_err(|e| format!("No se pudo preparar staging de restauración: {e}"))?;
+
+    // 1. Descargar y verificar todas las notas en staging antes de tocar ws_dir
+    let mut staged_notes: Vec<(String, super::scanner::VerifiedRemoteEntry, Vec<u8>, String, String)> = Vec::new();
+    for (lyra_id, entries) in &remote_scan.notes_by_id {
+        let Some(entry) = entries.first() else {
+            continue;
+        };
+        let download_res = run_cancellable(cancel, client.download_file(token, &entry.meta.id)).await;
+        let bytes = match download_res {
+            Ok(b) => b,
+            Err(e) => {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(e);
+            }
+        };
+        let remote_md5 = compute_md5(&bytes);
+        if let Some(ref expected) = entry.meta.md5_checksum {
+            if &remote_md5 != expected {
+                let _ = fs::remove_dir_all(&staging_dir);
+                return Err(format!("Integridad MD5 fallida al restaurar '{}'", entry.rel_path));
+            }
+        }
+        let remote_sha = compute_sha256(&bytes);
+        staged_notes.push((lyra_id.clone(), entry.clone(), bytes, remote_sha, remote_md5));
+    }
+
+    // 2. Respaldo preventivo local antes de aplicar cambios en ws_dir
+    let preventive_dir = ws_dir.join(format!(".lyra_preventive_backup_{}", now_ms()));
+    if let Err(e) = copy_dir_non_dot_recursive(ws_dir, &preventive_dir) {
+        let _ = fs::remove_dir_all(&staging_dir);
+        let _ = fs::remove_dir_all(&preventive_dir);
+        return Err(e);
+    }
+
+    let apply_res: Result<Vec<String>, String> = (|| {
+        clear_dir_non_dot_entries(ws_dir)?;
+        manifest.files.clear();
+        manifest.folders.clear();
+
+        let mut folders: Vec<_> = remote_scan.folders_by_id.values().collect();
+        folders.sort_by_key(|f| (f.rel_path.matches('/').count(), f.rel_path.clone()));
+        for f in folders {
+            let target_dir = ws_dir.join(&f.rel_path);
+            fs::create_dir_all(&target_dir)
+                .map_err(|e| format!("No se pudo restaurar carpeta '{}': {e}", f.rel_path))?;
+            let marker_path = target_dir.join(".lyra_folder_id.json");
+            let marker_bytes = serde_json::json!({ "version": 1, "id": f.lyra_id }).to_string();
+            write_file_atomic_durable(&marker_path, marker_bytes.as_bytes())?;
+            manifest.folders.insert(
+                f.lyra_id.clone(),
+                FolderManifestEntry {
+                    lyra_id: f.lyra_id.clone(),
+                    drive_id: f.meta.id.clone(),
+                    parent_drive_id: f
+                        .meta
+                        .parents
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .cloned()
+                        .unwrap_or_else(|| manifest.drive_root_folder_id.clone()),
+                    rel_path: f.rel_path.clone(),
+                },
+            );
+        }
+
+        let mut restored = Vec::new();
+        for (lyra_id, entry, bytes, remote_sha, remote_md5) in staged_notes {
+            let target_path = ensure_safe_parent_hierarchy(ws_dir, &entry.rel_path)?;
+            write_file_atomic_durable(&target_path, &bytes)?;
+            if entry.rel_path != super::types::LYRA_PREFERENCES_BACKUP_FILE {
+                if let Ok(Some(old_id)) = crate::local_identity::registered_note_id(ws_dir, &entry.rel_path) {
+                    if old_id != lyra_id {
+                        let _ = crate::local_identity::retire_deleted_note_if_id(ws_dir, &entry.rel_path, &old_id);
+                    }
+                }
+                crate::local_identity::register_restored_note_id(ws_dir, &entry.rel_path, &lyra_id)?;
+            }
+            manifest.files.insert(
+                lyra_id.clone(),
+                FileManifestEntry {
+                    lyra_id,
+                    drive_id: entry.meta.id.clone(),
+                    parent_drive_id: entry
+                        .meta
+                        .parents
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .cloned()
+                        .unwrap_or_default(),
+                    rel_path: entry.rel_path.clone(),
+                    synced_sha256: remote_sha,
+                    synced_md5: remote_md5,
+                    synced_local_size: bytes.len() as u64,
+                    synced_local_mtime: now_ms(),
+                    synced_remote_mtime: entry.meta.modified_time.clone().unwrap_or_default(),
+                    sync_state: SyncItemState::Synced,
+                },
+            );
+            restored.push(entry.rel_path);
+        }
+
+        manifest.last_known_snapshot_id = super::backup::compute_remote_snapshot_id(remote_scan);
+        manifest.last_status = BackupHealthStatus::Healthy;
+        manifest.last_error = None;
+        save_manifest_v3(ws_dir, manifest)?;
+        Ok(restored)
+    })();
+
+    let _ = fs::remove_dir_all(&staging_dir);
+    if apply_res.is_err() {
+        let _ = clear_dir_non_dot_entries(ws_dir);
+        let _ = copy_dir_non_dot_recursive(&preventive_dir, ws_dir);
+    }
+    apply_res
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1384,5 +1748,358 @@ mod tests {
         assert_ne!(new_entry.lyra_id, old_id);
         assert_eq!(new_entry.drive_id, "d_new_id");
         let _ = handle.join();
+    }
+
+    #[test]
+    fn test_scanner_includes_lyra_preferences_backup_with_sha256_and_id() {
+        let dir = TempDir::new().unwrap();
+        let prefs_bytes = br#"{"schemaVersion":1,"preferences":{"theme":"dark"}}"#;
+        fs::write(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE), prefs_bytes).unwrap();
+        fs::write(dir.path().join(".preferences.json"), br#"{"theme":"light"}"#).unwrap();
+        fs::write(dir.path().join("nota.md"), b"hola").unwrap();
+
+        let scan = super::super::scanner::scan_local_complete(dir.path()).unwrap();
+        let prefs_entry = scan
+            .notes
+            .get(super::super::types::LYRA_PREFERENCES_BACKUP_FILE)
+            .expect(".lyra_preferences.json debe incluirse en el snapshot");
+        assert_eq!(
+            prefs_entry.note_id.as_deref(),
+            Some(super::super::types::LYRA_PREFERENCES_BACKUP_LYRA_ID)
+        );
+        assert_eq!(prefs_entry.sha256, compute_sha256(prefs_bytes));
+        assert!(!scan.notes.contains_key(".preferences.json"));
+    }
+
+    #[tokio::test]
+    async fn test_restore_snapshot_includes_preferences_and_rolls_back_on_error() {
+        use super::super::scanner::{RemoteWorkspaceScan, VerifiedRemoteEntry};
+        use super::super::types::{DriveFileMetadata, ProtocolCompatibility};
+
+        let dir = TempDir::new().unwrap();
+        let local_prefs = br#"{"schemaVersion":1,"preferences":{"theme":"light"}}"#;
+        fs::write(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE), local_prefs).unwrap();
+        fs::write(dir.path().join("local.md"), b"local content").unwrap();
+
+        let remote_prefs = br#"{"schemaVersion":1,"preferences":{"theme":"dark","font":"font-inter"}}"#;
+        let remote_prefs_md5 = compute_md5(remote_prefs);
+        let remote_note = b"restored note";
+        let remote_note_md5 = compute_md5(remote_note);
+
+        let build_scan = |include_prefs: bool, note_md5: &str| {
+            let mut scan = RemoteWorkspaceScan::default();
+            if include_prefs {
+                scan.notes_by_id.insert(
+                    super::super::types::LYRA_PREFERENCES_BACKUP_LYRA_ID.to_string(),
+                    vec![VerifiedRemoteEntry {
+                        meta: DriveFileMetadata {
+                            id: "d_prefs".to_string(),
+                            name: super::super::types::LYRA_PREFERENCES_BACKUP_FILE.to_string(),
+                            mime_type: Some("application/json".to_string()),
+                            parents: Some(vec!["root_1".to_string()]),
+                            created_time: None,
+                            modified_time: Some("2026-01-01T00:00:00Z".to_string()),
+                            md5_checksum: Some(remote_prefs_md5.clone()),
+                            head_revision_id: None,
+                            trashed: Some(false),
+                            app_properties: None,
+                        },
+                        rel_path: super::super::types::LYRA_PREFERENCES_BACKUP_FILE.to_string(),
+                        lyra_id: super::super::types::LYRA_PREFERENCES_BACKUP_LYRA_ID.to_string(),
+                        compat: ProtocolCompatibility::Compatible,
+                    }],
+                );
+            }
+            scan.notes_by_id.insert(
+                "00000000000000000000000000000001".to_string(),
+                vec![VerifiedRemoteEntry {
+                    meta: DriveFileMetadata {
+                        id: "d_note_1".to_string(),
+                        name: "restored.md".to_string(),
+                        mime_type: Some("text/markdown".to_string()),
+                        parents: Some(vec!["root_1".to_string()]),
+                        created_time: None,
+                        modified_time: Some("2026-01-01T00:00:00Z".to_string()),
+                        md5_checksum: Some(note_md5.to_string()),
+                        head_revision_id: None,
+                        trashed: Some(false),
+                        app_properties: None,
+                    },
+                    rel_path: "restored.md".to_string(),
+                    lyra_id: "00000000000000000000000000000001".to_string(),
+                    compat: ProtocolCompatibility::Compatible,
+                }],
+            );
+            scan
+        };
+
+        // 1. Rollback si falla la verificación MD5 de una nota durante la restauración
+        let (base_url_fail, handle_fail) = spawn_seq_server({
+            let rp = remote_prefs.to_vec();
+            let rn = remote_note.to_vec();
+            move |server| {
+                for _ in 0..2 {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                        let url = req.url().to_string();
+                        if url.contains("d_prefs") {
+                            let _ = req.respond(tiny_http::Response::from_data(rp.clone()));
+                        } else {
+                            let _ = req.respond(tiny_http::Response::from_data(rn.clone()));
+                        }
+                    }
+                }
+            }
+        });
+        let client_fail = DriveClient::new_with_base_url(base_url_fail).unwrap();
+        let mut manifest = BackupManifestV3::new(
+            "desktop".to_string(),
+            "sub1".to_string(),
+            "a@b.com".to_string(),
+        );
+        manifest.drive_root_folder_id = "root_1".to_string();
+        let (cancel, _guard) = CycleCancellation::register_new();
+        let bad_scan = build_scan(true, "deadbeef000000000000000000000000");
+        let err = restore_snapshot_atomic_with_rollback(&client_fail, "tok", dir.path(), &mut manifest, &bad_scan, &cancel)
+            .await
+            .unwrap_err();
+        assert!(err.contains("Integridad MD5 fallida"));
+        assert_eq!(
+            fs::read(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE)).unwrap(),
+            local_prefs
+        );
+        assert!(dir.path().join("local.md").exists());
+        let _ = handle_fail.join();
+
+        // 1b. Rollback si falla a mitad de la aplicación en disco (después de limpiar ws_dir)
+        let (base_url_mid, handle_mid) = spawn_seq_server({
+            let rp = remote_prefs.to_vec();
+            let rn = remote_note.to_vec();
+            move |server| {
+                for _ in 0..2 {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                        let url = req.url().to_string();
+                        if url.contains("d_prefs") {
+                            let _ = req.respond(tiny_http::Response::from_data(rp.clone()));
+                        } else {
+                            let _ = req.respond(tiny_http::Response::from_data(rn.clone()));
+                        }
+                    }
+                }
+            }
+        });
+        let client_mid = DriveClient::new_with_base_url(base_url_mid).unwrap();
+        let mut mid_scan = build_scan(true, &remote_note_md5);
+        if let Some(entries) = mid_scan.notes_by_id.get_mut("00000000000000000000000000000001") {
+            entries[0].rel_path = "../unsafe_escape.md".to_string();
+        }
+        let mid_err = restore_snapshot_atomic_with_rollback(&client_mid, "tok", dir.path(), &mut manifest, &mid_scan, &cancel)
+            .await
+            .unwrap_err();
+        assert!(mid_err.contains("inválido") || mid_err.contains("seguro"));
+        assert_eq!(
+            fs::read(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE)).unwrap(),
+            local_prefs
+        );
+        assert!(dir.path().join("local.md").exists());
+        let _ = handle_mid.join();
+
+        // 2. Restauración exitosa incluyendo .lyra_preferences.json
+        let (base_url_ok, handle_ok) = spawn_seq_server({
+            let rp = remote_prefs.to_vec();
+            let rn = remote_note.to_vec();
+            move |server| {
+                for _ in 0..2 {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                        let url = req.url().to_string();
+                        if url.contains("d_prefs") {
+                            let _ = req.respond(tiny_http::Response::from_data(rp.clone()));
+                        } else {
+                            let _ = req.respond(tiny_http::Response::from_data(rn.clone()));
+                        }
+                    }
+                }
+            }
+        });
+        let client_ok = DriveClient::new_with_base_url(base_url_ok).unwrap();
+        let ok_scan = build_scan(true, &remote_note_md5);
+        let restored = restore_snapshot_atomic_with_rollback(&client_ok, "tok", dir.path(), &mut manifest, &ok_scan, &cancel)
+            .await
+            .unwrap();
+        assert!(restored.contains(&super::super::types::LYRA_PREFERENCES_BACKUP_FILE.to_string()));
+        assert_eq!(
+            fs::read(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE)).unwrap(),
+            remote_prefs
+        );
+        assert_eq!(fs::read(dir.path().join("restored.md")).unwrap(), remote_note);
+        let _ = handle_ok.join();
+
+        // 3. Retrocompatibilidad: snapshot antiguo sin .lyra_preferences.json restaura sin fallar
+        let (base_url_legacy, handle_legacy) = spawn_seq_server({
+            let rn = remote_note.to_vec();
+            move |server| {
+                if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                    let _ = req.respond(tiny_http::Response::from_data(rn.clone()));
+                }
+            }
+        });
+        let client_legacy = DriveClient::new_with_base_url(base_url_legacy).unwrap();
+        let legacy_scan = build_scan(false, &remote_note_md5);
+        let legacy_restored =
+            restore_snapshot_atomic_with_rollback(&client_legacy, "tok", dir.path(), &mut manifest, &legacy_scan, &cancel)
+                .await
+                .unwrap();
+        assert_eq!(legacy_restored, vec!["restored.md".to_string()]);
+        assert!(!dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE).exists());
+        let _ = handle_legacy.join();
+    }
+
+    #[tokio::test]
+    async fn test_initial_merge_import_preserves_local_and_creates_drive_suffix_on_diff_sha() {
+        use super::super::scanner::{RemoteWorkspaceScan, VerifiedRemoteEntry};
+        use super::super::types::{DriveFileMetadata, ProtocolCompatibility};
+
+        let dir = TempDir::new().unwrap();
+        // Archivo local con distinto contenido (debe conservarse intacto y crear "ideas (Drive).md")
+        fs::write(dir.path().join("ideas.md"), b"contenido local").unwrap();
+        // Archivo local con igual contenido (no debe duplicarse)
+        fs::write(dir.path().join("igual.md"), b"mismo contenido").unwrap();
+        // Preferencias locales previas (no deben sobrescribirse automáticamente)
+        let local_prefs = br#"{"schemaVersion":1,"preferences":{"theme":"light"}}"#;
+        fs::write(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE), local_prefs).unwrap();
+
+        let remote_ideas = b"contenido en drive";
+        let remote_same = b"mismo contenido";
+        let remote_only = b"solo en drive";
+        let remote_prefs = br#"{"schemaVersion":1,"preferences":{"theme":"dark"}}"#;
+
+        let mut scan = RemoteWorkspaceScan::default();
+        scan.folders_by_id.insert(
+            "folder_empty".to_string(),
+            VerifiedRemoteEntry {
+                meta: DriveFileMetadata {
+                    id: "d_folder_empty".to_string(),
+                    name: "CarpetaVacia".to_string(),
+                    mime_type: Some("application/vnd.google-apps.folder".to_string()),
+                    parents: Some(vec!["root_1".to_string()]),
+                    created_time: None,
+                    modified_time: None,
+                    md5_checksum: None,
+                    head_revision_id: None,
+                    trashed: Some(false),
+                    app_properties: None,
+                },
+                rel_path: "CarpetaVacia".to_string(),
+                lyra_id: "00000000000000000000000000000010".to_string(),
+                compat: ProtocolCompatibility::Compatible,
+            },
+        );
+        let add_note = |scan: &mut RemoteWorkspaceScan, did: &str, lid: &str, rel: &str, bytes: &[u8]| {
+            scan.notes_by_id.insert(
+                lid.to_string(),
+                vec![VerifiedRemoteEntry {
+                    meta: DriveFileMetadata {
+                        id: did.to_string(),
+                        name: Path::new(rel).file_name().unwrap().to_string_lossy().to_string(),
+                        mime_type: Some("text/plain".to_string()),
+                        parents: Some(vec!["root_1".to_string()]),
+                        created_time: None,
+                        modified_time: None,
+                        md5_checksum: Some(compute_md5(bytes)),
+                        head_revision_id: None,
+                        trashed: Some(false),
+                        app_properties: None,
+                    },
+                    rel_path: rel.to_string(),
+                    lyra_id: lid.to_string(),
+                    compat: ProtocolCompatibility::Compatible,
+                }],
+            );
+        };
+        add_note(&mut scan, "d_ideas", "00000000000000000000000000000001", "ideas.md", remote_ideas);
+        add_note(&mut scan, "d_same", "00000000000000000000000000000002", "igual.md", remote_same);
+        add_note(&mut scan, "d_only", "00000000000000000000000000000003", "nueva.md", remote_only);
+        add_note(
+            &mut scan,
+            "d_prefs",
+            super::super::types::LYRA_PREFERENCES_BACKUP_LYRA_ID,
+            super::super::types::LYRA_PREFERENCES_BACKUP_FILE,
+            remote_prefs,
+        );
+
+        let (base_url, handle) = spawn_seq_server({
+            let r_ideas = remote_ideas.to_vec();
+            let r_same = remote_same.to_vec();
+            let r_only = remote_only.to_vec();
+            let r_prefs = remote_prefs.to_vec();
+            move |server| {
+                for _ in 0..4 {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                        let url = req.url().to_string();
+                        let data = if url.contains("d_ideas") {
+                            r_ideas.clone()
+                        } else if url.contains("d_same") {
+                            r_same.clone()
+                        } else if url.contains("d_only") {
+                            r_only.clone()
+                        } else {
+                            r_prefs.clone()
+                        };
+                        let _ = req.respond(tiny_http::Response::from_data(data));
+                    }
+                }
+            }
+        });
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let mut manifest = BackupManifestV3::new("desktop".to_string(), "sub1".to_string(), "a@b.com".to_string());
+        manifest.drive_root_folder_id = "root_1".to_string();
+        let (cancel, _guard) = CycleCancellation::register_new();
+
+        let report = import_remote_merge_non_destructive(&client, "tok", dir.path(), &mut manifest, &scan, &cancel)
+            .await
+            .unwrap();
+
+        assert!(dir.path().join("CarpetaVacia").is_dir());
+        assert_eq!(fs::read(dir.path().join("ideas.md")).unwrap(), b"contenido local");
+        assert_eq!(fs::read(dir.path().join("ideas (Drive).md")).unwrap(), remote_ideas);
+        assert!(!dir.path().join("igual (Drive).md").exists());
+        assert_eq!(fs::read(dir.path().join("nueva.md")).unwrap(), remote_only);
+        assert_eq!(
+            fs::read(dir.path().join(super::super::types::LYRA_PREFERENCES_BACKUP_FILE)).unwrap(),
+            local_prefs
+        );
+        assert_eq!(
+            report.remote_preferences_json.as_deref(),
+            Some(std::str::from_utf8(remote_prefs).unwrap())
+        );
+        assert!(report.downloaded.contains(&"ideas (Drive).md".to_string()));
+        assert!(report.downloaded.contains(&"nueva.md".to_string()));
+        assert!(!report.downloaded.contains(&"igual.md".to_string()));
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_unique_drive_conflict_rel_path_and_deterministic_prefs_comparison() {
+        let dir = TempDir::new().unwrap();
+        assert_eq!(unique_drive_conflict_rel_path(dir.path(), "ideas.md"), "ideas (Drive).md");
+        fs::write(dir.path().join("ideas (Drive).md"), b"x").unwrap();
+        assert_eq!(unique_drive_conflict_rel_path(dir.path(), "ideas.md"), "ideas (Drive) (2).md");
+
+        fs::create_dir_all(dir.path().join("sub")).unwrap();
+        assert_eq!(unique_drive_conflict_rel_path(dir.path(), "sub/nota.txt"), "sub/nota (Drive).txt");
+
+        let canonical_prefs = |raw: &str| -> std::collections::BTreeMap<String, serde_json::Value> {
+            let v: serde_json::Value = serde_json::from_str(raw).unwrap();
+            let obj = v.get("preferences").and_then(|p| p.as_object()).unwrap();
+            obj.iter()
+                .filter(|(k, _)| k.as_str() != "updatedAt" && k.as_str() != "schemaVersion")
+                .map(|(k, val)| (k.clone(), val.clone()))
+                .collect()
+        };
+
+        let a = r#"{"schemaVersion":1,"updatedAt":100,"preferences":{"theme":"dark","font":"font-inter"}}"#;
+        let b = r#"{"schemaVersion":1,"updatedAt":999,"preferences":{"font":"font-inter","theme":"dark"}}"#;
+        let c = r#"{"schemaVersion":1,"updatedAt":999,"preferences":{"font":"font-duo","theme":"dark"}}"#;
+        assert_eq!(canonical_prefs(a), canonical_prefs(b));
+        assert_ne!(canonical_prefs(a), canonical_prefs(c));
     }
 }

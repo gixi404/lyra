@@ -88,6 +88,10 @@ struct MockDriveItem {
 #[derive(Default)]
 struct MockDriveState {
     items: HashMap<String, MockDriveItem>,
+    resumable_sessions: HashMap<String, serde_json::Value>,
+    resumable_uploads: usize,
+    upload_requests: usize,
+    next_403_reasons: Vec<String>,
     next_id: u64,
     shutdown: bool,
 }
@@ -383,6 +387,26 @@ fn spawn_mock_drive() -> MockDriveServer {
         }
 
         if method == "POST" && path == "/upload/drive/v3/files" {
+            st.upload_requests += 1;
+            if !st.next_403_reasons.is_empty() {
+                let reason = st.next_403_reasons.remove(0);
+                let err_json = serde_json::json!({
+                    "error": { "code": 403, "errors": [{ "reason": reason, "message": "mock 403" }] }
+                });
+                let _ = req.respond(
+                    tiny_http::Response::from_string(err_json.to_string()).with_status_code(403),
+                );
+                continue;
+            }
+            if query_param(&url, "uploadType").as_deref() == Some("resumable") {
+                let meta: serde_json::Value = serde_json::from_slice(&body_bytes).unwrap_or_default();
+                let session_id = st.alloc_id();
+                st.resumable_sessions.insert(session_id.clone(), meta);
+                let location = format!("http://{}/resumable_session/{session_id}", server.server_addr());
+                let header = tiny_http::Header::from_bytes(&b"Location"[..], location.as_bytes()).unwrap();
+                let _ = req.respond(tiny_http::Response::empty(200).with_header(header));
+                continue;
+            }
             if let Some((meta, content)) = parse_multipart(&body_bytes, &content_type) {
                 let id = meta["id"]
                     .as_str()
@@ -427,6 +451,57 @@ fn spawn_mock_drive() -> MockDriveServer {
                 let _ = req.respond(tiny_http::Response::from_string(json.to_string()));
             } else {
                 let _ = req.respond(tiny_http::Response::empty(400));
+            }
+            continue;
+        }
+
+        if method == "PUT" && path.starts_with("/resumable_session/") {
+            let sid = path.trim_start_matches("/resumable_session/");
+            if let Some(meta) = st.resumable_sessions.remove(sid) {
+                let id = meta["id"]
+                    .as_str()
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| st.alloc_id());
+                if st.items.contains_key(&id) {
+                    let _ = req.respond(
+                        tiny_http::Response::from_string(r#"{"error":{"code":409}}"#)
+                            .with_status_code(409),
+                    );
+                    continue;
+                }
+                let item = MockDriveItem {
+                    id: id.clone(),
+                    name: meta["name"].as_str().unwrap_or("").to_string(),
+                    mime_type: meta["mimeType"]
+                        .as_str()
+                        .unwrap_or("text/plain")
+                        .to_string(),
+                    parents: meta["parents"]
+                        .as_array()
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|v| v.as_str().map(str::to_string))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    trashed: false,
+                    app_properties: meta["appProperties"]
+                        .as_object()
+                        .map(|o| {
+                            o.iter()
+                                .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    content: body_bytes,
+                    revision: 1,
+                };
+                st.resumable_uploads += 1;
+                let json = to_drive_json(&item);
+                st.items.insert(id, item);
+                let _ = req.respond(tiny_http::Response::from_string(json.to_string()));
+            } else {
+                let _ = req.respond(tiny_http::Response::empty(404));
             }
             continue;
         }
@@ -683,7 +758,7 @@ async fn phase6_e2e_concurrent_edits_create_3way_conflict_and_typed_resolution()
     run_pc_cycle(&client, pc1.path(), "pc1", "sub_A", "user@example.com", &gate1, &tree1, &cancel).await;
 
     let r2 = run_pc_cycle(&client, pc2.path(), "pc2", "sub_A", "user@example.com", &gate2, &tree2, &cancel).await;
-    assert_eq!(r2.status, BackupHealthStatus::HasConflicts, "r2 = {r2:?}");
+    assert_eq!(r2.conflicts_opened.len(), 1, "r2 = {r2:?}");
 
     let mut m2 = load_manifest_v3(pc2.path(), "pc2", "sub_A", "user@example.com").unwrap();
     assert_eq!(m2.unresolved_conflicts.len(), 1);
@@ -1238,4 +1313,183 @@ async fn phase6_audit_workspace_transition_cancels_active_cycle() {
         .unwrap();
     assert_eq!(next.epoch, 2);
     assert!(cancel.is_cancelled());
+}
+
+#[tokio::test]
+async fn phase6_backup_fast_filter_and_snapshot_guard_coalescing() {
+    let _g = super::disabled_release_tests::PHASE4_GLOBAL_CYCLE_LOCK.lock().await;
+    let server = spawn_mock_drive();
+    let client = DriveClient::new_with_base_url(server.base_url.clone()).unwrap();
+
+    let pc1 = TempDir::new().unwrap();
+    write_local_note(pc1.path(), "nota.md", b"contenido sin cambios");
+    let account_key = derive_account_key("sub_A");
+    let (cancel, _guard) = CycleCancellation::register_new();
+
+    let mut m1 = load_manifest_v3(pc1.path(), "pc1", "sub_A", "a@b.com").unwrap();
+    let mut cache = load_tombstones_cache(pc1.path()).unwrap();
+    let root_id = resolve_verified_root_folder(&client, "test_token", pc1.path(), &mut m1, &account_key, &cancel)
+        .await
+        .unwrap();
+    m1.drive_root_folder_id = root_id.clone();
+
+    let remote_1 = scan_remote_complete(&client, "test_token", &root_id, &account_key).await.unwrap();
+    assert_eq!(
+        super::backup::check_snapshot_safety_guard(&remote_1, &m1),
+        super::backup::SnapshotGuardDecision::ProceedSilentBackup
+    );
+
+    let local_1 = super::scanner::scan_local_with_fast_filter(pc1.path(), Some(&m1.files)).unwrap();
+    let r1 = run_backup_pass(&client, "test_token", pc1.path(), &account_key, &mut m1, &mut cache, &local_1, &remote_1, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(r1.uploaded.len(), 1);
+    assert!(m1.last_known_snapshot_id.is_some());
+    let reqs_after_first = server.state.lock().unwrap().upload_requests;
+
+    // Segundo ciclo sin cambios: fast-filter reutiliza hashes y guarda coincide -> 0 subidas
+    let remote_2 = scan_remote_complete(&client, "test_token", &root_id, &account_key).await.unwrap();
+    assert_eq!(
+        super::backup::check_snapshot_safety_guard(&remote_2, &m1),
+        super::backup::SnapshotGuardDecision::ProceedSilentBackup
+    );
+    let local_2 = super::scanner::scan_local_with_fast_filter(pc1.path(), Some(&m1.files)).unwrap();
+    let r2 = run_backup_pass(&client, "test_token", pc1.path(), &account_key, &mut m1, &mut cache, &local_2, &remote_2, &cancel)
+        .await
+        .unwrap();
+    assert!(r2.uploaded.is_empty());
+    assert!(r2.updated.is_empty());
+    assert_eq!(server.state.lock().unwrap().upload_requests, reqs_after_first);
+
+    // Incluso sin last_known_snapshot_id (o con discrepancia remota), el respaldo automático continúa silenciosamente
+    let pc_new = tempfile::TempDir::new().unwrap();
+    std::fs::write(pc_new.path().join("nueva_pc.md"), b"contenido en pc nueva").unwrap();
+    let new_id = "00000000000000000000000000000099";
+    crate::local_identity::register_restored_note_id(pc_new.path(), "nueva_pc.md", new_id).unwrap();
+    let mut fresh_manifest = super::types::BackupManifestV3::new("pc_new".into(), "sub_A".into(), "a@b.com".into());
+    fresh_manifest.drive_root_folder_id = root_id.clone();
+    assert_eq!(
+        super::backup::check_snapshot_safety_guard(&remote_2, &fresh_manifest),
+        super::backup::SnapshotGuardDecision::ProceedSilentBackup
+    );
+    let local_new = super::scanner::scan_local_with_fast_filter(pc_new.path(), Some(&fresh_manifest.files)).unwrap();
+    let r3 = run_backup_pass(&client, "test_token", pc_new.path(), &account_key, &mut fresh_manifest, &mut cache, &local_new, &remote_2, &cancel)
+        .await
+        .unwrap();
+    assert!(r3.errors.is_empty());
+    assert_eq!(r3.uploaded.len(), 1);
+    assert!(fresh_manifest.last_known_snapshot_id.is_some());
+}
+
+#[tokio::test]
+async fn phase6_backup_resumable_upload_over_4mb() {
+    let server = spawn_mock_drive();
+    let client = DriveClient::new_with_base_url(server.base_url.clone()).unwrap();
+
+    let big = vec![b'A'; 5 * 1024 * 1024];
+    let mut props = HashMap::new();
+    props.insert(APP_PROP_OWNER.into(), "lyra".into());
+    let res = client
+        .upload_file_with_id("test_token", "big_id_1", "root_d", "grande.md", &big, "2026-12-10T00:00:00Z", props)
+        .await
+        .unwrap();
+    assert!(matches!(res, super::types::CreateOrConflict::Created(_)));
+    let st = server.state.lock().unwrap();
+    assert_eq!(st.resumable_uploads, 1);
+    assert_eq!(st.items.get("big_id_1").unwrap().content.len(), 5 * 1024 * 1024);
+}
+
+#[tokio::test]
+async fn phase6_backup_http_403_rate_limit_retry_and_quota_immediate_fail() {
+    let server = spawn_mock_drive();
+    let client = DriveClient::new_with_base_url(server.base_url.clone()).unwrap();
+
+    // 1) rateLimitExceeded reintenta y logra subir
+    {
+        let mut st = server.state.lock().unwrap();
+        st.next_403_reasons = vec!["rateLimitExceeded".into()];
+    }
+    let res = client
+        .upload_file_with_id("test_token", "rl_id_1", "root_d", "retry.md", b"ok", "2026-12-10T00:00:00Z", HashMap::new())
+        .await
+        .unwrap();
+    assert!(matches!(res, super::types::CreateOrConflict::Created(_)));
+    assert_eq!(server.state.lock().unwrap().upload_requests, 2);
+
+    // 2) storageQuotaExceeded falla inmediatamente sin reintentar
+    {
+        let mut st = server.state.lock().unwrap();
+        st.upload_requests = 0;
+        st.next_403_reasons = vec!["storageQuotaExceeded".into(), "storageQuotaExceeded".into()];
+    }
+    let err = client
+        .upload_file_with_id("test_token", "q_id_1", "root_d", "quota.md", b"ok", "2026-12-10T00:00:00Z", HashMap::new())
+        .await
+        .unwrap_err();
+    assert!(err.contains("STORAGE_QUOTA_EXCEEDED"));
+    assert_eq!(server.state.lock().unwrap().upload_requests, 1);
+}
+
+#[tokio::test]
+async fn phase6_backup_atomic_restore_nested_and_rollback_on_mid_failure() {
+    let _g = super::disabled_release_tests::PHASE4_GLOBAL_CYCLE_LOCK.lock().await;
+    let server = spawn_mock_drive();
+    let client = DriveClient::new_with_base_url(server.base_url.clone()).unwrap();
+
+    let pc1 = TempDir::new().unwrap();
+    write_local_folder(pc1.path(), "ArchivoVacio");
+    write_local_note(pc1.path(), "Proyectos/2026/plan.md", b"plan 2026");
+    write_local_note(pc1.path(), "nota.md", b"nota raiz");
+
+    let gate1 = tokio::sync::RwLock::new(make_ws_state(pc1.path()));
+    let tree1 = tokio::sync::RwLock::new(());
+    let (cancel, _guard) = CycleCancellation::register_new();
+    run_pc_cycle(&client, pc1.path(), "pc1", "sub_A", "a@b.com", &gate1, &tree1, &cancel).await;
+
+    let account_key = derive_account_key("sub_A");
+    let m1 = load_manifest_v3(pc1.path(), "pc1", "sub_A", "a@b.com").unwrap();
+    let remote_scan = scan_remote_complete(&client, "test_token", &m1.drive_root_folder_id, &account_key)
+        .await
+        .unwrap();
+
+    // 1) Si falla una descarga a mitad, rollback preserva la nota local de PC 2
+    let pc2 = TempDir::new().unwrap();
+    write_local_note(pc2.path(), "mi_local.md", b"no se debe perder");
+    let mut m2 = super::types::BackupManifestV3::new("pc2".into(), "sub_A".into(), "a@b.com".into());
+    m2.drive_root_folder_id = m1.drive_root_folder_id.clone();
+
+    let mut broken_scan = remote_scan.clone();
+    if let Some((_, entries)) = broken_scan.notes_by_id.iter_mut().next() {
+        entries[0].meta.id = "nonexistent_blob_id".into();
+    }
+    let err = super::restore::restore_snapshot_atomic_with_rollback(
+        &client,
+        "test_token",
+        pc2.path(),
+        &mut m2,
+        &broken_scan,
+        &cancel,
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(std::fs::read(pc2.path().join("mi_local.md")).unwrap(), b"no se debe perder");
+    assert!(!pc2.path().join("Proyectos/2026/plan.md").exists());
+
+    // 2) Restauración exitosa restaura árbol anidado y carpeta vacía y actualiza last_known_snapshot_id
+    let restored = super::restore::restore_snapshot_atomic_with_rollback(
+        &client,
+        "test_token",
+        pc2.path(),
+        &mut m2,
+        &remote_scan,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(restored.len(), 2);
+    assert_eq!(std::fs::read(pc2.path().join("Proyectos/2026/plan.md")).unwrap(), b"plan 2026");
+    assert_eq!(std::fs::read(pc2.path().join("nota.md")).unwrap(), b"nota raiz");
+    assert!(pc2.path().join("ArchivoVacio").is_dir());
+    assert!(m2.last_known_snapshot_id.is_some());
 }

@@ -1671,6 +1671,7 @@ function TinyEditor({
         rawText
       );
       if (!edit) return;
+      setIsToolsPopoverOpen(false);
 
       const savedScrollTop = textarea.scrollTop;
       const savedScrollLeft = textarea.scrollLeft;
@@ -1712,6 +1713,7 @@ function TinyEditor({
       );
       dictationAnchorRef.current = null;
       if (!edit) return;
+      setIsToolsPopoverOpen(false);
 
       const savedScrollTop = textarea.scrollTop;
       const savedScrollLeft = textarea.scrollLeft;
