@@ -378,28 +378,35 @@ pub async fn drive_replace_remote_file(
                             _ => true,
                         };
                         if !same_md5 || !same_rev {
-                            // Carrera detectada antes de subir D2: descargar D1 y abrir conflicto
-                            let remote_bytes = run_cancellable(
-                                cancel,
-                                client.download_file(token, &op.old_drive_id),
-                            )
-                            .await?;
-                            let copy_rel = open_conflict_with_remote_bytes(
-                                ws_dir,
-                                manifest,
-                                &op.lyra_id,
-                                &op.rel_path,
-                                Some(op.old_drive_id.clone()),
-                                Some(op.expected_base_md5.clone()),
-                                Some(op.expected_base_md5.clone()),
-                                op.new_sha256.clone(),
-                                &remote_bytes,
-                                &d1_meta,
-                                ConflictKind::ContentDiverged,
-                            )?;
-                            save_manifest_v3(ws_dir, manifest)?;
-                            remove_journal_op(ws_dir, journal, op_id)?;
-                            return Ok(Some(copy_rel));
+                            if op.rel_path == super::types::LYRA_PREFERENCES_BACKUP_FILE {
+                                // Las preferencias sanitizadas no son una nota de usuario: la copia local
+                                // activa prevalece sobre la revisión remota sin abrir conflicto de nota.
+                                op.expected_base_md5 = d1_md5.to_string();
+                                op.expected_revision_id = d1_meta.head_revision_id;
+                            } else {
+                                // Carrera detectada antes de subir D2: descargar D1 y abrir conflicto
+                                let remote_bytes = run_cancellable(
+                                    cancel,
+                                    client.download_file(token, &op.old_drive_id),
+                                )
+                                .await?;
+                                let copy_rel = open_conflict_with_remote_bytes(
+                                    ws_dir,
+                                    manifest,
+                                    &op.lyra_id,
+                                    &op.rel_path,
+                                    Some(op.old_drive_id.clone()),
+                                    Some(op.expected_base_md5.clone()),
+                                    Some(op.expected_base_md5.clone()),
+                                    op.new_sha256.clone(),
+                                    &remote_bytes,
+                                    &d1_meta,
+                                    ConflictKind::ContentDiverged,
+                                )?;
+                                save_manifest_v3(ws_dir, manifest)?;
+                                remove_journal_op(ws_dir, journal, op_id)?;
+                                return Ok(Some(copy_rel));
+                            }
                         }
                         op.phase = ReplacePhase::UploadingNew {
                             target_drive_id: allocated_drive_id,
@@ -767,6 +774,13 @@ pub async fn drive_replace_remote_file(
                 return Ok(None);
             }
             ReplacePhase::RaceRecovery { new_drive_id, .. } => {
+                if op.rel_path == super::types::LYRA_PREFERENCES_BACKUP_FILE {
+                    // Las preferencias sanitizadas no generan copia de conflicto local; retiramos D2
+                    // y dejamos que el próximo ciclo suba la copia local si sigue diferiendo.
+                    let _ = run_cancellable(cancel, client.trash_item_returning_meta(token, &new_drive_id)).await;
+                    remove_journal_op(ws_dir, journal, op_id)?;
+                    return Ok(None);
+                }
                 // Des-papelar D1 si estaba trashed, descargar su contenido y preservar ambas versiones
                 let d1_meta = match run_cancellable(
                     cancel,
@@ -1361,8 +1375,18 @@ pub async fn run_backup_pass(
                     Some(rmd5) => rmd5 != base.synced_md5,
                     None => true,
                 };
+                let is_prefs_backup = rel_path == super::types::LYRA_PREFERENCES_BACKUP_FILE;
 
-                if local_changed && !remote_changed {
+                if local_changed && (!remote_changed || is_prefs_backup) {
+                    let expected_base_md5 = if is_prefs_backup {
+                        remote_entry
+                            .meta
+                            .md5_checksum
+                            .clone()
+                            .unwrap_or_else(|| base.synced_md5.clone())
+                    } else {
+                        base.synced_md5.clone()
+                    };
                     let (snapshot_bytes, upload_sha256, upload_md5, _) = {
                         let lock_coord = get_file_lock_coordinator();
                         lock_coord.with_file_lock(rel_path, || {
@@ -1383,7 +1407,7 @@ pub async fn run_backup_pass(
                         old_drive_id: remote_entry.meta.id.clone(),
                         parent_drive_id: target_parent_drive_id.clone(),
                         rel_path: rel_path.clone(),
-                        expected_base_md5: base.synced_md5.clone(),
+                        expected_base_md5,
                         expected_revision_id: remote_entry.meta.head_revision_id.clone(),
                         new_sha256: upload_sha256,
                         new_md5: upload_md5,
@@ -1944,6 +1968,99 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.path().join("nota.md")).unwrap(), "edicion local");
         assert_eq!(std::fs::read_to_string(dir.path().join(&copy_rel)).unwrap(), "edicion legacy en D1");
         assert!(manifest.unresolved_conflicts.contains_key(&note_id));
+        let _ = handle.join();
+    }
+
+    #[tokio::test]
+    async fn test_preferences_backup_divergence_overwrites_remote_without_conflict_copy() {
+        let dir = TempDir::new().unwrap();
+        let prefs_name = super::super::types::LYRA_PREFERENCES_BACKUP_FILE;
+        let local_bytes = br#"{"schemaVersion":1,"preferences":{"theme":"dark"}}"#;
+        std::fs::write(dir.path().join(prefs_name), local_bytes).unwrap();
+        let sha_local = compute_sha256_bytes(local_bytes);
+        let md5_local = compute_md5(local_bytes);
+        let md5_c1 = md5_local.clone();
+
+        let (base_url, handle) = spawn_seq_server(move |server| {
+            // 1. Pre-check de D1 devuelve un md5 distinto al esperado (divergencia remota)
+            if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    r#"{"id":"d1_prefs","name":".lyra_preferences.json","md5Checksum":"remote_diverged_md5","headRevisionId":"r_remote","trashed":false}"#,
+                ));
+            }
+            // 2. Upload de D2 con las preferencias locales activas
+            if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                let b = format!(
+                    r#"{{"id":"d2_prefs","name":".lyra_preferences.json","md5Checksum":"{md5_c1}","headRevisionId":"r2_prefs","trashed":false}}"#
+                );
+                let _ = req.respond(tiny_http::Response::from_string(b));
+            }
+            // 3. NewConfirmed: GET D1 y PATCH trashed:true de D1
+            if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    r#"{"id":"d1_prefs","name":".lyra_preferences.json","md5Checksum":"remote_diverged_md5","headRevisionId":"r_remote","trashed":false}"#,
+                ));
+            }
+            if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                let _ = req.respond(tiny_http::Response::from_string(
+                    r#"{"id":"d1_prefs","name":".lyra_preferences.json","md5Checksum":"remote_diverged_md5","headRevisionId":"r_remote","trashed":true}"#,
+                ));
+            }
+        });
+
+        let mut manifest = BackupManifestV3::new("dev".into(), "sub".into(), "a@b.com".into());
+        manifest.files.insert(
+            "prefs_id".into(),
+            FileManifestEntry {
+                lyra_id: "prefs_id".into(),
+                rel_path: prefs_name.into(),
+                drive_id: "d1_prefs".into(),
+                parent_drive_id: "root_id".into(),
+                synced_sha256: "old_sha".into(),
+                synced_md5: "old_md5".into(),
+                synced_local_size: 10,
+                synced_local_mtime: 10,
+                synced_remote_mtime: String::new(),
+                sync_state: SyncItemState::Synced,
+            },
+        );
+        let mut journal = OpsJournal::default();
+        let rep = ReplaceRemoteFileOp {
+            op_id: "op_prefs".into(),
+            lyra_id: "prefs_id".into(),
+            old_drive_id: "d1_prefs".into(),
+            parent_drive_id: "root_id".into(),
+            rel_path: prefs_name.into(),
+            expected_base_md5: "old_md5".into(),
+            expected_revision_id: Some("r_old".into()),
+            new_sha256: sha_local.clone(),
+            new_md5: md5_local.clone(),
+            phase: ReplacePhase::Prepared {
+                allocated_drive_id: "d2_prefs".into(),
+            },
+        };
+
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let (cancel, _guard) = CycleCancellation::register_new();
+        let conflict_copy = drive_replace_remote_file(
+            &client,
+            "tok",
+            dir.path(),
+            "acct",
+            &mut manifest,
+            &mut journal,
+            "op_prefs",
+            rep,
+            Some(local_bytes),
+            &cancel,
+        )
+        .await
+        .expect("No debe fallar por nombre de archivo no seguro en .lyra_preferences.json");
+
+        assert!(conflict_copy.is_none(), "No debe crear copia de conflicto local");
+        assert!(manifest.unresolved_conflicts.is_empty());
+        assert_eq!(manifest.files["prefs_id"].drive_id, "d2_prefs");
+        assert_eq!(manifest.files["prefs_id"].synced_sha256, sha_local);
         let _ = handle.join();
     }
 }

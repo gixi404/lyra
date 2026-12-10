@@ -310,6 +310,46 @@ pub enum RemoteFileStatus {
     Active(DriveFileMetadata),
 }
 
+/// Genera un `boundary` multipart aleatorio de 128 bits (32 dígitos hexadecimales).
+fn random_multipart_boundary() -> String {
+    format!("lyra-{:032x}", rand::random::<u128>())
+}
+
+fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|window| window == needle)
+}
+
+/// Construye un cuerpo `multipart/related` (metadatos JSON + contenido) con un `boundary`
+/// aleatorio por petición. Si el delimitador aparece en los metadatos o en el contenido
+/// (colisión), se genera otro, de modo que el payload nunca se corrompe.
+pub(crate) fn build_multipart_related(metadata_json: &str, mime: &str, content: &[u8]) -> (String, Vec<u8>) {
+    build_multipart_related_with(metadata_json, mime, content, random_multipart_boundary)
+}
+
+fn build_multipart_related_with(
+    metadata_json: &str,
+    mime: &str,
+    content: &[u8],
+    mut next_boundary: impl FnMut() -> String,
+) -> (String, Vec<u8>) {
+    loop {
+        let boundary = next_boundary();
+        let delimiter = format!("--{boundary}");
+        if contains_subslice(metadata_json.as_bytes(), delimiter.as_bytes())
+            || contains_subslice(content, delimiter.as_bytes())
+        {
+            continue;
+        }
+        let mut body = Vec::with_capacity(content.len() + metadata_json.len() + 256);
+        body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes());
+        body.extend_from_slice(metadata_json.as_bytes());
+        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
+        body.extend_from_slice(content);
+        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        return (boundary, body);
+    }
+}
+
 pub fn mime_type_for_file(file_name: &str) -> &'static str {
     let lower = file_name.to_ascii_lowercase();
     if lower.ends_with(".md") || lower.ends_with(".markdown") {
@@ -669,7 +709,6 @@ impl DriveClient {
         content: &[u8],
         mtime_rfc3339: &str,
     ) -> Result<DriveFileMetadata, String> {
-        let boundary = "-------LyraMultipartBoundary7MA4YWxkTrZu0gW";
         let metadata = json!({
             "name": file_name,
             "parents": [folder_id],
@@ -678,12 +717,7 @@ impl DriveClient {
 
         let mime = mime_type_for_file(file_name);
 
-        let mut body = Vec::new();
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes());
-        body.extend_from_slice(metadata.to_string().as_bytes());
-        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
-        body.extend_from_slice(content);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let (boundary, body) = build_multipart_related(&metadata.to_string(), mime, content);
 
         let upload_url = format!(
             "{}/files?uploadType=multipart&fields=id,name,mimeType,modifiedTime,md5Checksum,trashed",
@@ -724,7 +758,6 @@ impl DriveClient {
         content: &[u8],
         mtime_rfc3339: &str,
     ) -> Result<DriveFileMetadata, String> {
-        let boundary = "-------LyraMultipartBoundary7MA4YWxkTrZu0gW";
         let metadata = json!({
             "name": file_name,
             "modifiedTime": mtime_rfc3339,
@@ -732,12 +765,7 @@ impl DriveClient {
 
         let mime = mime_type_for_file(file_name);
 
-        let mut body = Vec::new();
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes());
-        body.extend_from_slice(metadata.to_string().as_bytes());
-        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
-        body.extend_from_slice(content);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let (boundary, body) = build_multipart_related(&metadata.to_string(), mime, content);
 
         let update_url = format!(
             "{}/files/{file_id}?uploadType=multipart&fields=id,name,mimeType,modifiedTime,md5Checksum,trashed",
@@ -1172,7 +1200,6 @@ impl DriveClient {
                 .await;
         }
 
-        let boundary = "-------LyraMultipartBoundary7MA4YWxkTrZu0gW";
         let metadata = json!({
             "id": allocated_id,
             "name": file_name,
@@ -1182,12 +1209,7 @@ impl DriveClient {
         });
         let mime = mime_type_for_file(file_name);
 
-        let mut body = Vec::new();
-        body.extend_from_slice(format!("--{boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n").as_bytes());
-        body.extend_from_slice(metadata.to_string().as_bytes());
-        body.extend_from_slice(format!("\r\n--{boundary}\r\nContent-Type: {mime}\r\n\r\n").as_bytes());
-        body.extend_from_slice(content);
-        body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+        let (boundary, body) = build_multipart_related(&metadata.to_string(), mime, content);
 
         let upload_url = format!(
             "{}/files?uploadType=multipart&fields={FULL_ITEM_FIELDS}",
@@ -2418,5 +2440,51 @@ mod tests {
             verify_remote_ownership(&unsup_note, "acct_a", ResourceKind::Note, None, None, Some("d_root"), &items),
             Err(OwnershipVerificationError::ProtocolUnsupported(_))
         ));
+    }
+
+    #[test]
+    fn multipart_boundary_is_random_128_bit_hex_and_differs_between_requests() {
+        let (b1, body1) = build_multipart_related("{}", "text/markdown", b"hola");
+        let (b2, body2) = build_multipart_related("{}", "text/markdown", b"hola");
+        assert_ne!(b1, b2, "dos peticiones no deben compartir boundary");
+        assert_ne!(body1, body2);
+        for b in [&b1, &b2] {
+            let hex = b.strip_prefix("lyra-").expect("prefijo esperado");
+            assert_eq!(hex.len(), 32);
+            assert!(hex.chars().all(|c| c.is_ascii_hexdigit()));
+        }
+    }
+
+    #[test]
+    fn multipart_payload_survives_content_that_looks_like_boundaries() {
+        let content = b"intro\r\n-------LyraMultipartBoundary7MA4YWxkTrZu0gW\r\n--lyra-0\r\n-------LyraMultipartBoundary7MA4YWxkTrZu0gW--\r\nfin";
+        let metadata = r#"{"name":"nota.md"}"#;
+        let (boundary, body) = build_multipart_related(metadata, "text/markdown", content);
+        let delimiter = format!("--{boundary}");
+        let delimiter_count = body
+            .windows(delimiter.len())
+            .filter(|w| *w == delimiter.as_bytes())
+            .count();
+        assert_eq!(delimiter_count, 3, "solo inicio, separador y cierre");
+        let separator = format!("\r\n{delimiter}\r\nContent-Type: text/markdown\r\n\r\n");
+        let start = body
+            .windows(separator.len())
+            .position(|w| w == separator.as_bytes())
+            .expect("separador de contenido")
+            + separator.len();
+        let end_marker = format!("\r\n{delimiter}--\r\n");
+        assert!(body.ends_with(end_marker.as_bytes()));
+        let end = body.len() - end_marker.len();
+        assert_eq!(&body[start..end], content.as_slice(), "el contenido debe viajar intacto");
+    }
+
+    #[test]
+    fn multipart_regenerates_boundary_when_it_collides_with_content() {
+        let content = b"antes --colision-1 despues";
+        let mut candidates = vec!["colision-1".to_string(), "limpio-2".to_string()].into_iter();
+        let (boundary, body) =
+            build_multipart_related_with("{}", "text/plain", content, || candidates.next().unwrap());
+        assert_eq!(boundary, "limpio-2");
+        assert!(!contains_subslice(&body[..body.len()], b"--colision-1\r\n"));
     }
 }

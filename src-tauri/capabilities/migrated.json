@@ -35,6 +35,34 @@
         "$DOCUMENT/lyra/.lyra_preferences.json"
       ]
     },
+    {
+      "identifier": "fs:scope",
+      "deny": [
+        "$DOCUMENT/lyra/.gdrive_*",
+        "$DOCUMENT/lyra/**/.gdrive_*",
+        "$DOCUMENT/lyra/.lyra_backup_meta*",
+        "$DOCUMENT/lyra/**/.lyra_backup_meta*",
+        "$DOCUMENT/lyra/.lyra_local_delete*",
+        "$DOCUMENT/lyra/**/.lyra_local_delete*",
+        "$DOCUMENT/lyra/.lyra_folder_id.json",
+        "$DOCUMENT/lyra/**/.lyra_folder_id.json",
+        "$DOCUMENT/lyra/.lyra_provenance*",
+        "$DOCUMENT/lyra/**/.lyra_provenance*",
+        "$DOCUMENT/lyra/.lyra_archive_state*",
+        "$DOCUMENT/lyra/**/.lyra_archive_state*",
+        "$DOCUMENT/lyra/.lyra_tombstones*",
+        "$DOCUMENT/lyra/**/.lyra_tombstones*",
+        "$DOCUMENT/lyra/.lyra_restore_staging*",
+        "$DOCUMENT/lyra/**/.lyra_restore_staging*",
+        "$DOCUMENT/lyra/.lyra_preventive_backup_*",
+        "$DOCUMENT/lyra/**/.lyra_preventive_backup_*",
+        "$DOCUMENT/lyra/.workspaces.json",
+        "$DOCUMENT/lyra/.workspace_meta.json",
+        "$DOCUMENT/lyra/**/.workspace_meta.json",
+        "$DOCUMENT/lyra/.migration_journal.json",
+        "$DOCUMENT/lyra/**/.migration_journal.json"
+      ]
+    },
     "core:window:allow-set-maximizable",
     "core:window:allow-maximize",
     "core:window:allow-unmaximize",
@@ -45,6 +73,7 @@
     "core:window:allow-is-visible",
     "core:window:allow-minimize",
     "core:window:allow-close",
+    "core:window:allow-destroy",
     "fs:default",
     "clipboard-manager:allow-read-text",
     "clipboard-manager:allow-write-text"

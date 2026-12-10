@@ -1281,7 +1281,8 @@ pub struct InitialMergeReport {
     pub remote_preferences_json: Option<String>,
 }
 
-pub fn unique_drive_conflict_rel_path(ws_dir: &Path, rel_path: &str) -> String {
+/// Nombre de la copia de conflicto de Drive: `nombre (Drive).ext`, `nombre (Drive) (2).ext`, ...
+fn drive_conflict_candidate(rel_path: &str, counter: Option<usize>) -> String {
     let p = Path::new(rel_path);
     let parent = p
         .parent()
@@ -1292,19 +1293,39 @@ pub fn unique_drive_conflict_rel_path(ws_dir: &Path, rel_path: &str) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("nota");
     let ext = p.extension().and_then(|e| e.to_str());
-
-    let build_candidate = |counter: Option<usize>| -> String {
-        let base = match (ext, counter) {
-            (Some(e), None) => format!("{stem} (Drive).{e}"),
-            (Some(e), Some(n)) => format!("{stem} (Drive) ({n}).{e}"),
-            (None, None) => format!("{stem} (Drive)"),
-            (None, Some(n)) => format!("{stem} (Drive) ({n})"),
-        };
-        match parent {
-            Some(dir) => format!("{dir}/{base}"),
-            None => base,
-        }
+    let base = match (ext, counter) {
+        (Some(e), None) => format!("{stem} (Drive).{e}"),
+        (Some(e), Some(n)) => format!("{stem} (Drive) ({n}).{e}"),
+        (None, None) => format!("{stem} (Drive)"),
+        (None, Some(n)) => format!("{stem} (Drive) ({n})"),
     };
+    match parent {
+        Some(dir) => format!("{dir}/{base}"),
+        None => base,
+    }
+}
+
+/// `true` si ya existe una copia de conflicto `(Drive)` de `rel_path` con exactamente ese SHA-256.
+/// Evita crear duplicados `(Drive) (2)`, `(Drive) (3)`... si la importación se reintenta tras una interrupción.
+fn drive_conflict_copy_with_sha_exists(ws_dir: &Path, rel_path: &str, sha256: &str) -> bool {
+    let mut counter: Option<usize> = None;
+    loop {
+        let candidate = ws_dir.join(drive_conflict_candidate(rel_path, counter));
+        if !candidate.exists() {
+            return false;
+        }
+        if super::scanner::stream_file_hashes(&candidate)
+            .map(|(sha, ..)| sha == sha256)
+            .unwrap_or(false)
+        {
+            return true;
+        }
+        counter = Some(counter.map_or(2, |n| n + 1));
+    }
+}
+
+pub fn unique_drive_conflict_rel_path(ws_dir: &Path, rel_path: &str) -> String {
+    let build_candidate = |counter: Option<usize>| drive_conflict_candidate(rel_path, counter);
 
     let first = build_candidate(None);
     if !ws_dir.join(&first).exists() {
@@ -1437,7 +1458,7 @@ pub async fn import_remote_merge_non_destructive(
             } else {
                 super::scanner::stream_file_hashes(&target_path)?.0
             };
-            if local_sha != remote_sha {
+            if local_sha != remote_sha && !drive_conflict_copy_with_sha_exists(ws_dir, &entry.rel_path, &remote_sha) {
                 let conflict_rel = unique_drive_conflict_rel_path(ws_dir, &entry.rel_path);
                 let conflict_path = ensure_safe_parent_hierarchy(ws_dir, &conflict_rel)?;
                 write_file_atomic_durable(&conflict_path, &bytes)?;
@@ -2101,5 +2122,120 @@ mod tests {
         let c = r#"{"schemaVersion":1,"updatedAt":999,"preferences":{"font":"font-duo","theme":"dark"}}"#;
         assert_eq!(canonical_prefs(a), canonical_prefs(b));
         assert_ne!(canonical_prefs(a), canonical_prefs(c));
+    }
+
+    #[tokio::test]
+    async fn test_initial_merge_import_restores_nested_hierarchy_with_empty_folders_and_is_idempotent() {
+        use super::super::scanner::{RemoteWorkspaceScan, VerifiedRemoteEntry};
+        use super::super::types::{DriveFileMetadata, ProtocolCompatibility};
+
+        let dir = TempDir::new().unwrap();
+        // Local: A/ ya existe con un archivo distinto al remoto (debe conservarse y generar "(Drive)").
+        fs::create_dir_all(dir.path().join("A")).unwrap();
+        fs::write(dir.path().join("A/x.md"), b"x local").unwrap();
+
+        let remote_x = b"x en drive";
+        let remote_deep = b"nota profunda";
+
+        let folder = |drive_id: &str, lyra_id: &str, rel: &str| VerifiedRemoteEntry {
+            meta: DriveFileMetadata {
+                id: drive_id.to_string(),
+                name: Path::new(rel).file_name().unwrap().to_string_lossy().to_string(),
+                mime_type: Some("application/vnd.google-apps.folder".to_string()),
+                parents: Some(vec!["root_1".to_string()]),
+                created_time: None,
+                modified_time: None,
+                md5_checksum: None,
+                head_revision_id: None,
+                trashed: Some(false),
+                app_properties: None,
+            },
+            rel_path: rel.to_string(),
+            lyra_id: lyra_id.to_string(),
+            compat: ProtocolCompatibility::Compatible,
+        };
+        let note = |drive_id: &str, lyra_id: &str, rel: &str, bytes: &[u8]| {
+            (
+                lyra_id.to_string(),
+                vec![VerifiedRemoteEntry {
+                    meta: DriveFileMetadata {
+                        id: drive_id.to_string(),
+                        name: Path::new(rel).file_name().unwrap().to_string_lossy().to_string(),
+                        mime_type: Some("text/plain".to_string()),
+                        parents: Some(vec!["root_1".to_string()]),
+                        created_time: None,
+                        modified_time: None,
+                        md5_checksum: Some(compute_md5(bytes)),
+                        head_revision_id: None,
+                        trashed: Some(false),
+                        app_properties: None,
+                    },
+                    rel_path: rel.to_string(),
+                    lyra_id: lyra_id.to_string(),
+                    compat: ProtocolCompatibility::Compatible,
+                }],
+            )
+        };
+
+        let mut scan = RemoteWorkspaceScan::default();
+        // Se insertan fuera de orden a propósito: la importación debe ordenar por profundidad.
+        scan.folders_by_id.insert("f_c".into(), folder("d_c", "00000000000000000000000000000023", "A/B/C"));
+        scan.folders_by_id.insert("f_b".into(), folder("d_b", "00000000000000000000000000000022", "A/B"));
+        scan.folders_by_id.insert("f_a".into(), folder("d_a", "00000000000000000000000000000021", "A"));
+        scan.folders_by_id.insert("f_empty".into(), folder("d_e", "00000000000000000000000000000024", "Vacia/Sub"));
+        let (id_x, entries_x) = note("d_x", "00000000000000000000000000000031", "A/x.md", remote_x);
+        let (id_deep, entries_deep) = note("d_deep", "00000000000000000000000000000032", "A/B/deep.md", remote_deep);
+        scan.notes_by_id.insert(id_x, entries_x);
+        scan.notes_by_id.insert(id_deep, entries_deep);
+
+        let (base_url, handle) = spawn_seq_server({
+            let rx = remote_x.to_vec();
+            let rd = remote_deep.to_vec();
+            move |server| {
+                // Dos pasadas de importación x 2 notas.
+                for _ in 0..4 {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                        let data = if req.url().contains("d_x") { rx.clone() } else { rd.clone() };
+                        let _ = req.respond(tiny_http::Response::from_data(data));
+                    }
+                }
+            }
+        });
+        let client = DriveClient::new_with_base_url(base_url).unwrap();
+        let mut manifest = BackupManifestV3::new("desktop".to_string(), "sub1".to_string(), "a@b.com".to_string());
+        manifest.drive_root_folder_id = "root_1".to_string();
+        let (cancel, _guard) = CycleCancellation::register_new();
+
+        import_remote_merge_non_destructive(&client, "tok", dir.path(), &mut manifest, &scan, &cancel)
+            .await
+            .unwrap();
+
+        // Jerarquía completa, incluidas carpetas vacías y profundas.
+        assert!(dir.path().join("A/B/C").is_dir());
+        assert!(dir.path().join("Vacia/Sub").is_dir());
+        assert_eq!(fs::read(dir.path().join("A/B/deep.md")).unwrap(), remote_deep);
+        // Nunca se sobrescribe el archivo local: la copia de Drive usa el sufijo exacto " (Drive)".
+        assert_eq!(fs::read(dir.path().join("A/x.md")).unwrap(), b"x local");
+        assert_eq!(fs::read(dir.path().join("A/x (Drive).md")).unwrap(), remote_x);
+
+        // Segunda pasada (reintento tras interrupción): sin duplicados "(Drive) (2)" ni cambios.
+        import_remote_merge_non_destructive(&client, "tok", dir.path(), &mut manifest, &scan, &cancel)
+            .await
+            .unwrap();
+        assert!(!dir.path().join("A/x (Drive) (2).md").exists(), "la reimportación no debe generar bucles de copias");
+        assert_eq!(fs::read(dir.path().join("A/x.md")).unwrap(), b"x local");
+        assert_eq!(fs::read(dir.path().join("A/B/deep.md")).unwrap(), remote_deep);
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn test_drive_conflict_copy_detection_is_per_content() {
+        let dir = TempDir::new().unwrap();
+        let sha = compute_sha256(b"drive v1");
+        assert!(!drive_conflict_copy_with_sha_exists(dir.path(), "n.md", &sha));
+        fs::write(dir.path().join("n (Drive).md"), b"otra cosa").unwrap();
+        assert!(!drive_conflict_copy_with_sha_exists(dir.path(), "n.md", &sha));
+        fs::write(dir.path().join("n (Drive) (2).md"), b"drive v1").unwrap();
+        assert!(drive_conflict_copy_with_sha_exists(dir.path(), "n.md", &sha));
     }
 }

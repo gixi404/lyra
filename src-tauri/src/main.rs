@@ -1568,6 +1568,7 @@ fn main() {
             gdrive::gdrive_login,
             gdrive::gdrive_logout,
             gdrive::gdrive_cancel_login,
+            gdrive::gdrive_cancel_sync,
             gdrive::gdrive_get_status,
             gdrive::gdrive_sync_now,
             gdrive::gdrive_delete_file,

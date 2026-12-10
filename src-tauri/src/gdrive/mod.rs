@@ -393,6 +393,17 @@ pub async fn gdrive_logout(_app: tauri::AppHandle) -> Result<bool, String> {
     Ok(readable && remote_revoked)
 }
 
+/// Cancelación cooperativa del ciclo de respaldo en curso (p. ej. al vencer el límite de cierre).
+/// Las operaciones ya registradas en el WAL se retoman en el siguiente arranque; no se pierde estado.
+#[tauri::command]
+pub async fn gdrive_cancel_sync() -> Result<(), String> {
+    if !REMOTE_SYNC_ENABLED {
+        return Ok(());
+    }
+    let _ = crate::workspace::cancel_active_cycle();
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn gdrive_cancel_login() -> Result<(), String> {
     if !REMOTE_SYNC_ENABLED {

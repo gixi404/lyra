@@ -78,6 +78,18 @@ pub const EN_MODEL_SPEC: VoiceModelSpec = VoiceModelSpec {
     sha256: "30f26242c4eb449f948e42cb302dd7a686cb29a3423a8367f99ff41780942498",
 };
 
+/// Factor sobre el tamaño esperado a partir del cual se aborta la descarga.
+const MAX_DOWNLOAD_FACTOR: u64 = 2;
+/// Suelo del tope para no rechazar modelos legítimos si `approx_download_size` es muy pequeño.
+const MIN_DOWNLOAD_CAP_BYTES: u64 = 1024 * 1024;
+
+/// Máximo de bytes que se aceptan antes de verificar el SHA-256 (`approx_download_size * 2`).
+pub fn max_download_bytes(spec: &VoiceModelSpec) -> u64 {
+    spec.approx_download_size
+        .saturating_mul(MAX_DOWNLOAD_FACTOR)
+        .max(MIN_DOWNLOAD_CAP_BYTES)
+}
+
 pub fn spec_for(lang: VoiceLang) -> &'static VoiceModelSpec {
     match lang {
         VoiceLang::Es => &ES_MODEL_SPEC,
@@ -223,6 +235,47 @@ pub fn collect_models_status(
         .collect()
 }
 
+/// Elimina residuos de instalaciones interrumpidas dentro de `voice-models/`:
+/// directorios `.staging-*`, directorios `.old-<lang>-*` y descargas temporales `.tmp*`.
+///
+/// Si un `.old-<lang>-*` es la única copia (falta `<lang>/`, porque el proceso murió entre el
+/// renombrado del modelo anterior y la instalación del nuevo), se restaura en lugar de borrarse.
+/// Debe ejecutarse al iniciar, antes de cualquier descarga. Devuelve cuántas entradas se procesaron.
+pub fn sweep_orphan_temp_entries(models_root: &Path) -> usize {
+    let Ok(entries) = fs::read_dir(models_root) else {
+        return 0;
+    };
+    let mut handled = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else { continue };
+        // Nunca seguir enlaces simbólicos.
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() && name.starts_with(".staging-") {
+            if fs::remove_dir_all(&path).is_ok() {
+                handled += 1;
+            }
+        } else if file_type.is_dir() && name.starts_with(".old-") {
+            let lang = [VoiceLang::Es, VoiceLang::En]
+                .into_iter()
+                .find(|lang| name.starts_with(&format!(".old-{}-", lang.as_str())));
+            let restored = lang
+                .map(|lang| models_root.join(lang.as_str()))
+                .filter(|target| !target.exists())
+                .is_some_and(|target| fs::rename(&path, target).is_ok());
+            if restored || fs::remove_dir_all(&path).is_ok() {
+                handled += 1;
+            }
+        } else if file_type.is_file() && name.starts_with(".tmp") && fs::remove_file(&path).is_ok() {
+            handled += 1;
+        }
+    }
+    handled
+}
+
 /// Descarga, verifica SHA-256, extrae de forma segura e instala un único modelo.
 pub async fn download_and_install_model(
     app_data_dir: &Path,
@@ -265,6 +318,21 @@ pub async fn download_and_install_model(
         ));
     }
 
+    let max_bytes = max_download_bytes(spec);
+    if let Some(declared) = response.content_length() {
+        if declared > max_bytes {
+            on_progress(VoiceModelProgress {
+                lang: lang_str,
+                downloaded: 0,
+                total: Some(spec.approx_download_size),
+                phase: "error".to_string(),
+            });
+            return Err(format!(
+                "El servidor anuncia {declared} bytes, por encima del máximo permitido ({max_bytes})"
+            ));
+        }
+    }
+
     let total = response.content_length().or(Some(spec.approx_download_size));
 
     let mut tmp_zip = NamedTempFile::new_in(&root)
@@ -293,6 +361,19 @@ pub async fn download_and_install_model(
                 phase: "cancelled".to_string(),
             });
             return Err("Descarga cancelada".to_string());
+        }
+
+        if downloaded.saturating_add(chunk.len() as u64) > max_bytes {
+            // El archivo temporal se elimina al soltar `tmp_zip`; no queda nada parcial en disco.
+            on_progress(VoiceModelProgress {
+                lang: lang_str,
+                downloaded,
+                total,
+                phase: "error".to_string(),
+            });
+            return Err(format!(
+                "La descarga superó el máximo permitido ({max_bytes} bytes); se abortó antes de verificar"
+            ));
         }
 
         tmp_zip
@@ -789,5 +870,114 @@ mod tests {
         assert_eq!(stopped_lang.get(), Some(VoiceLang::Es));
         assert!(!model_dir(tmp.path(), VoiceLang::Es).exists());
         assert!(is_model_installed(&model_dir(tmp.path(), VoiceLang::En)));
+    }
+
+    fn tiny_spec(approx: u64) -> VoiceModelSpec {
+        VoiceModelSpec {
+            lang: VoiceLang::Es,
+            model_name: "test-es",
+            url: "https://unused.invalid",
+            approx_download_size: approx,
+            sha256: "0000000000000000000000000000000000000000000000000000000000000000",
+        }
+    }
+
+    #[test]
+    fn max_download_bytes_is_double_the_expected_size_with_a_floor() {
+        assert_eq!(max_download_bytes(&ES_MODEL_SPEC), ES_MODEL_SPEC.approx_download_size * 2);
+        assert_eq!(max_download_bytes(&tiny_spec(100)), MIN_DOWNLOAD_CAP_BYTES);
+    }
+
+    #[tokio::test]
+    async fn download_aborts_when_declared_content_length_exceeds_the_cap() {
+        let tmp = TempDir::new().unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}/model.zip", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                let _ = req.respond(tiny_http::Response::from_data(vec![7u8; 2 * 1024 * 1024]));
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let mut phases = Vec::new();
+        let res = download_and_install_model(tmp.path(), &tiny_spec(100), Some(&addr), &cancel, |p| {
+            phases.push(p.phase);
+        })
+        .await;
+        let _ = handle.join();
+        assert!(res.unwrap_err().contains("máximo permitido"));
+        assert_eq!(phases.last().map(String::as_str), Some("error"));
+        assert!(!is_model_installed(&model_dir(tmp.path(), VoiceLang::Es)));
+    }
+
+    #[tokio::test]
+    async fn download_aborts_mid_stream_without_content_length_and_leaves_no_temp_files() {
+        let tmp = TempDir::new().unwrap();
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let addr = format!("http://{}/model.zip", server.server_addr());
+        let handle = std::thread::spawn(move || {
+            if let Ok(req) = server.recv() {
+                // Sin longitud declarada (chunked): el tope debe aplicarse durante el streaming.
+                let body = std::io::Cursor::new(vec![7u8; 3 * 1024 * 1024]);
+                let response = tiny_http::Response::new(tiny_http::StatusCode(200), vec![], body, None, None);
+                let _ = req.respond(response);
+            }
+        });
+        let cancel = AtomicBool::new(false);
+        let mut downloaded_max = 0;
+        let res = download_and_install_model(tmp.path(), &tiny_spec(100), Some(&addr), &cancel, |p| {
+            downloaded_max = downloaded_max.max(p.downloaded);
+        })
+        .await;
+        let _ = handle.join();
+        assert!(res.unwrap_err().contains("superó el máximo"));
+        assert!(downloaded_max <= MIN_DOWNLOAD_CAP_BYTES, "no se debe escribir más del tope");
+        let leftovers: Vec<_> = fs::read_dir(models_root_dir(tmp.path()))
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(leftovers.is_empty(), "sin temporales tras abortar: {leftovers:?}");
+    }
+
+    #[test]
+    fn sweep_removes_orphan_staging_old_and_tmp_entries_but_keeps_installed_models() {
+        let tmp = TempDir::new().unwrap();
+        let root = models_root_dir(tmp.path());
+        fs::create_dir_all(root.join("es/am")).unwrap();
+        fs::write(root.join("es/am/final.mdl"), b"ok").unwrap();
+        fs::create_dir_all(root.join(".staging-es-abc/am")).unwrap();
+        fs::write(root.join(".staging-es-abc/am/final.mdl"), b"parcial").unwrap();
+        fs::create_dir_all(root.join(".old-es-1234")).unwrap();
+        fs::write(root.join(".tmpAbC123"), b"zip a medias").unwrap();
+        fs::write(root.join("notas-del-usuario.txt"), b"no tocar").unwrap();
+
+        let handled = sweep_orphan_temp_entries(&root);
+
+        assert_eq!(handled, 3);
+        assert!(!root.join(".staging-es-abc").exists());
+        assert!(!root.join(".old-es-1234").exists());
+        assert!(!root.join(".tmpAbC123").exists());
+        assert!(root.join("es/am/final.mdl").exists(), "el modelo instalado no se toca");
+        assert!(root.join("notas-del-usuario.txt").exists(), "archivos ajenos no se tocan");
+        assert_eq!(sweep_orphan_temp_entries(&root), 0, "idempotente");
+    }
+
+    #[test]
+    fn sweep_restores_old_backup_when_the_installed_model_is_missing() {
+        let tmp = TempDir::new().unwrap();
+        let root = models_root_dir(tmp.path());
+        fs::create_dir_all(root.join(".old-en-99/am")).unwrap();
+        fs::write(root.join(".old-en-99/am/final.mdl"), b"modelo previo").unwrap();
+
+        assert_eq!(sweep_orphan_temp_entries(&root), 1);
+        assert!(!root.join(".old-en-99").exists());
+        assert_eq!(fs::read(root.join("en/am/final.mdl")).unwrap(), b"modelo previo");
+    }
+
+    #[test]
+    fn sweep_on_missing_root_is_a_noop() {
+        let tmp = TempDir::new().unwrap();
+        assert_eq!(sweep_orphan_temp_entries(&models_root_dir(tmp.path())), 0);
     }
 }

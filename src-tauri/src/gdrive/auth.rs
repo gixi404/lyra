@@ -533,6 +533,34 @@ fn url_encode(input: &str) -> String {
     url::form_urlencoded::byte_serialize(input.as_bytes()).collect()
 }
 
+/// Escapa texto para insertarlo de forma segura en HTML (previene XSS reflejado en la página local).
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn oauth_error_response(status: u16, message: &str) -> tiny_http::Response<std::io::Cursor<Vec<u8>>> {
+    let html = format!(
+        "<html><body style='background:#101010;color:#f87171;font-family:sans-serif;padding:3rem;text-align:center;'><h2>{}</h2><p>Puedes cerrar esta ventana.</p></body></html>",
+        html_escape(message)
+    );
+    tiny_http::Response::from_string(html)
+        .with_status_code(status)
+        .with_header(
+            tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap(),
+        )
+}
+
 pub fn wait_for_oauth_callback(
     server: tiny_http::Server,
     state_expected: &str,
@@ -568,9 +596,9 @@ pub fn wait_for_oauth_callback(
                 let raw_url = request.url().to_string();
                 let parsed_url = match url::Url::parse(&format!("http://localhost{raw_url}")) {
                     Ok(u) => u,
-                    Err(e) => {
+                    Err(_) => {
                         let _ = request.respond(tiny_http::Response::from_string("URL inválida").with_status_code(400));
-                        return Err(format!("URL de callback inválida: {e}"));
+                        continue;
                     }
                 };
 
@@ -578,23 +606,25 @@ pub fn wait_for_oauth_callback(
                     let query_pairs: std::collections::HashMap<_, _> =
                         parsed_url.query_pairs().into_owned().collect();
 
-                    if let Some(err) = query_pairs.get("error") {
-                        let resp_html = format!(
-                            "<html><body style='background:#101010;color:#f87171;font-family:sans-serif;padding:3rem;text-align:center;'><h2>Error de autenticación: {err}</h2><p>Puedes cerrar esta ventana.</p></body></html>"
-                        );
-                        let response = tiny_http::Response::from_string(resp_html)
-                            .with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap());
-                        let _ = request.respond(response);
-                        return Err(format!("Google denegó la autorización: {err}"));
+                    // Una petición sin el `state` esperado (otro proceso local, una pestaña ajena, un
+                    // escáner de puertos) nunca debe abortar el flujo legítimo: se rechaza con 400 y se
+                    // sigue escuchando hasta recibir el callback válido o agotar el tiempo de espera.
+                    let received_state = query_pairs.get("state").map(String::as_str).unwrap_or_default();
+                    if received_state != state_expected {
+                        let _ = request.respond(oauth_error_response(
+                            400,
+                            "Error de seguridad: estado inválido o ausente. Se ignoró esta petición.",
+                        ));
+                        continue;
                     }
 
-                    let received_state = query_pairs.get("state").cloned().unwrap_or_default();
-                    if received_state != state_expected {
-                        let resp_html = "<html><body style='background:#101010;color:#f87171;font-family:sans-serif;padding:3rem;text-align:center;'><h2>Error de seguridad: Estado inválido (posible ataque CSRF).</h2></body></html>";
-                        let response = tiny_http::Response::from_string(resp_html)
-                            .with_header(tiny_http::Header::from_bytes(&b"Content-Type"[..], &b"text/html; charset=utf-8"[..]).unwrap());
-                        let _ = request.respond(response);
-                        return Err("Validación de seguridad OAuth (CSRF) fallida.".to_string());
+                    // `error` con `state` válido proviene de Google (p. ej. el usuario denegó el acceso).
+                    if let Some(err) = query_pairs.get("error") {
+                        let _ = request.respond(oauth_error_response(
+                            400,
+                            &format!("Error de autenticación: {err}"),
+                        ));
+                        return Err(format!("Google denegó la autorización: {err}"));
                     }
 
                     if let Some(code) = query_pairs.get("code") {
@@ -674,6 +704,11 @@ pub fn wait_for_oauth_callback(
                         let _ = request.respond(response);
                         return Ok(code.clone());
                     }
+                }
+
+                if parsed_url.path() == "/callback" {
+                    let _ = request.respond(oauth_error_response(400, "Falta el código de autorización."));
+                    continue;
                 }
 
                 let response = tiny_http::Response::from_string("Ruta no encontrada")
@@ -2331,5 +2366,73 @@ mod tests {
         assert_eq!(c2.sub, "sub2");
 
         let _ = handle.join();
+    }
+
+    fn raw_http_get(port: u16, path_and_query: &str) -> (u16, String) {
+        use std::io::{Read, Write};
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        write!(stream, "GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n").unwrap();
+        let mut response = String::new();
+        let _ = stream.read_to_string(&mut response);
+        let status = response
+            .split_whitespace()
+            .nth(1)
+            .and_then(|code| code.parse::<u16>().ok())
+            .unwrap_or(0);
+        (status, response)
+    }
+
+    #[test]
+    fn html_escape_neutralizes_markup() {
+        assert_eq!(
+            html_escape("<script>alert('x')</script>&\""),
+            "&lt;script&gt;alert(&#39;x&#39;)&lt;/script&gt;&amp;&quot;"
+        );
+    }
+
+    #[test]
+    fn oauth_callback_ignores_spurious_requests_and_accepts_the_legitimate_one() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let waiter = std::thread::spawn(move || {
+            wait_for_oauth_callback(server, "estado-valido", Duration::from_secs(20))
+        });
+
+        // 1. state inválido con error=<script>: 400, escapado, y el servidor sigue vivo.
+        let (status, body) = raw_http_get(port, "/callback?state=otro&error=%3Cscript%3Ealert(1)%3C/script%3E");
+        assert_eq!(status, 400);
+        assert!(!body.contains("<script>alert(1)</script>"), "el mensaje debe ir escapado");
+        assert!(body.contains("&lt;script&gt;") || !body.contains("script"));
+
+        // 2. state ausente.
+        let (status, _) = raw_http_get(port, "/callback?code=robado");
+        assert_eq!(status, 400);
+
+        // 3. state correcto pero sin code ni error.
+        let (status, _) = raw_http_get(port, "/callback?state=estado-valido");
+        assert_eq!(status, 400);
+
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(!waiter.is_finished(), "las peticiones espurias no deben terminar el flujo");
+
+        // 4. callback legítimo.
+        let (status, _) = raw_http_get(port, "/callback?state=estado-valido&code=codigo-real");
+        assert_eq!(status, 200);
+        assert_eq!(waiter.join().unwrap().unwrap(), "codigo-real");
+    }
+
+    #[test]
+    fn oauth_callback_with_valid_state_and_google_error_fails_with_escaped_page() {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let port = server.server_addr().to_ip().unwrap().port();
+        let waiter = std::thread::spawn(move || {
+            wait_for_oauth_callback(server, "estado-valido", Duration::from_secs(20))
+        });
+        let (status, body) = raw_http_get(port, "/callback?state=estado-valido&error=%3Cb%3Eaccess_denied%3C/b%3E");
+        assert_eq!(status, 400);
+        assert!(!body.contains("<b>access_denied</b>"));
+        let err = waiter.join().unwrap().unwrap_err();
+        assert!(err.contains("denegó"));
     }
 }

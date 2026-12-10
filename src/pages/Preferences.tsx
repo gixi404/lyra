@@ -61,7 +61,7 @@ import {
 import { logger } from "../utils/logger.ts";
 import { compareVersions } from "../utils/updaterVersion.ts";
 
-const CHANGELOG_VERSION = "2.1.2";
+const CHANGELOG_VERSION = "2.1.3";
 
 const fontsOptions: Options[] = [
   { value: "font-duo", label: "iA Writer Duo" },

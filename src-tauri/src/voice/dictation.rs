@@ -265,6 +265,27 @@ fn f32_to_i16(sample: f32) -> i16 {
     }
 }
 
+/// Tiempo máximo que `stop()` espera a que el worker libere el stream `cpal` y Vosk.
+/// Si el driver de audio se cuelga (p. ej. WASAPI), el hilo llamante (evento de ventana) no se bloquea:
+/// el worker queda desacoplado con `stop_flag` activo y libera sus recursos cuando el driver responda.
+pub const STOP_JOIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Espera a `handle` hasta `timeout`. Devuelve `true` si el hilo terminó a tiempo.
+/// Si vence, el `join` continúa en un hilo auxiliar para no filtrar el `JoinHandle`.
+fn join_with_timeout(handle: JoinHandle<()>, timeout: Duration) -> bool {
+    let (done_tx, done_rx) = mpsc::sync_channel::<()>(1);
+    let spawned = thread::Builder::new()
+        .name("lyra-voice-join".to_string())
+        .spawn(move || {
+            let _ = handle.join();
+            let _ = done_tx.send(());
+        });
+    match spawned {
+        Ok(_) => done_rx.recv_timeout(timeout).is_ok(),
+        Err(_) => false,
+    }
+}
+
 /// Sesión activa de dictado.
 struct ActiveSession {
     lang: VoiceLang,
@@ -326,15 +347,15 @@ impl DictationManager {
 
     /// Detiene la sesión activa si existe.
     pub fn stop(&self) -> Result<(), String> {
-        self.stop_internal(None)
+        self.stop_internal(None, STOP_JOIN_TIMEOUT)
     }
 
     /// Detiene la sesión activa solo si está usando `lang`.
     pub fn stop_if_lang(&self, lang: VoiceLang) -> Result<(), String> {
-        self.stop_internal(Some(lang))
+        self.stop_internal(Some(lang), STOP_JOIN_TIMEOUT)
     }
 
-    fn stop_internal(&self, filter_lang: Option<VoiceLang>) -> Result<(), String> {
+    fn stop_internal(&self, filter_lang: Option<VoiceLang>, join_timeout: Duration) -> Result<(), String> {
         let session = {
             let mut guard = self
                 .active
@@ -350,7 +371,9 @@ impl DictationManager {
         if let Some(mut s) = session {
             s.stop_flag.store(true, Ordering::SeqCst);
             if let Some(handle) = s.worker.take() {
-                let _ = handle.join();
+                if !join_with_timeout(handle, join_timeout) {
+                    log::warn!("[Voice] El worker de dictado no respondió en {join_timeout:?}; se libera en segundo plano.");
+                }
             }
         }
         Ok(())
@@ -852,5 +875,37 @@ mod tests {
             sink.snapshot(),
             vec!["state:error:es:model_load_error".to_string()]
         );
+    }
+
+    #[test]
+    fn stop_returns_promptly_when_worker_is_slow_and_releases_it_later() {
+        let manager = DictationManager::default();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let (finished_tx, finished_rx) = mpsc::sync_channel::<()>(1);
+        // Simula un driver de audio colgado: el worker ignora `stop_flag` hasta que se le libera.
+        let handle = thread::spawn(move || {
+            let _ = release_rx.recv();
+            let _ = finished_tx.send(());
+        });
+        {
+            let mut guard = manager.active.lock().unwrap();
+            *guard = Some(ActiveSession {
+                lang: VoiceLang::Es,
+                stop_flag: Arc::clone(&stop_flag),
+                worker: Some(handle),
+            });
+        }
+
+        let started = std::time::Instant::now();
+        manager.stop_internal(None, Duration::from_millis(100)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(1), "stop() no debe colgar al hilo llamante");
+        assert!(stop_flag.load(Ordering::SeqCst), "la señal de parada debe haberse enviado");
+        assert_eq!(manager.active_lang(), None, "la sesión debe quedar desregistrada");
+        assert!(finished_rx.try_recv().is_err(), "el worker sigue colgado");
+
+        // Al responder el driver, el worker termina y sus recursos se liberan.
+        release_tx.send(()).unwrap();
+        finished_rx.recv_timeout(Duration::from_secs(2)).expect("el worker debe terminar al liberarse");
     }
 }

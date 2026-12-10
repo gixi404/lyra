@@ -84,12 +84,16 @@ test("switching to Manual persists the criterion and captured order without chan
   const windowMock = {
     localStorage: local.storage,
     __TAURI_INTERNALS__: {
-      invoke: async (command: string, args: { path?: string; paths?: string[] } | Uint8Array) => {
+      invoke: async (command: string, args: { path?: string; paths?: string[] } | Uint8Array, options?: { headers?: Record<string, string> }) => {
         if (command === "plugin:path|join") return (args as { paths: string[] }).paths.join("/");
         if (command === "plugin:fs|exists") return false;
         if (command === "plugin:fs|mkdir") return undefined;
         if (command === "plugin:fs|write_text_file") {
-          disk.value = new TextDecoder().decode(args as Uint8Array);
+          // Solo el archivo principal de preferencias del workspace; el guardado también escribe
+          // preferencias globales, copias .bak y el respaldo sanitizado.
+          if (decodeURIComponent(options?.headers?.path ?? "").endsWith("/.preferences.json")) {
+            disk.value = new TextDecoder().decode(args as Uint8Array);
+          }
           return undefined;
         }
         throw new Error(`unexpected IPC ${command}`);

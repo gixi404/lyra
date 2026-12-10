@@ -77,7 +77,7 @@ jobs:
           cache: 'pnpm'
 
       - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy
 
@@ -122,6 +122,59 @@ jobs:
             echo "::error::Repository secrets GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET must be configured for official release builds!"
             exit 1
           fi
+
+      - name: Build Tauri bundles
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+          NO_STRIP: ${{ matrix.platform == 'ubuntu-22.04' && '1' || '0' }}
+          RUST_MIN_STACK: 67108864
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+        run: pnpm run tauri build ${{ matrix.args }}
+
+      - name: Verify libvosk.so in Linux bundles
+        if: matrix.platform == 'ubuntu-22.04'
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s src-tauri/native/linux/libvosk.so
+          for deb in src-tauri/target/release/bundle/deb/*.deb; do
+            echo "Checking $deb"
+            dpkg -c "$deb" | grep -q 'libvosk\.so'
+          done
+          for rpm_pkg in src-tauri/target/release/bundle/rpm/*.rpm; do
+            echo "Checking $rpm_pkg"
+            rpm -qlp "$rpm_pkg" | grep -q 'libvosk\.so'
+          done
+          appimage_found=$(find src-tauri/target/release/bundle/appimage -name 'libvosk.so' | wc -l)
+          if [ "$appimage_found" -eq 0 ]; then
+            for appimg in src-tauri/target/release/bundle/appimage/*.AppImage; do
+              echo "Extracting $appimg to verify libvosk.so"
+              tmpdir=$(mktemp -d)
+              (cd "$tmpdir" && "$OLDPWD/$appimg" --appimage-extract >/dev/null 2>&1 || true)
+              find "$tmpdir/squashfs-root" -name 'libvosk.so' | grep -q 'libvosk\.so'
+              rm -rf "$tmpdir"
+            done
+          fi
+
+      - name: Verify libvosk.dll in Windows bundles
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not (Test-Path 'src-tauri/native/windows/libvosk.dll' -PathType Leaf)) {
+            throw 'Missing src-tauri/native/windows/libvosk.dll'
+          }
+          if (-not (Test-Path 'src-tauri/target/release/libvosk.dll' -PathType Leaf)) {
+            throw 'Missing src-tauri/target/release/libvosk.dll'
+          }
+          $msi = Get-ChildItem -Path 'src-tauri/target/release/bundle/msi' -Filter '*.msi' -ErrorAction Stop
+          $exe = Get-ChildItem -Path 'src-tauri/target/release/bundle/nsis' -Filter '*.exe' -ErrorAction Stop
+          if ($msi.Count -eq 0 -or $exe.Count -eq 0) {
+            throw 'Expected .msi and .exe installers in target/release/bundle'
+          }
 
       - name: Build and Release with Tauri
         uses: tauri-apps/tauri-action@v0

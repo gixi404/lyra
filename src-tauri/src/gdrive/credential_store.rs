@@ -11,6 +11,13 @@ pub trait CredentialStore {
     fn probe(&self) -> Result<(), String>;
 }
 
+/// Almacén seguro nativo de credenciales OAuth de Google Drive.
+///
+/// Soportado oficialmente en **Windows** (`windows-native`, Credential Manager) y
+/// **Linux** (`sync-secret-service`, Secret Service / libsecret). En **macOS**
+/// (y otras plataformas fuera de release) falla de forma explícita porque las
+/// builds oficiales y la feature `apple-native` de `keyring` no están habilitadas
+/// en `Cargo.toml`.
 pub struct SystemCredentialStore;
 
 #[cfg(test)]

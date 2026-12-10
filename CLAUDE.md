@@ -10,21 +10,22 @@ Lyra is a focused writing application built with Tauri v2, React 18, TypeScript,
 
 **Development:**
 ```bash
-cd lyra && pnpm run dev
+pnpm run dev            # Vite dev server (port 1420)
+pnpm run tauri dev      # Tauri dev mode (use LYRA_START_MINIMIZED=1 for automated tests)
 ```
-Starts both the Vite dev server (port 1420) and Tauri dev mode.
 
-**Type checking:**
+**Validation & Tests:**
 ```bash
-cd lyra && pnpm run build
+pnpm check              # ESLint (--max-warnings 0), TypeScript (tsc), and Rust Clippy (-D warnings)
+pnpm test               # Node.js test suite (tests/*.test.ts)
+cargo test --manifest-path src-tauri/Cargo.toml
+pnpm run build          # Production web bundle
 ```
-IMPORTANT: This is the ONLY way to type-check TypeScript in this environment. Do NOT use `tsc` or `npx tsc` directly.
 
 **Production build:**
 ```bash
-cd lyra && pnpm run tauri build
+pnpm run tauri build    # Builds DEB/RPM/AppImage (Linux) and MSI/NSIS EXE (Windows)
 ```
-Creates installers/bundles for the target platform.
 
 **Automated Release & Auto-Update:**
 ```bash
@@ -42,44 +43,50 @@ pnpm newversion 2.0.5   # Specific version
 - `configStore.ts`: UI configuration (paper menu, spellcheck, header visibility, theme ticks)
 - `fileStore.ts`: File management (file list, selected file, edit state)
 - `searchStore.ts`: Search, sort and filter functionality
+- `syncStore.ts`: Silent Google Drive backup state, 2 min debounce / 10 min cap, and 5 s `onCloseRequested` flush (`performCloseFlush`)
 - `toastStore.ts`: In-app notification toast alerts
 
 **Core Hooks:**
-- `useFile.ts`: File operations via Tauri APIs (CRUD operations on `.txt` and `.md` files)
+- `useFile.ts`: File operations via Tauri APIs (CRUD operations across 25 supported plain-text/code formats)
 - `useStorage.ts`: LocalStorage wrapper for user preferences and reactivity
-- `usePreferences.ts`: Manages theme, font, alignment, and display settings
+- `usePreferences.ts`: Manages theme, font, alignment, spellcheck, and display settings
+- `useSpellcheck.ts`: Offline spellchecking integration with LRU `suggestionCache.ts`
+- `useVoiceDictation.ts`: Offline streaming voice dictation (`es`/`en`) and model download lifecycle
 
 **Pages:**
-- `List.tsx`: File list view with search, sort, and modal actions
+- `List.tsx`: File list view with search, sort, folder explorer, and modal actions
 - `FileContent.tsx`: Plain text editor view with auto-save, FIFO write queue, and draft recovery
-- `Preferences.tsx`: Settings (theme, font, alignment, paragraph focus, open documents folder)
+- `Preferences.tsx`: Settings (theme, font, alignment, paragraph focus, Drive backup, voice models, changelog)
 
 **Key Components:**
-- `TinyEditor.tsx`: Controlled textarea editor component with Zen-mode auto-hide, search/replace, and caret scrolling
+- `TinyEditor.tsx`: Controlled textarea editor component with Zen-mode auto-hide, search/replace, spellcheck popover, voice live insertion, and caret scrolling
+- `EditorToolsPopover.tsx`: Unified top-right popover for Markdown preview and offline voice dictation (`Ctrl+M`)
+- `DriveBackupSection.tsx` / `DriveConnectionModal.tsx`: Minimal Google Drive backup connection UI
+- `VoiceModelsSection.tsx`: Per-language (`es`/`en`) Vosk model management in Preferences
 - `EditorDebugHUD.tsx`: Floating on-screen diagnostic HUD for inspecting events, selection, and paragraph focus transitions (commented out by default in `TinyEditor.tsx`)
 - `SearchReplaceModal.tsx`: In-editor search and replace modal with case-sensitivity matching
-- `ModalInfo.tsx`: Document statistics modal (word count, reading time, characters, dates)
-- `ModalSort.tsx`: File sorting options modal
+- `ContextMenu.tsx` / `InfoModal.tsx` / `MoveItemDialog.tsx`: Shared portal-rendered menus and modals for files and folders
 
 **Key Utilities:**
 - `updater.ts`: Handles automatic background and manual update checks via `@tauri-apps/plugin-updater` and `@tauri-apps/plugin-process`.
 - `editorDebug.ts`: High-resolution telemetry logger (`editorDebug`), attaches to `window.__lyraDebug` and exports logs to `~/Documents/lyra/editor_debug.log`
-- `helpers.ts`: File validation, reserved names protection, theme management, main folder initialization
+- `persistentPreferences.ts`: Disk persistence with `.bak` recovery and sanitized `.lyra_preferences.json` backup export (`PERSISTENT_KEYS` excludes tokens, machine paths, and local markers)
+- `helpers.ts` / `noteName.ts`: File validation, 25 supported plain-text extensions, reserved names protection, theme management, main folder initialization
 - `consts.ts`: Application constants (pages, themes, text sizes, base directory)
-- `dictionary.ts`: Bilingual translations (ES/EN)
+- `src/i18n/es.ts`, `src/i18n/en.ts`: Bilingual translations (ES/EN)
 
 ### Backend (Tauri)
 
-**Rust Configuration:**
-- Minimal Tauri setup with scoped filesystem access
-- Enabled features: window management, file operations (read/write/rename/delete), shell open
-- File scope: `$DOCUMENT/**/**` (access only to Documents folder)
-- No custom Rust commands; uses built-in Tauri APIs only
+**Rust Modules (`src-tauri/src/`):**
+- `gdrive/` (`auth.rs`, `credential_store.rs`, `client.rs`, `scanner.rs`, `backup.rs`, `restore.rs`, `sync.rs`, `journal.rs`, `mod.rs`): OAuth 2.0 PKCE + OIDC verification, native keyring storage (Windows/Linux), WAL crash recovery, and anti-data-loss Google Drive sync.
+- `voice/` (`mod.rs`, `models.rs`, `dictation.rs`): Offline streaming dictation via `cpal` + `vosk` (`libvosk`), SHA-256 verified per-language model downloads with zip-slip protection, and non-blocking `STOP_JOIN_TIMEOUT` shutdown.
+- `spellcheck.rs`, `folders.rs`, `importer.rs`, `default_app.rs`, `native_updater.rs`, `pdf_export.rs`, `workspace.rs`, `drafts.rs`, `local_identity.rs`.
+- **Capabilities (`src-tauri/capabilities/migrated.json`)**: Scoped to `$DOCUMENT/lyra/**` with explicit `fs:scope deny` rules protecting internal `.gdrive_*` / `.lyra_*` manifests and journals from the webview, plus `core:window:allow-destroy` for close flush.
 
 **File Storage:**
 - Base directory: User's Documents folder
 - Main folder: `Documents/lyra/`
-- File format: Plain text `.txt` files
+- File formats: 25 plain-text and code extensions (`.txt`, `.md`, `.json`, `.yaml`, `.ts`, `.py`, `.rs`, etc.; `.txt` and `.md` hide their suffix in the list view)
 - Auto-creates welcome file on first run (language-dependent)
 
 ### Routing
@@ -155,8 +162,8 @@ notification("success", "Message"); // or "error"
 - React plugin with automatic JSX transform
 
 **Tauri Bundle:**
-- Target: MSI installer (Windows)
-- Spanish language for installer
+- Targets: `.AppImage`, `.deb`, `.rpm` (Linux) and `.msi` / `.exe` (Windows), bundling `resources/dictionaries/*` and native `libvosk` (`libvosk.so` / `libvosk.dll`)
+- Spanish language for Windows installers
 - Custom dialog/banner images in `src-tauri/assets/`
 - Includes silent webview installation
 

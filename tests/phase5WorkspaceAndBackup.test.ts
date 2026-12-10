@@ -12,7 +12,7 @@ import {
   reloadWorkspacePreferences,
   savePersistentPreferencesNow,
 } from "../src/utils/persistentPreferences.ts";
-import { AUTO_BACKUP_DEBOUNCE_MS, useSyncStore } from "../src/store/syncStore.ts";
+import { AUTO_BACKUP_DEBOUNCE_MS, AUTO_BACKUP_MAX_WAIT_MS, CLOSE_FLUSH_TIMEOUT_MS, useSyncStore } from "../src/store/syncStore.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../src/utils/gdriveRemote.ts";
 import { registerEditorSession } from "../src/utils/editorPersistence.ts";
 import type { EditorSyncCoordinator } from "../src/utils/editorSyncCoordinator.ts";
@@ -183,11 +183,13 @@ test("Phase 5: runWorkspaceTransition flushes editor, updates workspace epoch an
   }
 });
 
-test("Phase 5: 20s auto-backup debounce constant, no focus sync trigger, and kill-switch stays false", () => {
-  assert.equal(GDRIVE_REMOTE_SYNC_ENABLED, false);
-  assert.equal(AUTO_BACKUP_DEBOUNCE_MS, 20_000);
+test("Phase 5: 2 min auto-backup debounce, 10 min cap, 5 s close flush, no focus sync trigger", () => {
+  assert.equal(GDRIVE_REMOTE_SYNC_ENABLED, true);
+  assert.equal(AUTO_BACKUP_DEBOUNCE_MS, 120_000);
+  assert.equal(AUTO_BACKUP_MAX_WAIT_MS, 600_000);
+  assert.equal(CLOSE_FLUSH_TIMEOUT_MS, 5_000);
 
-  // Calling scheduleAutoBackup / cancelAutoBackup while kill-switch is false must be a no-op
+  // Sin conexión a Drive el planificador no debe dejar temporizadores vivos.
   useSyncStore.getState().scheduleAutoBackup();
   useSyncStore.getState().cancelAutoBackup();
 

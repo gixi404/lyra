@@ -41,14 +41,20 @@ test("AUD2-009 restores sort from preferences IPC before search store hydration"
       removeItem: (key: string) => { local.delete(key); },
     },
     __TAURI_INTERNALS__: {
-      invoke: async (command: string, args: { path?: string; paths?: string[] } | Uint8Array) => {
+      invoke: async (command: string, args: { path?: string; paths?: string[] } | Uint8Array, options?: { headers?: Record<string, string> }) => {
         commands.push(command);
         if (command === "workspace_get_active") return { workspaceId: "local", workspaceRel: "lyra/workspaces/local", accountSub: null, epoch: 1 };
         if (command === "plugin:path|join") return (args as { paths: string[] }).paths?.join("/");
         if (command === "plugin:fs|exists") return (args as { path: string }).path === "lyra/workspaces/local/.preferences.json";
         if (command === "plugin:fs|read_text_file") return new TextEncoder().encode(disk);
         if (command === "plugin:fs|mkdir") return undefined;
-        if (command === "plugin:fs|write_text_file") { disk = new TextDecoder().decode(args as Uint8Array); return undefined; }
+        if (command === "plugin:fs|write_text_file") {
+          // Solo el archivo principal del workspace (el guardado escribe también globales, .bak y respaldo sanitizado).
+          if (decodeURIComponent(options?.headers?.path ?? "") === "lyra/workspaces/local/.preferences.json") {
+            disk = new TextDecoder().decode(args as Uint8Array);
+          }
+          return undefined;
+        }
         throw new Error(`unexpected IPC ${command}`);
       },
     },

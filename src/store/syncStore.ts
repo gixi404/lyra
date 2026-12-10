@@ -118,6 +118,73 @@ export const AUTO_BACKUP_DEBOUNCE_MS = 120_000;
 export const AUTO_BACKUP_MAX_WAIT_MS = 600_000;
 export const CLOSE_FLUSH_TIMEOUT_MS = 5_000;
 
+/**
+ * Marcador local (por equipo, fuera de PERSISTENT_KEYS: nunca se respalda en Drive) que indica
+ * que hay cambios sin respaldar. Sobrevive a cierres interrumpidos y fuerza un respaldo al arrancar.
+ */
+export const PENDING_BACKUP_MARKER_KEY = "lyra_drive_backup_pending";
+
+export function readPendingBackupMarker(): boolean {
+  try {
+    return typeof window !== "undefined" && window.localStorage?.getItem(PENDING_BACKUP_MARKER_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function writePendingBackupMarker(pending: boolean): void {
+  try {
+    if (typeof window === "undefined" || !window.localStorage) return;
+    if (pending) window.localStorage.setItem(PENDING_BACKUP_MARKER_KEY, "1");
+    else window.localStorage.removeItem(PENDING_BACKUP_MARKER_KEY);
+  } catch {
+    // Sin almacenamiento disponible: el respaldo seguirá dependiendo del escaneo de arranque.
+  }
+}
+
+/** Se incrementa con cada cambio local; permite saber si llegaron cambios durante un respaldo. */
+let dirtyRevision = 0;
+
+export type CloseFlushOutcome = "done" | "timeout";
+
+/**
+ * Ejecuta el vaciado de cierre bajo un único límite de tiempo. Al vencer, señala la cancelación
+ * (AbortSignal) al trabajo en curso, pide al backend cancelar el ciclo y deja el marcador pendiente
+ * para que el siguiente arranque fuerce un respaldo inmediato.
+ */
+export async function performCloseFlush(options: {
+  work: (signal: AbortSignal) => Promise<void>;
+  cancelBackend: () => Promise<void>;
+  timeoutMs?: number;
+  cancelGraceMs?: number;
+}): Promise<CloseFlushOutcome> {
+  const controller = new AbortController();
+  const timeoutMs = options.timeoutMs ?? CLOSE_FLUSH_TIMEOUT_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const timeout = new Promise<"timeout">(resolve => {
+    timer = setTimeout(() => resolve("timeout"), timeoutMs);
+  });
+  const work = options
+    .work(controller.signal)
+    .then((): CloseFlushOutcome => "done")
+    .catch((): CloseFlushOutcome => "done");
+  const outcome = await Promise.race([work, timeout]);
+  if (timer !== null) clearTimeout(timer);
+  if (outcome === "timeout") {
+    controller.abort();
+    writePendingBackupMarker(true);
+    let graceTimer: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      options.cancelBackend().catch(() => undefined),
+      new Promise<void>(resolve => {
+        graceTimer = setTimeout(resolve, options.cancelGraceMs ?? 1_000);
+      }),
+    ]);
+    if (graceTimer !== null) clearTimeout(graceTimer);
+  }
+  return outcome;
+}
+
 export interface SyncStoreState {
   isConnected: boolean;
   isSyncing: boolean;
@@ -153,7 +220,7 @@ export interface SyncStoreState {
   syncNow: (silent?: boolean, force?: boolean, reason?: "background" | "authorization" | "snapshot_restore" | "snapshot_use_local" | "initial_merge_backup") => Promise<void>;
   scheduleAutoBackup: (onSyncStart?: () => void) => void;
   cancelAutoBackup: () => void;
-  flushBackupOnClose: () => Promise<void>;
+  flushBackupOnClose: (signal?: AbortSignal) => Promise<void>;
   resumePendingBackupIfOnline: () => void;
   setAutoBackupEnabled: (enabled: boolean) => void;
   resolvePreferencesDecision: (choice: "apply_remote" | "keep_local") => Promise<void>;
@@ -353,17 +420,24 @@ export async function initCloseFlushListener(): Promise<() => void> {
     event.preventDefault();
     isClosing = true;
     try {
-      await Promise.race([
-        (async () => {
+      await performCloseFlush({
+        work: async signal => {
           if (preSyncHandler) {
             await preSyncHandler();
           }
-          await state.flushBackupOnClose();
-        })(),
-        new Promise<void>(resolve => setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS)),
-      ]);
+          await state.flushBackupOnClose(signal);
+        },
+        cancelBackend: async () => {
+          await invoke("gdrive_cancel_sync");
+        },
+      });
     } finally {
-      await appWindow.destroy();
+      try {
+        await appWindow.destroy();
+      } catch (err) {
+        isClosing = false;
+        logger.warn("No se pudo destruir la ventana tras el vaciado de cierre:", err);
+      }
     }
   });
   unlistenCloseRequested = unlisten;
@@ -378,6 +452,25 @@ if (typeof window !== "undefined" && GDRIVE_REMOTE_SYNC_ENABLED) {
   void initCloseFlushListener().catch(error => logger.warn("Google Drive close flush listener unavailable", error));
   window.addEventListener("online", () => {
     useSyncStore.getState().resumePendingBackupIfOnline();
+  });
+}
+
+function waitForSyncIdle(signal?: AbortSignal): Promise<void> {
+  return new Promise<void>(resolve => {
+    if (!useSyncStore.getState().isSyncing || signal?.aborted) {
+      resolve();
+      return;
+    }
+    let unsubscribe: (() => void) | null = null;
+    const finish = () => {
+      unsubscribe?.();
+      signal?.removeEventListener("abort", finish);
+      resolve();
+    };
+    unsubscribe = useSyncStore.subscribe(state => {
+      if (!state.isSyncing) finish();
+    });
+    signal?.addEventListener("abort", finish, { once: true });
   });
 }
 
@@ -405,7 +498,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   persistentNotifications: [],
   pendingAccountTransition: false,
   pendingPreferencesDecision: null,
-  dirty: false,
+  dirty: readPendingBackupMarker(),
 
   fetchStatus: async () => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) {
@@ -459,6 +552,11 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       if (status.is_connected) {
         void get().refreshPendingAuthorization();
         void get().checkManageableNotes();
+        // Un cierre interrumpido dejó cambios sin respaldar: forzar el respaldo inmediato.
+        if (readPendingBackupMarker()) {
+          set({ dirty: true });
+          get().resumePendingBackupIfOnline();
+        }
       } else {
         set({ hasManageableNotes: false });
       }
@@ -725,6 +823,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
         await exportSanitizedPreferencesToWorkspace();
       }
       // trace log removed
+      const dirtyRevisionAtStart = dirtyRevision;
       const res = await invoke<SyncResultPayload>("gdrive_sync_now", { reason, requestId: visibleRequestId });
       if (res.sync_id === "queued") {
         backendQueued = true;
@@ -733,6 +832,11 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       // durationMs trace removed
 
       const hasErrors = res.errors && res.errors.length > 0;
+      // Solo un respaldo exitoso y sin cambios nuevos durante su ejecución limpia el estado pendiente.
+      if (!hasErrors && dirtyRevision === dirtyRevisionAtStart) {
+        writePendingBackupMarker(false);
+        set({ dirty: false });
+      }
       set(state => ({
         isSyncing: false,
         lastSyncTimestamp: Date.now(),
@@ -947,6 +1051,8 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   scheduleAutoBackup: (onSyncStart?: () => void) => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     if (!get().isConnected || !get().autoBackupEnabled) return;
+    dirtyRevision += 1;
+    writePendingBackupMarker(true);
     set({ dirty: true });
 
     if (typeof navigator !== "undefined" && !navigator.onLine) {
@@ -963,7 +1069,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
       const current = get();
       if (!current.isConnected || !current.autoBackupEnabled || !current.dirty) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
-      set({ dirty: false });
       onSyncStart?.();
       void current.syncNow(true);
     };
@@ -989,17 +1094,18 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     }
   },
 
-  flushBackupOnClose: async () => {
+  flushBackupOnClose: async (signal?: AbortSignal) => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const current = get();
     if (!current.isConnected || !current.dirty) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     current.cancelAutoBackup();
-    set({ dirty: false });
-    await Promise.race([
-      current.syncNow(true, true),
-      new Promise<void>(resolve => setTimeout(resolve, CLOSE_FLUSH_TIMEOUT_MS)),
-    ]);
+    // El marcador persiste hasta que un respaldo termine con éxito (ver syncNow).
+    writePendingBackupMarker(true);
+    // Si ya hay un respaldo en curso, esperar a que termine antes de lanzar el último.
+    await waitForSyncIdle(signal);
+    if (signal?.aborted) return;
+    await get().syncNow(true, true);
   },
 
   resumePendingBackupIfOnline: () => {
@@ -1008,7 +1114,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     if (!current.isConnected || !current.dirty) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
     current.cancelAutoBackup();
-    set({ dirty: false });
     void current.syncNow(true, true);
   },
 
