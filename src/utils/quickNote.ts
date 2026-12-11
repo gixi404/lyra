@@ -114,3 +114,27 @@ export function generateQuickNoteFileName(
 ): string {
   return generateQuickNoteNames(content, existingFiles, options).physicalFileName;
 }
+
+export interface OpenMainFromQuickNoteDeps {
+  content: string;
+  saveQuickNote: () => Promise<void>;
+  openMainWindow: () => Promise<void>;
+}
+
+/**
+ * Coordina la apertura de la ventana principal desde Quick Note:
+ * si hay contenido sin guardar, lo persiste primero; si está vacío,
+ * abre directamente la ventana principal sin crear archivos vacíos.
+ */
+export async function openMainFromQuickNoteFlow({
+  content,
+  saveQuickNote,
+  openMainWindow,
+}: OpenMainFromQuickNoteDeps): Promise<{ saved: boolean }> {
+  const hasUnsavedContent = content.trim().length > 0;
+  if (hasUnsavedContent) {
+    await saveQuickNote();
+  }
+  await openMainWindow();
+  return { saved: hasUnsavedContent };
+}

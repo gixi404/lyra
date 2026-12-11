@@ -24,12 +24,14 @@ pub struct VoiceState {
 
 impl VoiceState {
     pub fn new(app_data_dir: Option<PathBuf>) -> Self {
-        // Limpia residuos de descargas/instalaciones interrumpidas antes de aceptar nuevas operaciones.
-        if let Some(dir) = app_data_dir.as_deref() {
-            let removed = models::sweep_orphan_temp_entries(&models::models_root_dir(dir));
-            if removed > 0 {
-                log::info!("[Voice] Se limpiaron {removed} temporales huérfanos de modelos de voz.");
-            }
+        // Limpia residuos de descargas/instalaciones interrumpidas en segundo plano para no bloquear el arranque.
+        if let Some(dir) = app_data_dir.clone() {
+            std::thread::spawn(move || {
+                let removed = models::sweep_orphan_temp_entries(&models::models_root_dir(&dir));
+                if removed > 0 {
+                    log::info!("[Voice] Se limpiaron {removed} temporales huérfanos de modelos de voz.");
+                }
+            });
         }
         Self {
             app_data_dir,

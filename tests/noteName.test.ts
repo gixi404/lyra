@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { ensureNoteExtension, hasSupportedNoteExtension, noteLabel, noteSuccessMessage, noteTitle } from "../src/utils/noteName.ts";
+import { ensureNoteExtension, hasSupportedNoteExtension, isReservedWindowsFileName, noteLabel, noteSuccessMessage, noteTitle } from "../src/utils/noteName.ts";
 
 test("note titles remove only the final supported extension", () => {
   assert.equal(noteTitle("ideas.md"), "ideas");
@@ -47,4 +47,13 @@ test("no se agregan extensiones duplicadas", () => {
   assert.equal(ensureNoteExtension("nota.txt"), "nota.txt");
   assert.equal(ensureNoteExtension("nota.md"), "nota.md");
   assert.equal(ensureNoteExtension("nota.TXT"), "nota.TXT");
+});
+
+test("detecta nombres reservados de Windows incluso con subcarpetas o extensiones múltiples", () => {
+  assert.equal(isReservedWindowsFileName("CON"), true);
+  assert.equal(isReservedWindowsFileName("prn.txt"), true);
+  assert.equal(isReservedWindowsFileName("COM1.prod.json"), true);
+  assert.equal(isReservedWindowsFileName("Proyectos/nul.md"), true);
+  assert.equal(isReservedWindowsFileName("Proyectos\\LPT9.txt"), true);
+  assert.equal(isReservedWindowsFileName("config.prod.json"), false);
 });

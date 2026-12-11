@@ -15,6 +15,7 @@ mod local_identity;
 mod native_updater;
 mod pdf_export;
 mod quick_note_shortcut;
+mod search;
 mod spellcheck;
 #[cfg(lyra_voice)]
 mod voice;
@@ -1253,6 +1254,17 @@ fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn open_main_from_quick_note(app: tauri::AppHandle) -> Result<(), String> {
+    if let Some(qn) = app.get_webview_window("quick-note") {
+        let _ = qn.hide();
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        reveal_main_window(&window, true);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn is_start_minimized() -> bool {
     start_minimized()
 }
@@ -1404,9 +1416,12 @@ async fn create_internal_welcome(
 ) -> Result<bool, String> {
     use sha2::{Digest, Sha256};
     const NAME: &str = "¡Bienvenid@ a Lyra!.txt";
-    const ORIGINAL_SHA256: &str = "abacc64832e3b1767687bc2bca1070b0413119090b229c70c7e8c162f6a76fa5";
+    const ORIGINAL_SHA256_ES: &str = "b1885adf1808adeee2300da5cd101be7d559f9b49fe9d0a6c734444cd04c34c1";
+    const ORIGINAL_SHA256_EN: &str = "a4d1602af72ac9c2442c51d906590dd5824345685a6fe4e297dc16b0e180cda7";
     let digest = format!("{:x}", Sha256::digest(content.as_bytes()));
-    if digest != ORIGINAL_SHA256 { return Err("Invalid welcome content".into()); }
+    if digest != ORIGINAL_SHA256_ES && digest != ORIGINAL_SHA256_EN {
+        return Err("Invalid welcome content".into());
+    }
     let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
     let _tree_guard = workspace::tree_mutation_gate().read().await;
     let lyra_dir = ws.workspace_dir.clone();
@@ -1839,15 +1854,18 @@ fn main() {
             quick_note_shortcut::register_quick_note_shortcut(app.handle(), &shortcut_state);
             app.manage(shortcut_state);
 
-            if should_enable_system_tray() {
-                let tray_handle = app.handle().clone();
-                let _ = app.handle().run_on_main_thread(move || {
-                    if let Err(_err) = build_system_tray(&tray_handle) {
-                        #[cfg(debug_assertions)]
-                        eprintln!("[Tray] No se pudo inicializar el ícono de bandeja: {_err}");
-                    }
-                });
-            }
+            let tray_handle = app.handle().clone();
+            std::thread::spawn(move || {
+                if should_enable_system_tray() {
+                    let handle_for_main = tray_handle.clone();
+                    let _ = tray_handle.run_on_main_thread(move || {
+                        if let Err(_err) = build_system_tray(&handle_for_main) {
+                            #[cfg(debug_assertions)]
+                            eprintln!("[Tray] No se pudo inicializar el ícono de bandeja: {_err}");
+                        }
+                    });
+                }
+            });
 
             if has_quick_note_arg(std::env::args()) {
                 reveal_quick_note_window(app.handle());
@@ -1896,6 +1914,7 @@ fn main() {
             get_default_app_status,
             get_platform_os,
             show_main_window,
+            open_main_from_quick_note,
             is_app_exit_requested,
             is_start_minimized,
             is_debug_build,
@@ -1949,6 +1968,7 @@ fn main() {
             apply_native_update,
             create_internal_welcome,
             check_and_drain_recovered_notes,
+            search::search_workspace_notes,
             pdf_export::export_markdown_pdf,
             spellcheck::check_text,
             spellcheck::suggest_word,

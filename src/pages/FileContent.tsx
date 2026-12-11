@@ -560,6 +560,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
             onContentChange={handleContentChange}
             readOnly={updateInstallInProgress || draftRescueBlocked}
             initialCaretPos={selectedFile.initialCaretPos}
+            initialCaretEnd={selectedFile.initialCaretEnd}
           />
         </div>
       </Suspense>

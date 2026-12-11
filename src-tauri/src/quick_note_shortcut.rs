@@ -352,10 +352,7 @@ fn load_stored_shortcut_spec_at(path: Option<&Path>) -> ParsedShortcutSpec {
 
 fn save_stored_shortcut_at(path: Option<&Path>, canonical: &str) {
     if let Some(p) = path {
-        if let Some(parent) = p.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let _ = std::fs::write(p, canonical);
+        let _ = crate::workspace::write_file_atomic_durable(p, canonical.as_bytes());
     }
 }
 

@@ -161,6 +161,7 @@ function Preferences(): Component {
       { keys: "Ctrl + +", label: t("preferences.shortcuts.increaseFont") },
       { keys: "Ctrl + -", label: t("preferences.shortcuts.decreaseFont") },
       { keys: `/  ${t("preferences.shortcuts.or")}  Ctrl + F`, label: t("preferences.shortcuts.searchList") },
+      { keys: "Ctrl + Shift + F", label: t("preferences.shortcuts.globalSearch") },
       { keys: "Enter", label: t("preferences.shortcuts.openSingleMatch") },
       { keys: "Ctrl + M", label: t("preferences.shortcuts.voiceDictation") },
       {
@@ -180,6 +181,9 @@ function Preferences(): Component {
       t("preferences.defaultChangelog.item6"),
       t("preferences.defaultChangelog.item7"),
       t("preferences.defaultChangelog.item8"),
+      t("preferences.defaultChangelog.item9"),
+      t("preferences.defaultChangelog.item10"),
+      t("preferences.defaultChangelog.item11"),
     ],
     [currentVersion, setCurrentVersion] = useState<string>(packageJson.version),
     [checkingUpdate, setCheckingUpdate] = useState<boolean>(false),
@@ -944,11 +948,6 @@ function Preferences(): Component {
                       {!autostartDevRestricted && autostartEnabled ? t("common.enabled") : t("common.disabled")}
                     </button>
                   </div>
-                  {autostartDevRestricted && (
-                    <p className={twMerge("text-xs pl-8 sm:pl-10", isDay ? "text-neutral-500" : "text-zinc-400")}>
-                      {t("preferences.launchAtStartupDevOnly")}
-                    </p>
-                  )}
                 </div>
               </>
             )}

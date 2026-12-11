@@ -1,4 +1,4 @@
-import { BASE_DIRECTORY, INTRO_ES, MAIN_FOLDER, WELCOME_ES } from "./consts.ts";
+import { BASE_DIRECTORY, getIntroText, INTRO_EN, INTRO_ES, MAIN_FOLDER, WELCOME_ES } from "./consts.ts";
 import {
   exists as tauriExists,
   mkdir as tauriMkdir,
@@ -10,6 +10,7 @@ import { join } from "@tauri-apps/api/path";
 import { invoke } from "@tauri-apps/api/core";
 import { scheduleSavePersistentPreferences } from "./persistentPreferences.ts";
 import { fileStore } from "../store/fileStore.ts";
+import { configStore } from "../store/configStore.ts";
 import { getActiveWorkspaceEpoch, getActiveWorkspaceFolder } from "../store/workspaceStore.ts";
 import { setArchiveState } from "./archiveState.ts";
 import { hasSupportedNoteExtension } from "./noteName.ts";
@@ -107,7 +108,8 @@ export function isWelcomeFileName(fileName: string): boolean {
 
 export function isDefaultWelcomeContent(content: string): boolean {
   if (!content) return false;
-  return content.replace(/\r\n/g, "\n") === INTRO_ES;
+  const normalized = content.replace(/\r\n/g, "\n");
+  return normalized === INTRO_ES || normalized === INTRO_EN;
 }
 
 async function isInternalWelcome(name: string, content: string, fsOps: WelcomeFsOps): Promise<boolean> {
@@ -260,9 +262,10 @@ export async function ensureWelcomeFileState(
 
       // Crear el archivo de bienvenida
       const welcomePath = await resolveWelcomePath(baseFolder, WELCOME_FILE_NAME);
+      const introContent = getIntroText(configStore.getState().language);
       const created = fsOps === defaultFsOps && typeof window !== "undefined" && window.__TAURI_INTERNALS__
-        ? await invoke<boolean>("create_internal_welcome", { content: INTRO_ES, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() })
-        : await fsOps.writeTextFile(welcomePath, INTRO_ES, { createNew: true }).then(() => true);
+        ? await invoke<boolean>("create_internal_welcome", { content: introContent, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() })
+        : await fsOps.writeTextFile(welcomePath, introContent, { createNew: true }).then(() => true);
 
       // Asegurarse de que el nuevo archivo de bienvenida no esté en archivados
       if (localPaper.some(name => isWelcomeFileName(name))) {

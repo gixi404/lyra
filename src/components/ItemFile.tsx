@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { memo, useMemo } from "react";
 import MenuFile from "./MenuFile.tsx";
 import MenuPaperFile from "./MenuPaperFile.tsx";
 import useFile from "../hooks/useFile.ts";
@@ -105,7 +105,7 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
   );
 }
 
-export default ItemFile;
+export default memo(ItemFile);
 
 interface Props {
   fileName: string;

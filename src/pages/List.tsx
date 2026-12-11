@@ -490,7 +490,11 @@ function List(): Component {
     };
     const onFocusRefresh = () => void refresh();
     window.addEventListener("focus", onFocusRefresh);
-    const timer = window.setInterval(() => void refresh(), 60_000);
+    const timer = window.setInterval(() => {
+      if (typeof document === "undefined" || !document.hidden) {
+        void refresh();
+      }
+    }, 60_000);
     let unlistenQuickNote: (() => void) | undefined;
     void listen("lyra://quick-note-created", () => {
       configStore.getState().bumpPrefTick();

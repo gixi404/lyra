@@ -2,10 +2,11 @@ import { RouterProvider } from "react-router-dom";
 import { StrictMode, Suspense } from "react";
 import Toast from "./components/Toast.tsx";
 import DriveConnectionModal from "./components/DriveConnectionModal.tsx";
+import GlobalSearchModal from "./components/GlobalSearchModal.tsx";
 import "./styles.css";
 import { type Container, createRoot } from "react-dom/client";
 import { checkAndApplyUpdate, notifyIfJustUpdated } from "./utils/updater.ts";
-import { initStartupPreferences } from "./utils/persistentPreferences.ts";
+import { initStartupPreferences, scheduleSavePersistentPreferences } from "./utils/persistentPreferences.ts";
 import { initializeArchiveState } from "./utils/archiveState.ts";
 import { initRecoveryNotifier } from "./utils/recoveryNotifier.ts";
 import { useSyncStore } from "./store/syncStore.ts";
@@ -75,6 +76,7 @@ createRoot(root).render(
       <RouterProvider router={router} future={{ v7_startTransition: true }} />
     </Suspense>
     {!isQuickNoteWindow ? <Toast /> : null}
+    {!isQuickNoteWindow ? <GlobalSearchModal /> : null}
     {!isQuickNoteWindow && GDRIVE_REMOTE_SYNC_ENABLED ? <DriveConnectionModal /> : null}
   </StrictMode>
 );
@@ -141,6 +143,7 @@ if (!isQuickNoteWindow) {
   }
 
   void listen("lyra://quick-note-created", () => {
+    scheduleSavePersistentPreferences();
     if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const syncState = useSyncStore.getState();
     if (syncState.isConnected) {

@@ -404,7 +404,7 @@ export async function initExternalFileListener(): Promise<() => void> {
   }
 
   // Drenar archivos recibidos en arranque en frío tras montar la aplicación
-  setTimeout(async () => {
+  const drainTimer = setTimeout(async () => {
     try {
       const pending = await invoke<string[]>("get_pending_open_files");
       if (Array.isArray(pending) && pending.length > 0) {
@@ -416,6 +416,7 @@ export async function initExternalFileListener(): Promise<() => void> {
   }, 350);
 
   return () => {
+    clearTimeout(drainTimer);
     unlisten?.();
     isListenerInitialized = false;
   };

@@ -17,6 +17,7 @@ import {
   Plus as AddIcon,
   SlidersHorizontal,
   Search as SearchIcon,
+  TextSearch,
   X as ClearIcon,
 } from "lucide-react";
 import { type FormEvent, useEffect, useMemo, useRef, useState } from "react";
@@ -157,7 +158,7 @@ function Form(): Component {
 
       if (
         (e.key === "/" && !isInputActive) ||
-        ((e.ctrlKey || e.metaKey) && (e.key === "f" || e.key === "F"))
+        ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === "f" || e.key === "F"))
       ) {
         e.preventDefault();
         searchInputRef.current?.focus();
@@ -360,6 +361,20 @@ function Form(): Component {
 
           {/* Grupo de Iconos de Acción Derecha */}
           <div className="flex items-center gap-x-2 sm:gap-x-3 shrink-0">
+            <button
+              type="button"
+              onClick={() => window.dispatchEvent(new CustomEvent("lyra:open-global-search"))}
+              title={t("globalSearch.openButton")}
+              aria-label={t("globalSearch.openButton")}
+              className={`w-9 h-9 flex items-center justify-center transition-all duration-150 rounded-lg cursor-pointer active:scale-95 outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                isDay
+                  ? "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
+                  : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800/60"
+              }`}
+            >
+              <TextSearch size={18} strokeWidth={2} />
+            </button>
+
             <button
               type="button"
               onClick={() => setIsSortModalOpen(true)}

@@ -35,38 +35,52 @@ const TEXT_ALIGNS: AlignsText = {
 
 const WELCOME_ES: string = "¡Bienvenid@ a Lyra!.txt";
 
-const INTRO_ES: string = `Bienvenido a Lyra
+const INTRO_ES: string = `¡Bienvenid@ a Lyra!
 
-Lyra es un espacio de escritura minimalista y libre de distracciones, diseñado para ayudarte a concentrarte en tus ideas, historias, notas o diarios personales.
+Lyra es tu espacio minimalista para escribir, organizar ideas y mantener tus notas siempre a mano, sin distracciones ni configuraciones complejas.
 
-Todos tus documentos se guardan de forma segura y privada directamente en tu equipo (en la carpeta Documentos/lyra), funcionando 100% sin conexion y sin recopilar ningun dato.
+Primeros pasos y funciones principales:
 
-COMO FUNCIONA Y FUNCIONES PRINCIPALES
+• Notas rápidas (CTRL+ALT+N): captura una idea al instante en una ventana flotante sin tener que abrir Lyra. Puedes personalizar este atajo en Preferencias y activar el inicio automático con el equipo para tenerlo siempre disponible.
+• Búsqueda global (CTRL+SHIFT+F): encuentra cualquier palabra o frase en segundos dentro de todos tus archivos y salta directo a la línea exacta.
+• Enlaces entre notas: escribe doble corchete para conectar tus textos entre sí, por ejemplo: [[Mi próxima idea]].
+• Respaldo automático en Google Drive: conecta tu cuenta en Preferencias para mantener una copia de seguridad silenciosa y automática de tus notas en la nube.
+• Vista previa de Markdown: alterna con un clic entre la escritura limpia y la vista formateada de tus documentos .md.
+• Dictado por voz: escribe hablando directamente al micrófono cuando prefieras dictar tus ideas.
+• Archivos a tu medida: crea notas y documentos con la extensión que necesites (.md, .txt, .json, etc.), con corrección ortográfica integrada y tema día o noche.
 
-1. Escritura enfocada (Modo Zen):
-   Al empezar a escribir, la interfaz y las barras se atenuan suavemente para que solo veas tus palabras. Al pausar o mover el raton, todo reaparece de forma fluida.
+Consejo rápido:
+Puedes cambiar la carpeta donde se guardan tus notas, ajustar el tema o revisar todos los atajos de teclado desde el menú de Preferencias.
 
-2. Atajos de teclado utiles:
-   - Ctrl + F : Abre el buscador y reemplazo de palabras (con opcion de mayusculas y minusculas).
-   - Ctrl + + / Ctrl + - : Aumenta o disminuye el tamano de letra al instante.
-   - Ctrl + Z / Ctrl + Y : Deshace y rehace cambios conservando tu posicion en el texto.
-   - F11 : Activa o desactiva la pantalla completa.
-   - Esc : Cierra menus y ventanas flotantes abiertas.
+¡Que disfrutes escribiendo!`;
 
-3. Menu de opciones de archivo:
-   - Informacion : Estadisticas detalladas (palabras, caracteres, parrafos, tiempo estimado de lectura y fechas).
-   - Exportar : Exporta tu documento a formato PDF con un solo clic.
-   - Renombrar y Archivar : Organiza tus textos o envialos a la papelera/archivados sin borrarlos de forma definitiva.
+const INTRO_EN: string = `Welcome to Lyra!
 
-4. Preferencias personalizables:
-   - Elige entre mas de 10 fuentes tipograficas de alta legibilidad.
-   - Alterna entre tema Claro, Oscuro o Automatico segun tu sistema.
-   - Ajusta alineacion, interlineado, contador de palabras y modo foco por parrafo en tiempo real.
+Lyra is your minimalist space to write, organize ideas, and keep your notes always within reach, without distractions or complex setup.
 
-Empieza a escribir cuando quieras. Puedes editar o eliminar esta nota en cualquier momento.`;
+Getting started & key features:
+
+• Quick Notes (CTRL+ALT+N): capture an idea instantly in a floating window without opening Lyra. You can customize this shortcut in Preferences and enable launch at startup so it is always ready.
+• Global Search (CTRL+SHIFT+F): find any word or phrase in seconds across all your files and jump straight to the exact line.
+• Note Linking: use double brackets to connect your notes together, for example: [[My next idea]].
+• Automatic Google Drive Backup: connect your account in Preferences to keep a silent, automatic cloud backup of your notes.
+• Markdown Preview: switch with a single click between clean writing and the formatted preview of your .md documents.
+• Voice Dictation: write by speaking directly into your microphone whenever you prefer to dictate your thoughts.
+• Flexible File Types: create notes and documents with any extension you need (.md, .txt, .json, etc.), with built-in spell checking and day or night themes.
+
+Quick tip:
+You can change your notes folder, switch themes, or review all keyboard shortcuts anytime from Preferences.
+
+Happy writing!`;
+
+function getIntroText(lang?: string): string {
+  return lang === "en" ? INTRO_EN : INTRO_ES;
+}
 
 export {
   BASE_DIRECTORY,
+  getIntroText,
+  INTRO_EN,
   INTRO_ES,
   MAIN_FOLDER,
   PAGES,

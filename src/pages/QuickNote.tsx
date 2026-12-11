@@ -8,7 +8,7 @@ import { useTranslation } from "../i18n/index.ts";
 import usePreferences from "../hooks/usePreferences.ts";
 import { themes } from "../utils/helpers.ts";
 import { configStore, normalizeAppLanguage } from "../store/configStore.ts";
-import { generateQuickNoteNames, type QuickNoteExtension } from "../utils/quickNote.ts";
+import { generateQuickNoteNames, openMainFromQuickNoteFlow, type QuickNoteExtension } from "../utils/quickNote.ts";
 import { bindMetadata } from "../utils/metadataIdentity.ts";
 import { commitVisibleName } from "../utils/visibleNameOps.ts";
 import { logger } from "../utils/logger.ts";
@@ -100,35 +100,62 @@ function QuickNote() {
     }
   }, []);
 
+  const persistQuickNote = useCallback(async () => {
+    const ws = await invoke<{ epoch: number }>("workspace_get_active");
+    const listing = await invoke<{ files: string[] }>("list_note_files_with_stats");
+    const existingFiles = [...listing.files];
+    let physicalFileName = "";
+    let visibleFileName = "";
+    let created = false;
+
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const resolved = generateQuickNoteNames(content, existingFiles, {
+        extension,
+        fallbackPrefix: t("quickNote.defaultTitlePrefix"),
+      });
+      physicalFileName = resolved.physicalFileName;
+      visibleFileName = resolved.visibleFileName;
+      try {
+        await invoke("create_note", {
+          fileName: physicalFileName,
+          content,
+          expectedWorkspaceEpoch: ws.epoch,
+        });
+        created = true;
+        break;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (attempt < 9 && /already exists|ya existe/i.test(msg)) {
+          existingFiles.push(physicalFileName);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    if (!created) {
+      throw new Error("Could not resolve a unique quick note filename");
+    }
+
+    await invoke("open_note_identity", { fileName: physicalFileName });
+    try {
+      commitVisibleName(physicalFileName, "file", visibleFileName, ws.epoch);
+      await bindMetadata("file", physicalFileName, ws.epoch);
+    } catch (visibleErr) {
+      logger.warn("Could not commit visible name for quick note", visibleErr);
+    }
+
+    await emit("lyra://quick-note-created", { fileName: physicalFileName }).catch(() => undefined);
+    setContent("");
+    writeStoredDraft("");
+  }, [content, extension, t]);
+
   const handleSave = useCallback(async () => {
     if (saving || content.trim().length === 0) return;
     setSaving(true);
     setErrorMsg(null);
     try {
-      const ws = await invoke<{ epoch: number }>("workspace_get_active");
-      const listing = await invoke<{ files: string[] }>("list_note_files_with_stats");
-      const { physicalFileName, visibleFileName } = generateQuickNoteNames(content, listing.files, {
-        extension,
-        fallbackPrefix: t("quickNote.defaultTitlePrefix"),
-      });
-
-      await invoke("create_note", {
-        fileName: physicalFileName,
-        content,
-        expectedWorkspaceEpoch: ws.epoch,
-      });
-
-      await invoke("open_note_identity", { fileName: physicalFileName });
-      try {
-        commitVisibleName(physicalFileName, "file", visibleFileName, ws.epoch);
-        await bindMetadata("file", physicalFileName, ws.epoch);
-      } catch (visibleErr) {
-        logger.warn("Could not commit visible name for quick note", visibleErr);
-      }
-
-      await emit("lyra://quick-note-created", { fileName: physicalFileName }).catch(() => undefined);
-      setContent("");
-      writeStoredDraft("");
+      await persistQuickNote();
       await hideQuickNote();
     } catch (err) {
       logger.error("Failed to save quick note", err);
@@ -136,7 +163,25 @@ function QuickNote() {
     } finally {
       setSaving(false);
     }
-  }, [content, extension, hideQuickNote, saving, t]);
+  }, [content, hideQuickNote, persistQuickNote, saving, t]);
+
+  const handleOpenLyra = useCallback(async () => {
+    if (saving) return;
+    setSaving(true);
+    setErrorMsg(null);
+    try {
+      await openMainFromQuickNoteFlow({
+        content,
+        saveQuickNote: persistQuickNote,
+        openMainWindow: () => invoke("open_main_from_quick_note"),
+      });
+    } catch (err) {
+      logger.error("Failed to open Lyra from quick note", err);
+      setErrorMsg(t("quickNote.saveError"));
+    } finally {
+      setSaving(false);
+    }
+  }, [content, persistQuickNote, saving, t]);
 
   const toggleExtension = useCallback(() => {
     const next: QuickNoteExtension = extension === ".txt" ? ".md" : ".txt";
@@ -235,20 +280,38 @@ function QuickNote() {
           </button>
         </div>
 
-        <button
-          type="button"
-          onClick={() => void hideQuickNote()}
-          aria-label={t("quickNote.close")}
-          title="Esc"
-          className={twMerge(
-            "p-1 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent",
-            isDay
-              ? "text-neutral-500 hover:text-neutral-800 hover:bg-neutral-200/70"
-              : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
-          )}
-        >
-          <X className="w-4 h-4" strokeWidth={1.75} />
-        </button>
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            onClick={() => void handleOpenLyra()}
+            disabled={saving}
+            title={t("quickNote.openLyra")}
+            aria-label={t("quickNote.openLyra")}
+            className={twMerge(
+              "px-2 py-1 rounded-md text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer",
+              isDay
+                ? "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-200/70"
+                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
+            )}
+          >
+            {t("quickNote.openLyra")}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => void hideQuickNote()}
+            aria-label={t("quickNote.close")}
+            title="Esc"
+            className={twMerge(
+              "p-1 rounded-md transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent",
+              isDay
+                ? "text-neutral-500 hover:text-neutral-800 hover:bg-neutral-200/70"
+                : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
+            )}
+          >
+            <X className="w-4 h-4" strokeWidth={1.75} />
+          </button>
+        </div>
       </header>
 
       <main className="flex-1 min-h-0 flex flex-col">

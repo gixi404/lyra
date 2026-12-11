@@ -116,7 +116,7 @@ impl SpellcheckManager {
         if !content.is_empty() {
             content.push('\n');
         }
-        fs::write(&path, content)
+        crate::workspace::write_file_atomic_durable(&path, content.as_bytes())
             .map_err(|e| format!("No se pudo guardar {label}: {e}"))
     }
 
@@ -177,7 +177,7 @@ impl SpellcheckManager {
         }
         let content = serde_json::to_string_pretty(&self.ignored_occurrences)
             .map_err(|e| format!("Error serializando excepciones: {e}"))?;
-        fs::write(&path, content)
+        crate::workspace::write_file_atomic_durable(&path, content.as_bytes())
             .map_err(|e| format!("No se pudo guardar ignored_occurrences.json: {e}"))
     }
 

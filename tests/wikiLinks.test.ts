@@ -209,6 +209,23 @@ test("parseMarkdownWithWikiLinks and serializeWikiLinks round-trip cleanly", () 
   assert.equal(spans[0].role, "label");
 });
 
+import { setVisibleNameForPath } from "../src/utils/visibleNames.ts";
+
+function installMockLocalStorageForWikiLinks(): void {
+  const store = new Map<string, string>();
+  Object.defineProperty(globalThis, "window", {
+    value: {
+      localStorage: {
+        getItem: (k: string) => store.get(k) ?? null,
+        setItem: (k: string, v: string) => { store.set(k, String(v)); },
+        removeItem: (k: string) => { store.delete(k); },
+      },
+    },
+    configurable: true,
+    writable: true,
+  });
+}
+
 test("adjustWikiLinksForEdit shifts, preserves, and drops ranges cleanly", () => {
   const parsed = parseMarkdownWithWikiLinks("Ver [[Ideas]] y [[Plan]] hoy.");
   // cleanText: "Ver Ideas y Plan hoy."
@@ -238,4 +255,21 @@ test("adjustWikiLinksForEdit shifts, preserves, and drops ranges cleanly", () =>
     { start: 11, end: 15, target: "Plan", label: "Plan" },
   ]);
   assert.equal(serializeWikiLinks(afterDeleteInside, droppedFirst), "Ver Idea y [[Plan]] hoy.");
+});
+
+test("wikiLinks resolve visible names (noteVisibleNames), special chars, Windows separators and accents", () => {
+  installMockLocalStorageForWikiLinks();
+  setVisibleNameForPath("Proyectos/Reunion_1000.md", "file", "Reunión: 10/00.md");
+
+  const files = ["Proyectos/Reunion_1000.md", "Diseño.md"];
+
+  const candidates = searchWikiLinkCandidates("reunion: 10/00", files);
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].filePath, "Proyectos/Reunion_1000.md");
+  assert.equal(candidates[0].title, "Reunión: 10/00");
+
+  assert.equal(resolveWikiLinkTarget("Reunión: 10/00", files).file, "Proyectos/Reunion_1000.md");
+  assert.equal(resolveWikiLinkTarget("reunion: 10/00", files).file, "Proyectos/Reunion_1000.md");
+  assert.equal(resolveWikiLinkTarget("Proyectos\\Reunion_1000", files).file, "Proyectos/Reunion_1000.md");
+  assert.equal(resolveWikiLinkTarget("diseno", files).file, "Diseño.md");
 });

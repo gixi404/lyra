@@ -4,6 +4,23 @@ import {
   HIDDEN_NOTE_EXTENSIONS,
   noteTitle,
 } from "./noteName.ts";
+import { getVisibleNameMap } from "./visibleNames.ts";
+
+function resolveVisibleTitleFast(
+  filePath: string,
+  normalizedPath: string,
+  visibleMap: Record<string, string>
+): string {
+  const seg = visibleMap[filePath] ?? visibleMap[normalizedPath];
+  if (!seg) return noteTitle(normalizedPath);
+  const lower = seg.toLowerCase();
+  const ext = HIDDEN_NOTE_EXTENSIONS.find(e => lower.endsWith(e));
+  return ext && seg.length > ext.length ? seg.slice(0, -ext.length) : seg;
+}
+
+function foldAccents(value: string): string {
+  return value.normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+}
 
 export interface OpenWikiLinkMatch {
   start: number;
@@ -159,11 +176,17 @@ export function findWikiLinkAtOffset(text: string, offset: number): WikiLinkMatc
   return null;
 }
 
-function buildDuplicateTitleSet(visibleFiles: string[]): Set<string> {
+function buildDuplicateTitleSet(
+  entries: ReadonlyArray<{ physicalTitle: string; visibleTitle: string }>
+): Set<string> {
   const counts = new Map<string, number>();
-  for (const filePath of visibleFiles) {
-    const key = noteTitle(filePath).toLowerCase();
-    counts.set(key, (counts.get(key) ?? 0) + 1);
+  for (const entry of entries) {
+    const physicalKey = entry.physicalTitle.toLowerCase();
+    const visibleKey = entry.visibleTitle.toLowerCase();
+    counts.set(physicalKey, (counts.get(physicalKey) ?? 0) + 1);
+    if (visibleKey !== physicalKey) {
+      counts.set(visibleKey, (counts.get(visibleKey) ?? 0) + 1);
+    }
   }
   const duplicates = new Set<string>();
   for (const [key, count] of counts.entries()) {
@@ -189,48 +212,70 @@ export function searchWikiLinkCandidates(
 ): WikiLinkCandidate[] {
   const { limit = 10 } = options;
   const visibleFiles = filterVisibleNoteFiles(files);
-  const duplicateTitles = buildDuplicateTitleSet(visibleFiles);
+  const visibleMap = getVisibleNameMap("file");
+  const prepared = visibleFiles.map(filePath => {
+    const normalizedPath = filePath.replace(/\\/g, "/");
+    return {
+      filePath,
+      normalizedPath,
+      physicalTitle: noteTitle(normalizedPath),
+      visibleTitle: resolveVisibleTitleFast(filePath, normalizedPath, visibleMap),
+    };
+  });
+  const duplicateTitles = buildDuplicateTitleSet(prepared);
   const normalizedQuery = query.trim().replace(/\\/g, "/").toLowerCase();
+  const foldedQuery = foldAccents(normalizedQuery);
 
   const candidates: WikiLinkCandidate[] = [];
 
-  for (const filePath of visibleFiles) {
-    const normalizedPath = filePath.replace(/\\/g, "/");
+  for (const { filePath, normalizedPath, physicalTitle, visibleTitle } of prepared) {
     const pathNoExt = stripHiddenNoteExtension(normalizedPath);
-    const title = noteTitle(normalizedPath);
     const directory = getFileDirectory(normalizedPath);
-    const titleLower = title.toLowerCase();
+    const visiblePathNoExt = directory ? `${directory}/${visibleTitle}` : visibleTitle;
+
+    const titleLower = physicalTitle.toLowerCase();
+    const visibleTitleLower = visibleTitle.toLowerCase();
     const pathNoExtLower = pathNoExt.toLowerCase();
+    const visiblePathNoExtLower = visiblePathNoExt.toLowerCase();
     const pathLower = normalizedPath.toLowerCase();
+
+    const haystacksExact = [
+      titleLower,
+      visibleTitleLower,
+      pathNoExtLower,
+      visiblePathNoExtLower,
+      pathLower,
+    ];
+    const haystacksFolded = haystacksExact.map(foldAccents);
 
     let matchKind: WikiLinkMatchKind | null = null;
     if (!normalizedQuery) {
       matchKind = "prefix";
     } else if (
-      titleLower === normalizedQuery ||
-      pathNoExtLower === normalizedQuery ||
-      pathLower === normalizedQuery
+      haystacksExact.some(h => h === normalizedQuery) ||
+      haystacksFolded.some(h => h === foldedQuery)
     ) {
       matchKind = "exact";
     } else if (
-      titleLower.startsWith(normalizedQuery) ||
-      pathNoExtLower.startsWith(normalizedQuery)
+      haystacksExact.some(h => h.startsWith(normalizedQuery)) ||
+      haystacksFolded.some(h => h.startsWith(foldedQuery))
     ) {
       matchKind = "prefix";
     } else if (
-      titleLower.includes(normalizedQuery) ||
-      pathNoExtLower.includes(normalizedQuery) ||
-      pathLower.includes(normalizedQuery)
+      haystacksExact.some(h => h.includes(normalizedQuery)) ||
+      haystacksFolded.some(h => h.includes(foldedQuery))
     ) {
       matchKind = "substring";
     }
 
     if (!matchKind) continue;
 
-    const insertTarget = duplicateTitles.has(titleLower) ? pathNoExt : title;
+    const insertTarget = duplicateTitles.has(visibleTitleLower)
+      ? visiblePathNoExt
+      : visibleTitle;
     candidates.push({
       filePath,
-      title,
+      title: visibleTitle,
       directory,
       insertTarget,
       matchKind,
@@ -263,8 +308,11 @@ export function resolveWikiLinkTarget(
   }
 
   const visibleFiles = filterVisibleNoteFiles(files);
+  const visibleMap = getVisibleNameMap("file");
   const targetLower = cleanTarget.toLowerCase();
   const targetNoExtLower = stripHiddenNoteExtension(cleanTarget).toLowerCase();
+  const targetFolded = foldAccents(targetLower);
+  const targetNoExtFolded = foldAccents(targetNoExtLower);
   const hasSlash = cleanTarget.includes("/");
   const currentDir = currentFileName ? getFileDirectory(currentFileName.replace(/\\/g, "/")).toLowerCase() : "";
 
@@ -272,22 +320,39 @@ export function resolveWikiLinkTarget(
   const exactPathNoExt: string[] = [];
   const exactBaseName: string[] = [];
   const exactTitle: string[] = [];
+  const foldedMatches: string[] = [];
 
   for (const filePath of visibleFiles) {
     const normalizedPath = filePath.replace(/\\/g, "/");
+    const directory = getFileDirectory(normalizedPath);
     const pathLower = normalizedPath.toLowerCase();
     const pathNoExtLower = stripHiddenNoteExtension(normalizedPath).toLowerCase();
     const baseNameLower = getFileBaseName(normalizedPath).toLowerCase();
     const titleLower = noteTitle(normalizedPath).toLowerCase();
+    const visibleTitleLower = resolveVisibleTitleFast(filePath, normalizedPath, visibleMap).toLowerCase();
+    const visiblePathNoExtLower = (
+      directory ? `${directory}/${visibleTitleLower}` : visibleTitleLower
+    ).toLowerCase();
 
     if (pathLower === targetLower) {
       exactFullPath.push(filePath);
-    } else if (pathNoExtLower === targetNoExtLower) {
+    } else if (pathNoExtLower === targetNoExtLower || visiblePathNoExtLower === targetNoExtLower) {
       exactPathNoExt.push(filePath);
     } else if (!hasSlash && baseNameLower === targetLower) {
       exactBaseName.push(filePath);
-    } else if (!hasSlash && titleLower === targetNoExtLower) {
+    } else if (
+      visibleTitleLower === targetNoExtLower ||
+      (!hasSlash && titleLower === targetNoExtLower)
+    ) {
       exactTitle.push(filePath);
+    } else if (
+      foldAccents(pathLower) === targetFolded ||
+      foldAccents(pathNoExtLower) === targetNoExtFolded ||
+      foldAccents(visiblePathNoExtLower) === targetNoExtFolded ||
+      foldAccents(visibleTitleLower) === targetNoExtFolded ||
+      (!hasSlash && foldAccents(titleLower) === targetNoExtFolded)
+    ) {
+      foldedMatches.push(filePath);
     }
   }
 
@@ -310,6 +375,7 @@ export function resolveWikiLinkTarget(
   if (exactPathNoExt.length > 0) return pickBest(exactPathNoExt);
   if (exactBaseName.length > 0) return pickBest(exactBaseName);
   if (exactTitle.length > 0) return pickBest(exactTitle);
+  if (foldedMatches.length > 0) return pickBest(foldedMatches);
 
   return { file: null, ambiguous: false, candidates: [] };
 }

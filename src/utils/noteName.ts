@@ -102,7 +102,8 @@ export const RESERVED_WINDOWS_NAMES = new Set([
 ]);
 
 export function isReservedWindowsFileName(name: string): boolean {
-  const stem = (name.split(".")[0] ?? "").trim().toUpperCase();
+  const baseName = getFileBaseName(name);
+  const stem = (baseName.split(".")[0] ?? "").trim().toUpperCase();
   return RESERVED_WINDOWS_NAMES.has(stem);
 }
 

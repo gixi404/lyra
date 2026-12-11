@@ -36,6 +36,27 @@ export function isTextInsertionChange(
   return newVal.length > oldVal.length;
 }
 
+function removeParticleWithAnimationCancel(node: Element | null): void {
+  if (!node) return;
+  const animatable = node as Element & { getAnimations?: () => Array<{ cancel: () => void }> };
+  if (typeof animatable.getAnimations === "function") {
+    for (const anim of animatable.getAnimations()) {
+      anim.cancel();
+    }
+  }
+  node.remove();
+}
+
+/**
+ * Cancels any active Web Animations and removes all particle nodes from the layer.
+ */
+export function clearCaretParticles(container: HTMLElement | null): void {
+  if (!container) return;
+  while (container.firstElementChild) {
+    removeParticleWithAnimationCancel(container.firstElementChild);
+  }
+}
+
 /**
  * Spawns a small burst of lightweight DOM particles around the caret position
  * using the Web Animations API, without triggering React re-renders.
@@ -50,7 +71,7 @@ export function spawnCaretParticles(
 
   // Cap active particles to keep rapid typing smooth
   while (container.childElementCount >= MAX_ACTIVE_PARTICLES && container.firstElementChild) {
-    container.firstElementChild.remove();
+    removeParticleWithAnimationCancel(container.firstElementChild);
   }
 
   const palette = isDay ? DAY_COLORS : DARK_COLORS;

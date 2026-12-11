@@ -5,6 +5,7 @@ import {
   formatQuickNoteTimestamp,
   generateQuickNoteFileName,
   generateQuickNoteNames,
+  openMainFromQuickNoteFlow,
   sanitizeQuickNoteTitle,
 } from "../src/utils/quickNote.ts";
 import { displayNoteName, setVisibleNameForPath } from "../src/utils/visibleNames.ts";
@@ -159,4 +160,78 @@ test("es and en include quickNote and preferences.shortcuts.quickNote + recorder
     assert.equal(typeof en.preferences.shortcuts[key], "string");
   }
   assert.deepEqual(Object.keys(es.quickNote).sort(), Object.keys(en.quickNote).sort());
+  assert.equal(es.quickNote.openLyra, "Abrir Lyra");
+  assert.equal(en.quickNote.openLyra, "Open Lyra");
+});
+
+test("openMainFromQuickNoteFlow skips saving empty/whitespace content and saves non-empty content before opening main", async () => {
+  const emptyCalls: string[] = [];
+  const emptyResult = await openMainFromQuickNoteFlow({
+    content: "   \n\t ",
+    saveQuickNote: async () => {
+      emptyCalls.push("save");
+    },
+    openMainWindow: async () => {
+      emptyCalls.push("open");
+    },
+  });
+  assert.equal(emptyResult.saved, false);
+  assert.deepEqual(emptyCalls, ["open"]);
+
+  const nonEmptyCalls: string[] = [];
+  const nonEmptyResult = await openMainFromQuickNoteFlow({
+    content: "Idea importante",
+    saveQuickNote: async () => {
+      nonEmptyCalls.push("save");
+    },
+    openMainWindow: async () => {
+      nonEmptyCalls.push("open");
+    },
+  });
+  assert.equal(nonEmptyResult.saved, true);
+  assert.deepEqual(nonEmptyCalls, ["save", "open"]);
+
+  const failedCalls: string[] = [];
+  await assert.rejects(
+    openMainFromQuickNoteFlow({
+      content: "No perder esto",
+      saveQuickNote: async () => {
+        failedCalls.push("save");
+        throw new Error("disk full");
+      },
+      openMainWindow: async () => {
+        failedCalls.push("open");
+      },
+    }),
+    /disk full/
+  );
+  assert.deepEqual(failedCalls, ["save"]);
+});
+
+test("generateQuickNoteNames resolves same-minute collisions with incremental (2), (3) suffixes", () => {
+  const now = new Date(2026, 11, 11, 15, 40, 0);
+  const first = generateQuickNoteNames("Nota rápida de prueba", [], {
+    extension: ".md",
+    now,
+  });
+  assert.equal(first.visibleFileName, "Nota rápida de 15:40 11/12/26.md");
+  assert.ok(!first.physicalFileName.includes(":"));
+  assert.ok(!first.physicalFileName.includes("/"));
+
+  const second = generateQuickNoteNames("Nota rápida de otro contenido", [first.physicalFileName], {
+    extension: ".md",
+    now,
+  });
+  assert.notEqual(second.physicalFileName, first.physicalFileName);
+  assert.ok(second.physicalFileName.endsWith(" (2).md"));
+  assert.equal(second.visibleFileName, "Nota rápida de 15:40 11/12/26.md");
+
+  const third = generateQuickNoteNames(
+    "Nota rápida de tercer intento",
+    [first.physicalFileName, second.physicalFileName],
+    { extension: ".md", now }
+  );
+  assert.notEqual(third.physicalFileName, first.physicalFileName);
+  assert.notEqual(third.physicalFileName, second.physicalFileName);
+  assert.ok(third.physicalFileName.endsWith(" (3).md"));
 });

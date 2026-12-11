@@ -1,6 +1,7 @@
 import { useMemo, useRef } from "react";
 import type { CSSProperties, RefObject } from "react";
 import { twMerge } from "tailwind-merge";
+import { useTranslation } from "../i18n/index.ts";
 import { parseMarkdown } from "../utils/markdown.ts";
 import { MarkdownContent } from "../utils/markdownRender.ts";
 import useScrollSpeed from "../hooks/useScrollSpeed.ts";
@@ -25,6 +26,7 @@ export default function MarkdownPreview({
   scrollRef,
   onWikiLinkClick,
 }: MarkdownPreviewProps): Component {
+  const { t } = useTranslation();
   const internalRef = useRef<HTMLDivElement>(null);
   const activeRef = scrollRef ?? internalRef;
   useScrollSpeed(activeRef);
@@ -58,7 +60,7 @@ export default function MarkdownPreview({
       <MarkdownContent
         blocks={blocks}
         isDay={isDay}
-        emptyFallback={<p className="opacity-40 italic">Documento vacío</p>}
+        emptyFallback={<p className="opacity-40 italic">{t("editor.emptyPreview")}</p>}
         onWikiLinkClick={onWikiLinkClick}
       />
     </div>

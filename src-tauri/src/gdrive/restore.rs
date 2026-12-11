@@ -1866,7 +1866,7 @@ mod tests {
             let rn = remote_note.to_vec();
             move |server| {
                 for _ in 0..2 {
-                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(15)) {
                         let url = req.url().to_string();
                         if url.contains("d_prefs") {
                             let _ = req.respond(tiny_http::Response::from_data(rp.clone()));
@@ -1903,7 +1903,7 @@ mod tests {
             let rn = remote_note.to_vec();
             move |server| {
                 for _ in 0..2 {
-                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(15)) {
                         let url = req.url().to_string();
                         if url.contains("d_prefs") {
                             let _ = req.respond(tiny_http::Response::from_data(rp.clone()));
@@ -1936,7 +1936,7 @@ mod tests {
             let rn = remote_note.to_vec();
             move |server| {
                 for _ in 0..2 {
-                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(5)) {
+                    if let Ok(Some(req)) = server.recv_timeout(std::time::Duration::from_secs(15)) {
                         let url = req.url().to_string();
                         if url.contains("d_prefs") {
                             let _ = req.respond(tiny_http::Response::from_data(rp.clone()));

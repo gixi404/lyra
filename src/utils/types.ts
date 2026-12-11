@@ -18,6 +18,7 @@ interface File {
   name: string;
   content: string;
   initialCaretPos?: number;
+  initialCaretEnd?: number;
 }
 
 interface stylesText {

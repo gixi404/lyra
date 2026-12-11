@@ -37,6 +37,7 @@ import {
   validateVisibleEntryName,
 } from "../utils/visibleNameOps.ts";
 import { displayNoteLabel } from "../utils/visibleNames.ts";
+import { computeLineAndMatchRange } from "../utils/globalSearch.ts";
 import {
   adjustWikiLinksForEdit,
   buildActiveWikiLinkDisplaySpans,
@@ -59,7 +60,7 @@ import {
 } from "../utils/spellcheck.ts";
 import { PAGES } from "../utils/consts.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
-import { isTextInsertionChange, prefersReducedMotion, spawnCaretParticles } from "../utils/caretParticles.ts";
+import { clearCaretParticles, isTextInsertionChange, prefersReducedMotion, spawnCaretParticles } from "../utils/caretParticles.ts";
 import MarkdownPreview from "./MarkdownPreview.tsx";
 import { useTranslation } from "../i18n/index.ts";
 import type { Component } from "../utils/types.ts";
@@ -88,8 +89,43 @@ interface TinyEditorProps {
   content: string;
   onContentChange: (content: string) => void;
   initialCaretPos?: number;
+  initialCaretEnd?: number;
   readOnly?: boolean;
   fileName?: string;
+}
+
+function scrollTextareaToOffset(textarea: HTMLTextAreaElement, offset: number): void {
+  const style = window.getComputedStyle(textarea);
+  const mirror = document.createElement("div");
+  mirror.style.position = "absolute";
+  mirror.style.top = "-9999px";
+  mirror.style.left = "-9999px";
+  mirror.style.visibility = "hidden";
+  mirror.style.pointerEvents = "none";
+  mirror.style.whiteSpace = "pre-wrap";
+  mirror.style.wordWrap = "break-word";
+  mirror.style.overflowWrap = "break-word";
+  mirror.style.boxSizing = "border-box";
+  mirror.style.width = `${textarea.clientWidth}px`;
+  mirror.style.fontFamily = style.fontFamily;
+  mirror.style.fontSize = style.fontSize;
+  mirror.style.lineHeight = style.lineHeight;
+  mirror.style.letterSpacing = style.letterSpacing;
+  mirror.style.paddingLeft = style.paddingLeft;
+  mirror.style.paddingRight = style.paddingRight;
+  mirror.style.paddingTop = style.paddingTop;
+  mirror.textContent = textarea.value.slice(0, Math.max(0, offset));
+
+  const marker = document.createElement("span");
+  marker.textContent = "|";
+  mirror.appendChild(marker);
+  document.body.appendChild(mirror);
+  const topOffset = marker.offsetTop;
+  mirror.remove();
+
+  const targetScroll = Math.max(0, topOffset - textarea.clientHeight / 3);
+  textarea.scrollTop = targetScroll;
+  textarea.dispatchEvent(new Event("scroll"));
 }
 
 function getParagraphRange(
@@ -141,6 +177,7 @@ function TinyEditor({
   content: rawContent,
   onContentChange,
   initialCaretPos,
+  initialCaretEnd,
   readOnly = false,
   fileName,
 }: TinyEditorProps): Component {
@@ -279,11 +316,18 @@ function TinyEditor({
         caretHideTimerRef.current = null;
       }
       if (particlesLayer) {
-        particlesLayer.replaceChildren();
+        clearCaretParticles(particlesLayer);
       }
       document.body.classList.remove("is-typing");
     };
   }, []);
+
+  useEffect(() => {
+    if (!isCaretParticlesEnabled) {
+      pendingParticlesRef.current = false;
+      clearCaretParticles(particlesLayerRef.current);
+    }
+  }, [isCaretParticlesEnabled]);
 
   const paragraphs = useMemo(() => docState.cleanText.split("\n"), [docState.cleanText]);
 
@@ -910,19 +954,50 @@ function TinyEditor({
       const applyCaret = () => {
         const textarea = textareaRef.current;
         if (!textarea) return;
-        textarea.setSelectionRange(initialCaretPos, initialCaretPos);
-        textarea.focus();
-        textarea.setSelectionRange(initialCaretPos, initialCaretPos);
+        const maxLen = textarea.value.length;
+        const start = Math.max(0, Math.min(initialCaretPos, maxLen));
+        const end = typeof initialCaretEnd === "number"
+          ? Math.max(start, Math.min(initialCaretEnd, maxLen))
+          : start;
+        textarea.focus({ preventScroll: true });
+        textarea.setSelectionRange(start, end);
+        scrollTextareaToOffset(textarea, start);
+        targetScrollTopRef.current = textarea.scrollTop;
         updateCaretState();
         if (lastSnapshotRef.current) {
-          lastSnapshotRef.current.caretPos = initialCaretPos;
+          lastSnapshotRef.current.caretPos = start;
+          lastSnapshotRef.current.scrollTop = textarea.scrollTop;
         }
       };
       applyCaret();
       const raf = requestAnimationFrame(applyCaret);
       return () => cancelAnimationFrame(raf);
     }
-  }, [initialCaretPos, updateCaretState]);
+  }, [initialCaretPos, initialCaretEnd, updateCaretState]);
+
+  useEffect(() => {
+    const handleJumpToLine = (event: Event) => {
+      const detail = (event as CustomEvent<{ fileName: string; lineNumber: number; query: string }>).detail;
+      if (!detail || detail.fileName !== fileName) return;
+      if (isPreview) setViewMode("text");
+      requestAnimationFrame(() => {
+        const textarea = textareaRef.current;
+        if (!textarea) return;
+        const { start, end } = computeLineAndMatchRange(textarea.value, detail.lineNumber, detail.query);
+        textarea.focus({ preventScroll: true });
+        textarea.setSelectionRange(start, end);
+        scrollTextareaToOffset(textarea, start);
+        targetScrollTopRef.current = textarea.scrollTop;
+        updateCaretState();
+        if (lastSnapshotRef.current) {
+          lastSnapshotRef.current.caretPos = start;
+          lastSnapshotRef.current.scrollTop = textarea.scrollTop;
+        }
+      });
+    };
+    window.addEventListener("lyra:jump-to-line", handleJumpToLine);
+    return () => window.removeEventListener("lyra:jump-to-line", handleJumpToLine);
+  }, [fileName, isPreview, updateCaretState]);
 
   const handleUndo = useCallback(() => {
     if (wordTimerRef.current) {
@@ -1342,6 +1417,11 @@ function TinyEditor({
         const segments = targetFolder.split("/").filter(Boolean);
         let built = "";
         for (const seg of segments) {
+          if (seg === "." || seg === "..") {
+            notification("error", t("editor.wikiLinkInvalidTarget", { name: rawTarget }));
+            setPendingCreateLinkTarget(null);
+            return;
+          }
           const segValidation = validateVisibleEntryName(seg, "folder");
           if (!segValidation.ok) {
             notification("error", segValidation.reason ?? t("editor.wikiLinkInvalidTarget", { name: rawTarget }));
@@ -1683,7 +1763,7 @@ function TinyEditor({
         return;
       }
 
-      if (e.key === "f" || e.key === "F") {
+      if (!e.shiftKey && (e.key === "f" || e.key === "F")) {
         e.preventDefault();
         if (!isPreview) {
           setIsSearchOpen(prev => !prev);

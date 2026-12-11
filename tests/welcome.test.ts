@@ -11,12 +11,13 @@ import {
   type WelcomeFsOps,
   type WelcomeStorageOps,
 } from "../src/utils/welcome.ts";
-import { INTRO_ES, MAIN_FOLDER } from "../src/utils/consts.ts";
+import { INTRO_EN, INTRO_ES, MAIN_FOLDER } from "../src/utils/consts.ts";
 
 test("FIX-001 edited welcome content is not treated as original", () => {
   assert.equal(isDefaultWelcomeContent(INTRO_ES), true);
+  assert.equal(isDefaultWelcomeContent(INTRO_EN), true);
   assert.equal(isDefaultWelcomeContent(`${INTRO_ES}\nPersonal note`), false);
-  assert.equal(isDefaultWelcomeContent(INTRO_ES.replace("Bienvenido", "BIENVENIDO")), false);
+  assert.equal(isDefaultWelcomeContent(INTRO_ES.replace("Bienvenid@", "BIENVENID@")), false);
 });
 
 function createMockEnvironment(initialFiles: Record<string, string> = {}, initialStorage: Record<string, string> = {}) {
