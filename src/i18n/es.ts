@@ -118,6 +118,8 @@ export const es = {
     check: "Buscar",
     myFiles: "Mis archivos",
     defaultEditor: "Editor predeterminado",
+    launchAtStartup: "Abrir al iniciar el equipo",
+    launchAtStartupError: "No se pudo cambiar el inicio automático.",
     configuring: "Configurando...",
     configure: "Configurar",
     githubOpenError: "No se pudo abrir el enlace de GitHub.",
@@ -132,6 +134,7 @@ export const es = {
       item5: "Partículas mientras escribes.",
       item6: "Crea archivos con la extensión que desees (txt, md, json, etc.).",
       item7: "Vista previa para los archivos markdown.",
+      item8: "Abrir automáticamente el programa al iniciar el equipo.",
     },
     shortcutsTitle: "Atajos de teclado",
     shortcuts: {

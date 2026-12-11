@@ -15,6 +15,7 @@ import {
   Languages,
   Mic,
   Mouse,
+  Power,
   RefreshCw as RefreshCwIcon,
   SlidersHorizontal,
   Sparkles,
@@ -42,6 +43,7 @@ import {
   checkDefaultAppStatus,
   type DefaultAppAssociationStatus,
 } from "../utils/defaultApp.ts";
+import { readAutostartEnabled, setAutostartEnabled } from "../utils/autostart.ts";
 import { useToastStore } from "../store/toastStore.ts";
 import {
   checkAndApplyUpdate,
@@ -160,6 +162,7 @@ function Preferences(): Component {
       t("preferences.defaultChangelog.item5"),
       t("preferences.defaultChangelog.item6"),
       t("preferences.defaultChangelog.item7"),
+      t("preferences.defaultChangelog.item8"),
     ],
     [currentVersion, setCurrentVersion] = useState<string>(packageJson.version),
     [checkingUpdate, setCheckingUpdate] = useState<boolean>(false),
@@ -179,6 +182,8 @@ function Preferences(): Component {
     [currentOs, setCurrentOs] = useState<string>("linux"),
     [configuringDefaultApp, setConfiguringDefaultApp] = useState<boolean>(false),
     [associationStatus, setAssociationStatus] = useState<DefaultAppAssociationStatus | null>(null),
+    [autostartEnabled, setAutostartEnabledState] = useState<boolean>(false),
+    [togglingAutostart, setTogglingAutostart] = useState<boolean>(false),
     [activeTab, setActiveTab] = useState<PreferencesTab>(() => {
       try {
         if (window.sessionStorage.getItem("scroll_to_novedades") === "true") {
@@ -236,6 +241,18 @@ function Preferences(): Component {
 
   useEffect(() => {
     void getVersion().then(setCurrentVersion).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    let isMounted = true;
+    void readAutostartEnabled().then((enabled) => {
+      if (isMounted) {
+        setAutostartEnabledState(enabled);
+      }
+    });
+    return () => {
+      isMounted = false;
+    };
   }, []);
 
   useLayoutEffect(() => {
@@ -399,6 +416,20 @@ function Preferences(): Component {
       setShowDefaultAppModal(true);
     } finally {
       setConfiguringDefaultApp(false);
+    }
+  }
+
+  async function handleToggleAutostart(): Promise<void> {
+    if (togglingAutostart) return;
+    setTogglingAutostart(true);
+    try {
+      const result = await setAutostartEnabled(!autostartEnabled);
+      setAutostartEnabledState(result.enabled);
+      if (!result.ok) {
+        useToastStore.getState().addToast("error", t("preferences.launchAtStartupError"));
+      }
+    } finally {
+      setTogglingAutostart(false);
     }
   }
 
@@ -738,6 +769,35 @@ function Preferences(): Component {
                       {/* "Configurar" */}
                       {configuringDefaultApp ? t("preferences.configuring") : t("preferences.configure")}
                     </span>
+                  </button>
+                </div>
+
+                {/* Abrir al iniciar el equipo */}
+                <div className="flex justify-between items-center w-full gap-x-2">
+                  <div className="flex items-center gap-x-2 sm:gap-x-3 min-w-0">
+                    <Power size={24} className="shrink-0 sm:w-[28px] sm:h-[28px]" />
+                    <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
+                      {t("preferences.launchAtStartup")}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={autostartEnabled}
+                    aria-label={t("preferences.launchAtStartup")}
+                    disabled={togglingAutostart}
+                    onClick={() => void handleToggleAutostart()}
+                    className={twMerge(
+                      "cursor-pointer px-3 flex items-center justify-center gap-x-2 disabled:opacity-40 disabled:cursor-not-allowed",
+                      controlBaseClass,
+                      autostartEnabled
+                        ? isDay
+                          ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
+                          : "bg-accent/15 text-accent border-accent/40 font-semibold"
+                        : controlSurfaceClass
+                    )}
+                  >
+                    {autostartEnabled ? t("common.enabled") : t("common.disabled")}
                   </button>
                 </div>
               </>

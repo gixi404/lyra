@@ -126,6 +126,8 @@ export const en: Translations = {
     check: "Check",
     myFiles: "My files",
     defaultEditor: "Default editor",
+    launchAtStartup: "Launch at startup",
+    launchAtStartupError: "Could not update launch at startup.",
     configuring: "Configuring...",
     configure: "Configure",
     githubOpenError: "Could not open the GitHub link.",
@@ -140,6 +142,7 @@ export const en: Translations = {
       item5: "Particles while you type.",
       item6: "Create files with any extension you want (txt, md, json, etc.).",
       item7: "Preview for markdown files.",
+      item8: "Automatically open the app on system startup.",
     },
     shortcutsTitle: "Keyboard shortcuts",
     shortcuts: {

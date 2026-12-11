@@ -348,6 +348,15 @@ mod tests {
     use super::*;
     use std::fs;
 
+    #[test]
+    fn detects_minimized_flag_in_args() {
+        assert!(has_minimized_arg(["lyra", "--minimized"]));
+        assert!(has_minimized_arg(["--minimized"]));
+        assert!(!has_minimized_arg(["lyra"]));
+        assert!(!has_minimized_arg(["lyra", "--minimized=true"]));
+        assert!(!has_minimized_arg(["lyra", "notes/hello.txt"]));
+    }
+
     #[cfg(unix)]
     #[test]
     fn list_notes_reports_non_utf8_and_unreadable_entries_instead_of_hiding_them() {
@@ -941,10 +950,22 @@ mod tests {
     }
 }
 
-/// Modo de arranque minimizado (p. ej. pruebas automatizadas): la ventana se
-/// muestra pero queda minimizada y sin robar el foco. Se activa con la variable
-/// de entorno LYRA_START_MINIMIZED (cualquier valor distinto de ""/"0").
+/// Detecta si el proceso se inició con el argumento `--minimized` (p. ej. autostart).
+fn has_minimized_arg<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().any(|a| a.as_ref() == "--minimized")
+}
+
+/// Modo de arranque minimizado (argumento `--minimized` o variable de entorno
+/// `LYRA_START_MINIMIZED` distinta de ""/"0"): la ventana se muestra pero queda
+/// minimizada en la barra de tareas y sin robar el foco.
 fn start_minimized() -> bool {
+    if has_minimized_arg(std::env::args()) {
+        return true;
+    }
     std::env::var("LYRA_START_MINIMIZED")
         .map(|v| !v.is_empty() && v != "0")
         .unwrap_or(false)
@@ -1403,6 +1424,10 @@ fn main() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .setup(|app| {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -1414,6 +1439,10 @@ fn main() {
             if let Some(window) = app.get_webview_window("main") {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = window.set_icon(icon.clone());
+                }
+                if has_minimized_arg(std::env::args()) {
+                    let _ = window.show();
+                    let _ = window.minimize();
                 }
             }
 
