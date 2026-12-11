@@ -7,7 +7,12 @@ import type {
 } from "./markdown.ts";
 import type { Component } from "./types.ts";
 
-function renderInlines(inlines: MarkdownInline[], isDay: boolean, keyPrefix: string): ReactNode[] {
+function renderInlines(
+  inlines: MarkdownInline[],
+  isDay: boolean,
+  keyPrefix: string,
+  onWikiLinkClick?: (target: string) => void
+): ReactNode[] {
   return inlines.map((node, idx) => {
     const key = `${keyPrefix}-${idx}`;
     switch (node.type) {
@@ -17,25 +22,25 @@ function renderInlines(inlines: MarkdownInline[], isDay: boolean, keyPrefix: str
         return createElement(
           "strong",
           { key, className: "font-semibold" },
-          renderInlines(node.children, isDay, key)
+          renderInlines(node.children, isDay, key, onWikiLinkClick)
         );
       case "italic":
         return createElement(
           "em",
           { key, className: "italic" },
-          renderInlines(node.children, isDay, key)
+          renderInlines(node.children, isDay, key, onWikiLinkClick)
         );
       case "bold_italic":
         return createElement(
           "strong",
           { key, className: "font-semibold italic" },
-          renderInlines(node.children, isDay, key)
+          renderInlines(node.children, isDay, key, onWikiLinkClick)
         );
       case "strikethrough":
         return createElement(
           "del",
           { key, className: "line-through opacity-75" },
-          renderInlines(node.children, isDay, key)
+          renderInlines(node.children, isDay, key, onWikiLinkClick)
         );
       case "code":
         return createElement(
@@ -64,8 +69,33 @@ function renderInlines(inlines: MarkdownInline[], isDay: boolean, keyPrefix: str
                 : "text-sky-400 hover:text-sky-300"
             ),
           },
-          renderInlines(node.label, isDay, key)
+          renderInlines(node.label, isDay, key, onWikiLinkClick)
         );
+      case "wiki_link": {
+        const linkClass = twMerge(
+          "inline underline underline-offset-2 decoration-dotted transition-colors rounded-sm",
+          isDay
+            ? "text-accent-text hover:text-sky-700"
+            : "text-sky-400 hover:text-sky-300"
+        );
+        if (!onWikiLinkClick) {
+          return createElement("span", { key, className: linkClass }, node.label);
+        }
+        return createElement(
+          "button",
+          {
+            key,
+            type: "button",
+            onClick: () => onWikiLinkClick(node.target),
+            title: node.target,
+            className: twMerge(
+              linkClass,
+              "cursor-pointer bg-transparent border-0 p-0 font-inherit text-inherit focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+            ),
+          },
+          node.label
+        );
+      }
     }
   });
 }
@@ -76,7 +106,12 @@ function alignClass(align: MarkdownAlign): string {
   return "text-left";
 }
 
-function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNode {
+function renderBlock(
+  block: MarkdownBlock,
+  isDay: boolean,
+  key: string,
+  onWikiLinkClick?: (target: string) => void
+): ReactNode {
   switch (block.type) {
     case "heading": {
       const sizeClasses: Record<1 | 2 | 3 | 4 | 5 | 6, string> = {
@@ -97,7 +132,7 @@ function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNo
             block.level <= 2 && (isDay ? "border-b border-gray-200 pb-1.5" : "border-b border-zinc-800 pb-1.5")
           ),
         },
-        renderInlines(block.inlines, isDay, key)
+        renderInlines(block.inlines, isDay, key, onWikiLinkClick)
       );
     }
 
@@ -105,7 +140,7 @@ function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNo
       return createElement(
         "p",
         { key, className: "my-3 leading-[1.8]" },
-        renderInlines(block.inlines, isDay, key)
+        renderInlines(block.inlines, isDay, key, onWikiLinkClick)
       );
 
     case "code_block":
@@ -135,7 +170,7 @@ function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNo
               : "border-zinc-600 text-zinc-400"
           ),
         },
-        block.blocks.map((child, idx) => renderBlock(child, isDay, `${key}-bq-${idx}`))
+        block.blocks.map((child, idx) => renderBlock(child, isDay, `${key}-bq-${idx}`, onWikiLinkClick))
       );
 
     case "list": {
@@ -154,9 +189,9 @@ function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNo
           createElement(
             "li",
             { key: `${key}-li-${idx}`, className: "leading-[1.75]" },
-            renderInlines(item.inlines, isDay, `${key}-li-${idx}`),
+            renderInlines(item.inlines, isDay, `${key}-li-${idx}`, onWikiLinkClick),
             item.children?.map((child, cIdx) =>
-              renderBlock(child, isDay, `${key}-li-${idx}-c-${cIdx}`)
+              renderBlock(child, isDay, `${key}-li-${idx}-c-${cIdx}`, onWikiLinkClick)
             )
           )
         )
@@ -192,7 +227,7 @@ function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNo
                       alignClass(block.alignments[cIdx] ?? null)
                     ),
                   },
-                  renderInlines(cell, isDay, `${key}-th-${cIdx}`)
+                  renderInlines(cell, isDay, `${key}-th-${cIdx}`, onWikiLinkClick)
                 )
               )
             )
@@ -223,7 +258,7 @@ function renderBlock(block: MarkdownBlock, isDay: boolean, key: string): ReactNo
                         alignClass(block.alignments[cIdx] ?? null)
                       ),
                     },
-                    renderInlines(row[cIdx] ?? [], isDay, `${key}-td-${rIdx}-${cIdx}`)
+                    renderInlines(row[cIdx] ?? [], isDay, `${key}-td-${rIdx}-${cIdx}`, onWikiLinkClick)
                   )
                 )
               )
@@ -247,12 +282,18 @@ export interface MarkdownContentProps {
   blocks: MarkdownBlock[];
   isDay: boolean;
   emptyFallback?: ReactNode;
+  onWikiLinkClick?: (target: string) => void;
 }
 
 /**
  * Shared Markdown AST-to-HTML renderer used by both the live preview and PDF export.
  */
-export function MarkdownContent({ blocks, isDay, emptyFallback = null }: MarkdownContentProps): Component {
+export function MarkdownContent({
+  blocks,
+  isDay,
+  emptyFallback = null,
+  onWikiLinkClick,
+}: MarkdownContentProps): Component {
   if (blocks.length === 0) {
     return createElement(Fragment, null, emptyFallback);
   }
@@ -260,6 +301,6 @@ export function MarkdownContent({ blocks, isDay, emptyFallback = null }: Markdow
   return createElement(
     Fragment,
     null,
-    blocks.map((block, idx) => renderBlock(block, isDay, `md-${idx}`))
+    blocks.map((block, idx) => renderBlock(block, isDay, `md-${idx}`, onWikiLinkClick))
   );
 }

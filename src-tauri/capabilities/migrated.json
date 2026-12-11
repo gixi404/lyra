@@ -68,6 +68,8 @@
     "core:window:allow-unmaximize",
     "core:window:allow-set-fullscreen",
     "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-unminimize",
     "core:window:allow-set-focus",
     "core:window:allow-set-resizable",
     "core:window:allow-is-visible",
@@ -79,6 +81,8 @@
     "clipboard-manager:allow-write-text",
     "autostart:allow-enable",
     "autostart:allow-disable",
-    "autostart:allow-is-enabled"
+    "autostart:allow-is-enabled",
+    "global-shortcut:allow-register",
+    "global-shortcut:allow-unregister"
   ]
 }

@@ -137,11 +137,15 @@ export function metadataOrderValid(kind: MetadataKind, path: string): boolean {
   return current === expected;
 }
 
-export async function bindMetadata(kind: MetadataKind, path: string): Promise<boolean> {
+export async function bindMetadata(
+  kind: MetadataKind,
+  path: string,
+  expectedWorkspaceEpoch: number = getActiveWorkspaceEpoch()
+): Promise<boolean> {
   if (!inTauri()) return true;
   const key = entryKey(kind, path);
   let identity: string | null;
-  try { identity = await invoke<string | null>("metadata_identity", { kind, path, create: true, legacy: false, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() }); }
+  try { identity = await invoke<string | null>("metadata_identity", { kind, path, create: true, legacy: false, expectedWorkspaceEpoch }); }
   catch (error) { pendingBindings.delete(key); throw error; }
   if (!identity) { pendingBindings.delete(key); return false; }
   const bindings = readBindings();
@@ -155,8 +159,12 @@ export async function bindMetadata(kind: MetadataKind, path: string): Promise<bo
   return true;
 }
 
-export function bindMetadataWithFeedback(kind: MetadataKind, path: string): void {
-  void bindMetadata(kind, path).then(ok => {
+export function bindMetadataWithFeedback(
+  kind: MetadataKind,
+  path: string,
+  expectedWorkspaceEpoch?: number
+): void {
+  void bindMetadata(kind, path, expectedWorkspaceEpoch).then(ok => {
     if (!ok) useToastStore.getState().addToast("error", t("metadata.verifyIdentityError"));
   }).catch(() => {
     useToastStore.getState().addToast("error", t("metadata.saveCustomizationError"));

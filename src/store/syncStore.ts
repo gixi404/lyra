@@ -414,6 +414,32 @@ export async function initCloseFlushListener(): Promise<() => void> {
   const unlisten = await appWindow.onCloseRequested(async event => {
     const state = useSyncStore.getState();
     const isOnline = typeof navigator === "undefined" || navigator.onLine;
+    const exitRequested = await invoke<boolean>("is_app_exit_requested").catch(() => true);
+
+    if (!exitRequested) {
+      event.preventDefault();
+      if (!state.dirty || !state.isConnected || !isOnline || isClosing) {
+        return;
+      }
+      isClosing = true;
+      try {
+        await performCloseFlush({
+          work: async signal => {
+            if (preSyncHandler) {
+              await preSyncHandler();
+            }
+            await state.flushBackupOnClose(signal);
+          },
+          cancelBackend: async () => {
+            await invoke("gdrive_cancel_sync");
+          },
+        });
+      } finally {
+        isClosing = false;
+      }
+      return;
+    }
+
     if (!state.dirty || !state.isConnected || !isOnline || isClosing) {
       return;
     }
@@ -447,7 +473,10 @@ export async function initCloseFlushListener(): Promise<() => void> {
   };
 }
 
-if (typeof window !== "undefined" && GDRIVE_REMOTE_SYNC_ENABLED) {
+const isQuickNoteRoute =
+  typeof window !== "undefined" && window.location?.pathname === "/quick-note";
+
+if (typeof window !== "undefined" && !isQuickNoteRoute && GDRIVE_REMOTE_SYNC_ENABLED) {
   void initSyncListeners().catch(error => logger.warn("Google Drive listeners unavailable", error));
   void initCloseFlushListener().catch(error => logger.warn("Google Drive close flush listener unavailable", error));
   window.addEventListener("online", () => {

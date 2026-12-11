@@ -3,6 +3,7 @@ use std::process::Command;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::Manager;
 
 mod default_app;
@@ -13,6 +14,7 @@ mod importer;
 mod local_identity;
 mod native_updater;
 mod pdf_export;
+mod quick_note_shortcut;
 mod spellcheck;
 #[cfg(lyra_voice)]
 mod voice;
@@ -948,6 +950,60 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
         let _ = std::fs::remove_dir_all(outside);
     }
+
+    #[test]
+    fn quick_note_arg_detection_ignores_program_name_and_matches_flag() {
+        assert!(!has_quick_note_arg(["lyra"]));
+        assert!(!has_quick_note_arg(["--quick-note"]));
+        assert!(has_quick_note_arg(["lyra", "--quick-note"]));
+        assert!(has_quick_note_arg(["lyra", "--minimized", "--quick-note"]));
+        assert!(!has_quick_note_arg(["lyra", "--quick-note=1"]));
+    }
+
+    #[test]
+    fn wayland_session_detection_from_env() {
+        assert!(is_wayland_session_from_env(Some("wayland"), None));
+        assert!(is_wayland_session_from_env(Some("Wayland"), None));
+        assert!(is_wayland_session_from_env(Some("x11"), Some("wayland-0")));
+        assert!(!is_wayland_session_from_env(Some("x11"), None));
+        assert!(!is_wayland_session_from_env(Some("x11"), Some("  ")));
+        assert!(!is_wayland_session_from_env(None, None));
+    }
+
+    #[test]
+    fn app_exit_flag_controls_hide_vs_quit_on_main_close() {
+        let exit_flag = AtomicBool::new(false);
+        assert!(!is_app_exit_allowed_with(&exit_flag));
+        assert!(should_hide_main_on_close(is_app_exit_allowed_with(&exit_flag)));
+
+        request_app_exit_with(&exit_flag);
+        assert!(is_app_exit_allowed_with(&exit_flag));
+        assert!(!should_hide_main_on_close(is_app_exit_allowed_with(&exit_flag)));
+    }
+
+    #[test]
+    fn debug_or_dev_exe_detection_catches_debug_assertions_and_target_debug_paths() {
+        assert!(is_debug_or_dev_exe(true, None));
+        assert!(is_debug_or_dev_exe(
+            false,
+            Some(Path::new("/home/user/lyra/src-tauri/target/debug/lyra"))
+        ));
+        assert!(is_debug_or_dev_exe(
+            false,
+            Some(Path::new("C:\\dev\\lyra\\src-tauri\\target\\debug\\Lyra.exe"))
+        ));
+        assert!(!is_debug_or_dev_exe(
+            false,
+            Some(Path::new("/usr/bin/lyra"))
+        ));
+        assert!(!is_debug_or_dev_exe(false, None));
+    }
+
+    #[test]
+    fn quick_note_window_dimensions_are_360_by_156() {
+        assert_eq!(QUICK_NOTE_WINDOW_WIDTH, 360.0);
+        assert_eq!(QUICK_NOTE_WINDOW_HEIGHT, 156.0);
+    }
 }
 
 /// Detecta si el proceso se inició con el argumento `--minimized` (p. ej. autostart).
@@ -957,6 +1013,43 @@ where
     S: AsRef<str>,
 {
     args.into_iter().any(|a| a.as_ref() == "--minimized")
+}
+
+/// Detecta si el proceso recibió el argumento `--quick-note` (saltando `argv[0]`).
+fn has_quick_note_arg<I, S>(args: I) -> bool
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    args.into_iter().skip(1).any(|a| a.as_ref() == "--quick-note")
+}
+
+fn is_wayland_session_from_env(
+    xdg_session_type: Option<&str>,
+    wayland_display: Option<&str>,
+) -> bool {
+    if let Some(session_type) = xdg_session_type {
+        if session_type.trim().eq_ignore_ascii_case("wayland") {
+            return true;
+        }
+    }
+    wayland_display
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn is_wayland_session() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let xdg = std::env::var("XDG_SESSION_TYPE").ok();
+        let wayland = std::env::var("WAYLAND_DISPLAY").ok();
+        is_wayland_session_from_env(xdg.as_deref(), wayland.as_deref())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
 }
 
 /// Modo de arranque minimizado (argumento `--minimized` o variable de entorno
@@ -984,8 +1077,175 @@ fn reveal_main_window(window: &tauri::WebviewWindow, force_foreground: bool) {
     let _ = window.set_focus();
 }
 
+/// Muestra y enfoca únicamente la ventana de captura rápida sin restaurar ni robar
+/// foco con la ventana principal. La crea dinámicamente en el primer uso para
+/// evitar inicializar un WebView transparente oculto en el arranque.
+const QUICK_NOTE_WINDOW_WIDTH: f64 = 360.0;
+const QUICK_NOTE_WINDOW_HEIGHT: f64 = 156.0;
+
+fn reveal_quick_note_window(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("quick-note") {
+        if window.is_visible().unwrap_or(false) {
+            let _ = window.hide();
+            return;
+        }
+        if !is_wayland_session() {
+            let _ = window.center();
+        }
+        let _ = window.show();
+        let _ = window.set_focus();
+        use tauri::Emitter;
+        let _ = window.emit("lyra://quick-note-opened", ());
+        return;
+    }
+
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        app,
+        "quick-note",
+        tauri::WebviewUrl::App("/quick-note".into()),
+    )
+    .title("Lyra — Quick Note")
+    .inner_size(QUICK_NOTE_WINDOW_WIDTH, QUICK_NOTE_WINDOW_HEIGHT)
+    .resizable(false)
+    .maximizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .decorations(false)
+    .transparent(false)
+    .focused(true)
+    .visible(true);
+
+    if !is_wayland_session() {
+        builder = builder.center();
+    }
+
+    if let Ok(window) = builder.build() {
+        let _ = window.set_focus();
+        use tauri::Emitter;
+        let _ = window.emit("lyra://quick-note-opened", ());
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn has_status_notifier_watcher() -> bool {
+    let Ok(output) = std::process::Command::new("gdbus")
+        .args([
+            "call",
+            "--session",
+            "--dest",
+            "org.freedesktop.DBus",
+            "--object-path",
+            "/org/freedesktop/DBus",
+            "--method",
+            "org.freedesktop.DBus.NameHasOwner",
+            "org.kde.StatusNotifierWatcher",
+        ])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    String::from_utf8_lossy(&output.stdout).contains("true")
+}
+
+fn should_enable_system_tray() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if is_wayland_session() && !has_status_notifier_watcher() {
+            return false;
+        }
+    }
+    true
+}
+
+fn build_system_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    use tauri::menu::{MenuBuilder, MenuItemBuilder};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+
+    let open_item = MenuItemBuilder::with_id("tray-open", "Abrir Lyra").build(app)?;
+    let quick_note_item = MenuItemBuilder::with_id("tray-quick-note", "Nota rápida").build(app)?;
+    let quit_item = MenuItemBuilder::with_id("tray-quit", "Salir").build(app)?;
+    let tray_menu = MenuBuilder::new(app)
+        .items(&[&open_item, &quick_note_item, &quit_item])
+        .build()?;
+
+    let mut tray_builder = TrayIconBuilder::new()
+        .tooltip("Lyra")
+        .menu(&tray_menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "tray-open" => {
+                if let Some(window) = app.get_webview_window("main") {
+                    reveal_main_window(&window, true);
+                }
+            }
+            "tray-quick-note" => {
+                reveal_quick_note_window(app);
+            }
+            "tray-quit" => {
+                request_app_exit_with(&ALLOW_APP_EXIT);
+                quick_note_shortcut::unregister_quick_note_shortcuts(app);
+                #[cfg(lyra_voice)]
+                if let Some(voice_state) = app.try_state::<voice::VoiceState>() {
+                    let _ = voice_state.stop_dictation();
+                }
+                if let Some(window) = app.get_webview_window("main") {
+                    if window.close().is_err() {
+                        app.exit(0);
+                    }
+                } else {
+                    app.exit(0);
+                }
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(window) = app.get_webview_window("main") {
+                    reveal_main_window(&window, true);
+                }
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon().cloned() {
+        tray_builder = tray_builder.icon(icon);
+    }
+    let _tray = tray_builder.build(app)?;
+    Ok(())
+}
+
+static ALLOW_APP_EXIT: AtomicBool = AtomicBool::new(false);
+
+fn request_app_exit_with(flag: &AtomicBool) {
+    flag.store(true, Ordering::SeqCst);
+}
+
+fn is_app_exit_allowed_with(flag: &AtomicBool) -> bool {
+    flag.load(Ordering::SeqCst)
+}
+
+fn should_hide_main_on_close(allow_exit: bool) -> bool {
+    !allow_exit
+}
+
+#[tauri::command]
+fn is_app_exit_requested() -> bool {
+    is_app_exit_allowed_with(&ALLOW_APP_EXIT)
+}
+
 #[tauri::command]
 fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
+    if has_quick_note_arg(std::env::args()) {
+        return Ok(());
+    }
     if let Some(window) = app.get_webview_window("main") {
         reveal_main_window(&window, false);
     }
@@ -995,6 +1255,20 @@ fn show_main_window(app: tauri::AppHandle) -> Result<(), String> {
 #[tauri::command]
 fn is_start_minimized() -> bool {
     start_minimized()
+}
+
+fn is_debug_or_dev_exe(debug_assertions: bool, exe_path: Option<&Path>) -> bool {
+    if debug_assertions {
+        return true;
+    }
+    exe_path
+        .map(|p| p.to_string_lossy().replace('\\', "/").contains("/target/debug/"))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn is_debug_build() -> bool {
+    is_debug_or_dev_exe(cfg!(debug_assertions), std::env::current_exe().ok().as_deref())
 }
 
 #[tauri::command]
@@ -1393,6 +1667,11 @@ fn main() {
         .manage(pending_files)
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(move |app, args, cwd| {
+            if has_quick_note_arg(&args) {
+                reveal_quick_note_window(app);
+                return;
+            }
+
             if let Some(window) = app.get_webview_window("main") {
                 reveal_main_window(&window, true);
             }
@@ -1428,6 +1707,20 @@ fn main() {
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec!["--minimized"]),
         ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, shortcut, event| {
+                    use tauri_plugin_global_shortcut::ShortcutState;
+                    if event.state() == ShortcutState::Pressed {
+                        if let Some(state) = app.try_state::<quick_note_shortcut::QuickNoteShortcutState>() {
+                            if state.matches_shortcut(shortcut) {
+                                reveal_quick_note_window(app);
+                            }
+                        }
+                    }
+                })
+                .build(),
+        )
         .setup(|app| {
             #[cfg(debug_assertions)]
             eprintln!(
@@ -1440,6 +1733,11 @@ fn main() {
                 if let Some(icon) = app.default_window_icon() {
                     let _ = window.set_icon(icon.clone());
                 }
+                #[cfg(target_os = "linux")]
+                if let Ok(gtk_win) = window.gtk_window() {
+                    use gtk::prelude::WidgetExt;
+                    gtk_win.realize();
+                }
                 if has_minimized_arg(std::env::args()) {
                     let _ = window.show();
                     let _ = window.minimize();
@@ -1451,7 +1749,22 @@ fn main() {
             if let Ok(doc_dir) = app.path().document_dir() {
                 let lyra_root = doc_dir.join("lyra");
                 match workspace::initialize_workspaces_at(&lyra_root) {
-                    Ok(init) => {
+                    Ok(mut init) => {
+                        if gdrive::REMOTE_SYNC_ENABLED && init.registry.active_workspace_id == "local" {
+                            if let Ok(account) = gdrive::auth::verify_current_account(app.handle()) {
+                                let account_ws_id = workspace::account_workspace_id_from_sub(&account.sub);
+                                if init.registry.workspaces.contains_key(&account_ws_id) {
+                                    if let Ok(account_dir) = workspace::resolve_workspace_dir(&lyra_root, &account_ws_id) {
+                                        if account_dir.is_dir() {
+                                            init.registry.active_workspace_id = account_ws_id.clone();
+                                            init.active_dir = account_dir;
+                                            init.active_rel = format!("{}/{}", workspace::WORKSPACES_DIR_NAME, account_ws_id);
+                                            let _ = workspace::persist_active_workspace_at(&lyra_root, &account_ws_id, None);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         let _ = workspace::init_workspace_gate(workspace::WorkspaceState {
                             workspace_id: init.registry.active_workspace_id.clone(),
                             workspace_dir: init.active_dir.clone(),
@@ -1500,6 +1813,9 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_millis(800));
                 let handle = app_handle.clone();
                 let _ = app_handle.run_on_main_thread(move || {
+                    if has_quick_note_arg(std::env::args()) {
+                        return;
+                    }
                     if let Some(window) = handle.get_webview_window("main") {
                         if !window.is_visible().unwrap_or(true) {
                             reveal_main_window(&window, false);
@@ -1512,20 +1828,66 @@ fn main() {
             #[cfg(lyra_voice)]
             app.manage(voice::init_voice_state(app.handle()));
 
+            if is_debug_build() {
+                use tauri_plugin_autostart::ManagerExt;
+                if app.autolaunch().is_enabled().unwrap_or(false) {
+                    let _ = app.autolaunch().disable();
+                }
+            }
+
+            let shortcut_state = quick_note_shortcut::QuickNoteShortcutState::default();
+            quick_note_shortcut::register_quick_note_shortcut(app.handle(), &shortcut_state);
+            app.manage(shortcut_state);
+
+            if should_enable_system_tray() {
+                let tray_handle = app.handle().clone();
+                let _ = app.handle().run_on_main_thread(move || {
+                    if let Err(_err) = build_system_tray(&tray_handle) {
+                        #[cfg(debug_assertions)]
+                        eprintln!("[Tray] No se pudo inicializar el ícono de bandeja: {_err}");
+                    }
+                });
+            }
+
+            if has_quick_note_arg(std::env::args()) {
+                reveal_quick_note_window(app.handle());
+            }
+
             Ok(())
         })
         .on_window_event(|window, event| {
-            #[cfg(lyra_voice)]
-            if matches!(
-                event,
-                tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
-            ) {
-                if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
-                    let _ = voice_state.stop_dictation();
+            if window.label() == "quick-note" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                return;
+            }
+            if window.label() == "main" {
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        #[cfg(lyra_voice)]
+                        if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
+                            let _ = voice_state.stop_dictation();
+                        }
+                        if should_hide_main_on_close(is_app_exit_allowed_with(&ALLOW_APP_EXIT)) {
+                            api.prevent_close();
+                            let _ = window.hide();
+                        }
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        #[cfg(lyra_voice)]
+                        if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
+                            let _ = voice_state.stop_dictation();
+                        }
+                        if is_app_exit_allowed_with(&ALLOW_APP_EXIT) {
+                            quick_note_shortcut::unregister_quick_note_shortcuts(window.app_handle());
+                            window.app_handle().exit(0);
+                        }
+                    }
+                    _ => {}
                 }
             }
-            #[cfg(not(lyra_voice))]
-            let _ = (window, event);
         })
         .invoke_handler(tauri::generate_handler![
             open_folder,
@@ -1534,7 +1896,13 @@ fn main() {
             get_default_app_status,
             get_platform_os,
             show_main_window,
+            is_app_exit_requested,
             is_start_minimized,
+            is_debug_build,
+            is_wayland_session,
+            quick_note_shortcut::get_quick_note_shortcut_status,
+            quick_note_shortcut::set_quick_note_shortcut,
+            quick_note_shortcut::retry_quick_note_shortcut_registration,
             #[cfg(lyra_voice)]
             voice::get_voice_backend_info,
             #[cfg(lyra_voice)]

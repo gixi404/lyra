@@ -1172,6 +1172,7 @@ pub async fn transition_to_account_workspace(
             if copy_local_to_account && ws.workspace_dir != dst_dir && ws.workspace_dir.exists() {
                 crate::workspace::copy_workspace_contents_isolated_at(&ws.workspace_dir, &dst_dir)?;
             }
+            crate::workspace::persist_active_workspace_at(base_lyra_dir, &desc.id, Some(&desc))?;
             ws.workspace_id = desc.id.clone();
             ws.workspace_dir = dst_dir.clone();
             ws.workspace_rel = format!("{}/{}", crate::workspace::WORKSPACES_DIR_NAME, desc.id);
@@ -1206,6 +1207,7 @@ pub async fn transition_to_local_workspace(
             if copy_to_local && ws.workspace_dir != local_dir && ws.workspace_dir.exists() {
                 crate::workspace::copy_workspace_contents_isolated_at(&ws.workspace_dir, &local_dir)?;
             }
+            crate::workspace::persist_active_workspace_at(base_lyra_dir, "local", None)?;
             ws.workspace_id = "local".to_string();
             ws.workspace_dir = local_dir.clone();
             ws.workspace_rel = format!("{}/local", crate::workspace::WORKSPACES_DIR_NAME);

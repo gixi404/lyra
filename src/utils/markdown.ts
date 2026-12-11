@@ -7,7 +7,8 @@ export type MarkdownInline =
   | { type: "bold_italic"; children: MarkdownInline[] }
   | { type: "strikethrough"; children: MarkdownInline[] }
   | { type: "code"; value: string }
-  | { type: "link"; label: MarkdownInline[]; url: string };
+  | { type: "link"; label: MarkdownInline[]; url: string }
+  | { type: "wiki_link"; target: string; label: string };
 
 export interface MarkdownListItem {
   inlines: MarkdownInline[];
@@ -181,6 +182,28 @@ export function parseInlines(text: string): MarkdownInline[] {
         result.push({ type: "code", value: text.slice(i + 1, end) });
         i = end + 1;
         continue;
+      }
+    }
+
+    // WikiLink: [[target]] or [[target|alias]]
+    if (text.startsWith("[[", i)) {
+      const closeDouble = text.indexOf("]]", i + 2);
+      if (closeDouble !== -1) {
+        const inner = text.slice(i + 2, closeDouble);
+        if (!inner.includes("\n") && !inner.includes("\r")) {
+          const pipeIdx = inner.indexOf("|");
+          const target = (pipeIdx !== -1 ? inner.slice(0, pipeIdx) : inner).trim();
+          const alias = pipeIdx !== -1 ? inner.slice(pipeIdx + 1).trim() : "";
+          if (target.length > 0 && !target.includes("[")) {
+            result.push({
+              type: "wiki_link",
+              target,
+              label: alias || target,
+            });
+            i = closeDouble + 2;
+            continue;
+          }
+        }
       }
     }
 

@@ -1,3 +1,4 @@
+import { invoke } from "@tauri-apps/api/core";
 import {
   disable as pluginDisable,
   enable as pluginEnable,
@@ -10,6 +11,10 @@ export interface AutostartAdapter {
   disable: () => Promise<void>;
 }
 
+export interface AutostartOptions {
+  isDev?: boolean;
+}
+
 const defaultAdapter: AutostartAdapter = {
   isEnabled: pluginIsEnabled,
   enable: pluginEnable,
@@ -17,12 +22,35 @@ const defaultAdapter: AutostartAdapter = {
 };
 
 /**
+ * Determines whether the app is running in development or a debug binary,
+ * where OS startup registration must remain disabled.
+ */
+export async function isAutostartRestrictedInDev(
+  overrideDev?: boolean,
+  invokeDebug: () => Promise<boolean> = () => invoke<boolean>("is_debug_build")
+): Promise<boolean> {
+  const viteDev =
+    overrideDev ??
+    Boolean((import.meta as { env?: { DEV?: boolean } }).env?.DEV);
+  if (viteDev) return true;
+  try {
+    return Boolean(await invokeDebug());
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Queries the OS autostart state safely so web/test environments without
  * Tauri IPC resolve to `false` instead of throwing.
  */
 export async function readAutostartEnabled(
-  adapter: Pick<AutostartAdapter, "isEnabled"> = defaultAdapter
+  adapter: Pick<AutostartAdapter, "isEnabled"> = defaultAdapter,
+  options: AutostartOptions = {}
 ): Promise<boolean> {
+  if (options.isDev) {
+    return false;
+  }
   try {
     return await adapter.isEnabled();
   } catch {
@@ -35,8 +63,12 @@ export async function readAutostartEnabled(
  */
 export async function setAutostartEnabled(
   nextEnabled: boolean,
-  adapter: AutostartAdapter = defaultAdapter
+  adapter: AutostartAdapter = defaultAdapter,
+  options: AutostartOptions = {}
 ): Promise<{ ok: boolean; enabled: boolean }> {
+  if (options.isDev) {
+    return { ok: false, enabled: false };
+  }
   try {
     if (nextEnabled) {
       await adapter.enable();

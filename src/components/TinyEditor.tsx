@@ -5,15 +5,22 @@ import type {
   KeyboardEvent as ReactKeyboardEvent,
   MouseEvent as ReactMouseEvent,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { readText as readClipboardText, writeText as writeClipboardText } from "@tauri-apps/plugin-clipboard-manager";
 import { twMerge } from "tailwind-merge";
 import usePreferences from "../hooks/usePreferences.ts";
+import useFile from "../hooks/useFile.ts";
 import { useSpellcheck } from "../hooks/useSpellcheck.ts";
 import { useVoiceDictation } from "../hooks/useVoiceDictation.ts";
 import useStorage from "../hooks/useStorage.ts";
 import SearchReplaceModal, { type SearchState } from "./SearchReplaceModal.tsx";
 import SpellcheckPopover, { type SpellcheckPopoverState } from "./SpellcheckPopover.tsx";
+import WikiLinkPopover, { type WikiLinkPopoverState } from "./WikiLinkPopover.tsx";
+import Modal from "./Modal.tsx";
 import EditorToolsPopover from "./EditorToolsPopover.tsx";
+import { fileStore } from "../store/fileStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
+import { flushActiveEditors } from "../utils/editorPersistence.ts";
 import { useToastStore } from "../store/toastStore.ts";
 import {
   computeDictationRangeReplacement,
@@ -22,8 +29,27 @@ import {
   type DictationAnchor,
 } from "../utils/voiceDictation.ts";
 import { editorDebug } from "../utils/editorDebug.ts";
-import { navigation, themes } from "../utils/helpers.ts";
-import { isMarkdownFile } from "../utils/noteName.ts";
+import { navigation, notification, themes } from "../utils/helpers.ts";
+import { getFileDirectory, isMarkdownFile, noteTitle } from "../utils/noteName.ts";
+import {
+  commitVisibleName,
+  resolveNewNotePhysicalPath,
+  validateVisibleEntryName,
+} from "../utils/visibleNameOps.ts";
+import { displayNoteLabel } from "../utils/visibleNames.ts";
+import {
+  adjustWikiLinksForEdit,
+  buildActiveWikiLinkDisplaySpans,
+  detectOpenWikiLink,
+  extractWikiLinks,
+  findActiveWikiLinkAtOffset,
+  parseMarkdownWithWikiLinks,
+  resolveWikiLinkTarget,
+  searchWikiLinkCandidates,
+  serializeWikiLinks,
+  type ActiveWikiLink,
+  type WikiLinkCandidate,
+} from "../utils/wikiLinks.ts";
 import {
   buildParagraphSegments,
   findSpellErrorAtOffset,
@@ -112,7 +138,7 @@ function getParagraphRange(
 }
 
 function TinyEditor({
-  content,
+  content: rawContent,
   onContentChange,
   initialCaretPos,
   readOnly = false,
@@ -137,7 +163,7 @@ function TinyEditor({
     previewInitialScrollRef = useRef<number>(0),
     caretHideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null),
     keepCaretVisibleRef = useRef<boolean>(false),
-    contentRef = useRef<string>(content),
+    contentRef = useRef<string>(rawContent),
     rafIdRef = useRef<number | null>(null),
     caretRafRef = useRef<number | null>(null),
     suppressKeepCaretCenteredRef = useRef<boolean>(false),
@@ -168,7 +194,38 @@ function TinyEditor({
     [isSearchOpen, setIsSearchOpen] = useState<boolean>(false),
     [searchState, setSearchState] = useState<SearchState | null>(null),
     [spellcheckPopover, setSpellcheckPopover] = useState<SpellcheckPopoverState | null>(null),
+    [wikiLinkPopover, setWikiLinkPopover] = useState<WikiLinkPopoverState | null>(null),
+    [wikiLinkActiveIndex, setWikiLinkActiveIndex] = useState<number>(0),
+    [pendingCreateLinkTarget, setPendingCreateLinkTarget] = useState<string | null>(null),
+    [isCreatingLinkedNote, setIsCreatingLinkedNote] = useState<boolean>(false),
+    [docState, setDocState] = useState<{ cleanText: string; links: ActiveWikiLink[] }>(() =>
+      parseMarkdownWithWikiLinks(rawContent)
+    ),
     [isCaretHiddenWhileTyping, setIsCaretHiddenWhileTyping] = useState<boolean>(false);
+
+  const content = docState.cleanText;
+  const docStateRef = useRef(docState);
+  docStateRef.current = docState;
+  const lastEmittedRawRef = useRef<string>(rawContent);
+  const pendingWikiInsertRef = useRef<ActiveWikiLink | null>(null);
+  const mouseDownPointRef = useRef<{ x: number; y: number } | null>(null);
+
+  const workspaceFiles = fileStore(state => state.files);
+  const setSelectedFile = fileStore(state => state.setSelectedFile);
+  const { readFile, createFile } = useFile();
+  const updateWikiLinkPopoverRef = useRef<(text: string, start: number, end?: number) => void>(() => {});
+
+  const emitCleanState = useCallback(
+    (nextCleanText: string, nextLinks: ActiveWikiLink[]) => {
+      const nextState = { cleanText: nextCleanText, links: nextLinks };
+      docStateRef.current = nextState;
+      setDocState(nextState);
+      const nextRaw = serializeWikiLinks(nextCleanText, nextLinks);
+      lastEmittedRawRef.current = nextRaw;
+      onContentChange(nextRaw);
+    },
+    [onContentChange]
+  );
 
   const {
     isSpellcheckActive,
@@ -178,13 +235,13 @@ function TinyEditor({
     ignoreAllOccurrences,
     getSuggestions,
   } = useSpellcheck({
-    content,
+    content: docState.cleanText,
     fileName,
     mode: spellcheckMode,
     disabled: readOnly || isPreview,
   });
 
-  contentRef.current = content;
+  contentRef.current = docState.cleanText;
 
   const stopSmoothScroll = useCallback(() => {
     if (smoothScrollRafRef.current !== null) {
@@ -228,7 +285,7 @@ function TinyEditor({
     };
   }, []);
 
-  const paragraphs = useMemo(() => content.split("\n"), [content]);
+  const paragraphs = useMemo(() => docState.cleanText.split("\n"), [docState.cleanText]);
 
   const paragraphStartIndices = useMemo(() => {
     const indices: number[] = [];
@@ -239,6 +296,11 @@ function TinyEditor({
     }
     return indices;
   }, [paragraphs]);
+
+  const wikiLinkDisplaySpans = useMemo(
+    () => buildActiveWikiLinkDisplaySpans(docState.links),
+    [docState.links]
+  );
 
   const renderParagraphContent = useCallback(
     (p: string, paraStartChar: number) => {
@@ -257,13 +319,14 @@ function TinyEditor({
         p,
         paraStartChar,
         searchInput,
-        isSpellcheckActive ? spellErrors : []
+        isSpellcheckActive ? spellErrors : [],
+        wikiLinkDisplaySpans
       );
 
       if (!segments) return p;
 
       return segments.map((seg, idx) => {
-        if (!seg.search && !seg.spellError) {
+        if (!seg.search && !seg.spellError && !seg.wikiLink) {
           return seg.text;
         }
 
@@ -278,22 +341,32 @@ function TinyEditor({
 
         const spellClass = seg.spellError ? "editor-spell-error" : "";
 
+        const wikiClass = seg.wikiLink
+          ? isDay
+            ? "text-accent-text underline decoration-accent-text/45 underline-offset-4 cursor-pointer"
+            : "text-accent underline decoration-accent/50 underline-offset-4 cursor-pointer"
+          : "";
+
+        const wikiAttrs = seg.wikiLink
+          ? { "data-wikilink-target": seg.wikiLink.target }
+          : {};
+
         if (seg.search) {
           return (
-            <mark key={idx} className={twMerge(searchClass, spellClass, "inline")}>
+            <mark key={idx} {...wikiAttrs} className={twMerge(searchClass, spellClass, wikiClass, "inline")}>
               {seg.text}
             </mark>
           );
         }
 
         return (
-          <span key={idx} className={spellClass}>
+          <span key={idx} {...wikiAttrs} className={twMerge(spellClass, wikiClass)}>
             {seg.text}
           </span>
         );
       });
     },
-    [isDay, searchState, isSpellcheckActive, spellErrors]
+    [isDay, searchState, isSpellcheckActive, spellErrors, wikiLinkDisplaySpans]
   );
 
   const updateScrollThumb = useCallback(() => {
@@ -754,6 +827,13 @@ function TinyEditor({
       lastSnapshotRef.current.caretPos = textareaRef.current.selectionStart;
       lastSnapshotRef.current.scrollTop = textareaRef.current.scrollTop;
     }
+    if (textareaRef.current) {
+      updateWikiLinkPopoverRef.current(
+        textareaRef.current.value,
+        textareaRef.current.selectionStart ?? 0,
+        textareaRef.current.selectionEnd ?? 0
+      );
+    }
   }, [updateCaretState]);
 
   const handleInteractionWithDebug = useCallback(
@@ -791,6 +871,7 @@ function TinyEditor({
 
   interface HistorySnapshot {
     content: string;
+    links: ActiveWikiLink[];
     caretPos: number;
     scrollTop: number;
   }
@@ -798,10 +879,25 @@ function TinyEditor({
   const undoStackRef = useRef<HistorySnapshot[]>([]);
   const redoStackRef = useRef<HistorySnapshot[]>([]);
   const lastSnapshotRef = useRef<HistorySnapshot>({
-    content,
+    content: docState.cleanText,
+    links: docState.links,
     caretPos: typeof initialCaretPos === "number" ? initialCaretPos : 0,
     scrollTop: 0,
   });
+
+  useEffect(() => {
+    if (rawContent === lastEmittedRawRef.current) return;
+    lastEmittedRawRef.current = rawContent;
+    const parsed = parseMarkdownWithWikiLinks(rawContent);
+    docStateRef.current = parsed;
+    setDocState(parsed);
+    lastSnapshotRef.current = {
+      content: parsed.cleanText,
+      links: parsed.links,
+      caretPos: Math.min(lastSnapshotRef.current.caretPos, parsed.cleanText.length),
+      scrollTop: lastSnapshotRef.current.scrollTop,
+    };
+  }, [rawContent]);
   const isTypingWordRef = useRef<boolean>(false);
   const wordTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -836,13 +932,15 @@ function TinyEditor({
 
     if (undoStackRef.current.length === 0) return;
 
-    const currentContent = contentRef.current;
+    const currentState = docStateRef.current;
+    const currentContent = currentState.cleanText;
     const textarea = textareaRef.current;
     const currentCaret = textarea ? textarea.selectionStart : currentContent.length;
     const currentScrollTop = textarea ? textarea.scrollTop : 0;
 
     redoStackRef.current.push({
       content: currentContent,
+      links: currentState.links,
       caretPos: currentCaret,
       scrollTop: currentScrollTop,
     });
@@ -854,7 +952,7 @@ function TinyEditor({
     lastSnapshotRef.current = targetSnapshot;
     isTypingWordRef.current = false;
 
-    onContentChange(targetSnapshot.content);
+    emitCleanState(targetSnapshot.content, targetSnapshot.links);
 
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
@@ -874,7 +972,7 @@ function TinyEditor({
       keepCaretCentered();
       setActiveParaRange(getParagraphRange(targetSnapshot.content, targetCaret, targetCaret));
     });
-  }, [onContentChange, syncScrollPos, keepCaretCentered, stopSmoothScroll]);
+  }, [emitCleanState, syncScrollPos, keepCaretCentered, stopSmoothScroll]);
 
   const handleRedo = useCallback(() => {
     if (wordTimerRef.current) {
@@ -884,13 +982,15 @@ function TinyEditor({
 
     if (redoStackRef.current.length === 0) return;
 
-    const currentContent = contentRef.current;
+    const currentState = docStateRef.current;
+    const currentContent = currentState.cleanText;
     const textarea = textareaRef.current;
     const currentCaret = textarea ? textarea.selectionStart : currentContent.length;
     const currentScrollTop = textarea ? textarea.scrollTop : 0;
 
     undoStackRef.current.push({
       content: currentContent,
+      links: currentState.links,
       caretPos: currentCaret,
       scrollTop: currentScrollTop,
     });
@@ -902,7 +1002,7 @@ function TinyEditor({
     lastSnapshotRef.current = targetSnapshot;
     isTypingWordRef.current = false;
 
-    onContentChange(targetSnapshot.content);
+    emitCleanState(targetSnapshot.content, targetSnapshot.links);
 
     if (rafIdRef.current !== null) {
       cancelAnimationFrame(rafIdRef.current);
@@ -922,7 +1022,7 @@ function TinyEditor({
       keepCaretCentered();
       setActiveParaRange(getParagraphRange(targetSnapshot.content, targetCaret, targetCaret));
     });
-  }, [onContentChange, syncScrollPos, keepCaretCentered, stopSmoothScroll]);
+  }, [emitCleanState, syncScrollPos, keepCaretCentered, stopSmoothScroll]);
 
   const getCaretScreenCoords = useCallback((position: number): { x: number; y: number } => {
     const textarea = textareaRef.current;
@@ -1074,6 +1174,212 @@ function TinyEditor({
     [stopSmoothScroll, syncScrollPos]
   );
 
+  const updateWikiLinkPopover = useCallback(
+    (text: string, selectionStart: number, selectionEnd?: number) => {
+      if (readOnly || isPreview || (selectionEnd !== undefined && selectionEnd !== selectionStart)) {
+        setWikiLinkPopover(null);
+        return;
+      }
+      const openMatch = detectOpenWikiLink(text, selectionStart);
+      if (!openMatch) {
+        setWikiLinkPopover(null);
+        return;
+      }
+      const candidates = searchWikiLinkCandidates(openMatch.query, workspaceFiles, {
+        currentFileName: fileName,
+        limit: 10,
+      });
+      const coords = getCaretScreenCoords(openMatch.start);
+      setWikiLinkPopover(prev => {
+        if (!prev || prev.query !== openMatch.query) {
+          setWikiLinkActiveIndex(0);
+        } else {
+          setWikiLinkActiveIndex(idx => (candidates.length === 0 ? 0 : Math.min(idx, candidates.length - 1)));
+        }
+        return {
+          x: coords.x,
+          y: coords.y,
+          start: openMatch.start,
+          end: openMatch.end,
+          query: openMatch.query,
+          candidates,
+        };
+      });
+    },
+    [readOnly, isPreview, workspaceFiles, fileName, getCaretScreenCoords]
+  );
+
+  updateWikiLinkPopoverRef.current = updateWikiLinkPopover;
+
+  const handleCloseWikiLinkPopover = useCallback(() => {
+    setWikiLinkPopover(null);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const handleSelectWikiLinkCandidate = useCallback(
+    (candidate: WikiLinkCandidate) => {
+      const textarea = textareaRef.current;
+      if (!textarea || !wikiLinkPopover) return;
+
+      const currentVal = textarea.value;
+      const { start, end } = wikiLinkPopover;
+      if (start < 0 || end > currentVal.length || start > end) {
+        setWikiLinkPopover(null);
+        return;
+      }
+
+      const label = candidate.title;
+      const target = candidate.insertTarget;
+      const savedScrollTop = textarea.scrollTop;
+      const savedScrollLeft = textarea.scrollLeft;
+      suppressKeepCaretCenteredRef.current = true;
+      pendingWikiInsertRef.current = {
+        start,
+        end: start + label.length,
+        target,
+        label,
+      };
+      textarea.focus({ preventScroll: true });
+      textarea.setSelectionRange(start, end);
+
+      let inserted: boolean;
+      try {
+        inserted = document.execCommand("insertText", false, label);
+      } catch {
+        inserted = false;
+      }
+
+      if (!inserted || textarea.value.slice(start, start + label.length) !== label) {
+        pendingWikiInsertRef.current = null;
+        const nextVal = currentVal.slice(0, start) + label + currentVal.slice(end);
+        const newCaret = start + label.length;
+        const prevState = docStateRef.current;
+        const adjusted = adjustWikiLinksForEdit(prevState.cleanText, nextVal, prevState.links);
+        const nextLinks = [
+          ...adjusted,
+          { start, end: newCaret, target, label },
+        ].sort((a, b) => a.start - b.start);
+
+        undoStackRef.current.push({
+          content: currentVal,
+          links: prevState.links,
+          caretPos: end,
+          scrollTop: savedScrollTop,
+        });
+        if (undoStackRef.current.length > 100) undoStackRef.current.shift();
+        redoStackRef.current = [];
+        lastSnapshotRef.current = {
+          content: nextVal,
+          links: nextLinks,
+          caretPos: newCaret,
+          scrollTop: savedScrollTop,
+        };
+        emitCleanState(nextVal, nextLinks);
+        requestAnimationFrame(() => {
+          const el = textareaRef.current;
+          if (!el) return;
+          el.focus({ preventScroll: true });
+          el.setSelectionRange(newCaret, newCaret);
+        });
+      }
+
+      setWikiLinkPopover(null);
+      restoreScrollExact(savedScrollTop, savedScrollLeft);
+    },
+    [wikiLinkPopover, emitCleanState, restoreScrollExact]
+  );
+
+  const handleOpenWikiLink = useCallback(
+    async (rawTarget: string) => {
+      const target = rawTarget.trim();
+      if (!target) return;
+
+      const latestFiles = fileStore.getState().files;
+      const resolution = resolveWikiLinkTarget(target, latestFiles, fileName);
+
+      if (resolution.file) {
+        if (resolution.file === fileName) return;
+        try {
+          await flushActiveEditors();
+          const targetContent = await readFile(resolution.file);
+          setSelectedFile({ name: resolution.file, content: targetContent });
+        } catch {
+          notification("error", t("explorer.cannotOpenNote", { name: displayNoteLabel(resolution.file) }));
+        }
+        return;
+      }
+
+      if (readOnly) {
+        notification("info", t("editor.wikiLinkNotFound", { name: target }));
+        return;
+      }
+
+      setPendingCreateLinkTarget(target);
+    },
+    [fileName, readFile, setSelectedFile, readOnly, t]
+  );
+
+  const handleConfirmCreateLinkedNote = useCallback(async () => {
+    if (!pendingCreateLinkTarget || isCreatingLinkedNote) return;
+    const rawTarget = pendingCreateLinkTarget.trim().replace(/\\/g, "/");
+    const lastSlash = rawTarget.lastIndexOf("/");
+    const targetFolder = lastSlash !== -1 ? rawTarget.slice(0, lastSlash).trim() : getFileDirectory(fileName ?? "");
+    const noteInput = lastSlash !== -1 ? rawTarget.slice(lastSlash + 1).trim() : rawTarget;
+
+    const validation = validateVisibleEntryName(noteInput, "file");
+    if (!validation.ok) {
+      notification("error", validation.reason ?? t("editor.wikiLinkInvalidTarget", { name: rawTarget }));
+      setPendingCreateLinkTarget(null);
+      return;
+    }
+
+    setIsCreatingLinkedNote(true);
+    try {
+      if (targetFolder) {
+        const existingFolders = fileStore.getState().folders;
+        const segments = targetFolder.split("/").filter(Boolean);
+        let built = "";
+        for (const seg of segments) {
+          const segValidation = validateVisibleEntryName(seg, "folder");
+          if (!segValidation.ok) {
+            notification("error", segValidation.reason ?? t("editor.wikiLinkInvalidTarget", { name: rawTarget }));
+            setPendingCreateLinkTarget(null);
+            return;
+          }
+          built = built ? `${built}/${seg}` : seg;
+          if (!existingFolders.includes(built)) {
+            await invoke("create_folder", {
+              relativePath: built,
+              expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),
+            });
+            fileStore.getState().setFolders([...fileStore.getState().folders, built]);
+            commitVisibleName(built, "folder", seg);
+          }
+        }
+      }
+
+      const { physicalPath, visibleSegment } = resolveNewNotePhysicalPath(noteInput, targetFolder);
+      const heading = noteTitle(visibleSegment);
+      const initialContent = `# ${heading}\n\n`;
+      const displayName = await createFile(physicalPath, initialContent);
+      commitVisibleName(displayName, "file", visibleSegment);
+      fileStore.getState().updateListFiles(displayName);
+      setPendingCreateLinkTarget(null);
+      setSelectedFile({
+        name: displayName,
+        content: initialContent,
+        initialCaretPos: initialContent.length,
+      });
+    } catch {
+      notification("error", t("explorer.cannotCreateNote", { name: rawTarget }));
+      setPendingCreateLinkTarget(null);
+    } finally {
+      setIsCreatingLinkedNote(false);
+    }
+  }, [pendingCreateLinkTarget, isCreatingLinkedNote, fileName, createFile, setSelectedFile, t]);
+
   const applyFullTextWithUndo = useCallback(
     (nextVal: string, targetCaret: number) => {
       const textarea = textareaRef.current;
@@ -1095,8 +1401,11 @@ function TinyEditor({
       }
 
       if (!inserted || textarea.value !== nextVal) {
+        const prevState = docStateRef.current;
+        const nextLinks = adjustWikiLinksForEdit(prevState.cleanText, nextVal, prevState.links);
         undoStackRef.current.push({
           content: currentVal,
+          links: prevState.links,
           caretPos: textarea.selectionStart,
           scrollTop: textarea.scrollTop,
         });
@@ -1104,10 +1413,11 @@ function TinyEditor({
         redoStackRef.current = [];
         lastSnapshotRef.current = {
           content: nextVal,
+          links: nextLinks,
           caretPos: safeCaret,
           scrollTop: textarea.scrollTop,
         };
-        onContentChange(nextVal);
+        emitCleanState(nextVal, nextLinks);
       }
 
       requestAnimationFrame(() => {
@@ -1118,7 +1428,7 @@ function TinyEditor({
       });
       restoreScrollExact(savedScrollTop, savedScrollLeft);
     },
-    [onContentChange, restoreScrollExact]
+    [emitCleanState, restoreScrollExact]
   );
 
   const getActiveClipboardRange = useCallback((): { start: number; end: number } | null => {
@@ -1260,6 +1570,14 @@ function TinyEditor({
       }
 
       if (e.key === "Escape") {
+        if (wikiLinkPopover) {
+          e.preventDefault();
+          setWikiLinkPopover(null);
+          requestAnimationFrame(() => {
+            textareaRef.current?.focus({ preventScroll: true });
+          });
+          return;
+        }
         if (spellcheckPopover) {
           e.preventDefault();
           setSpellcheckPopover(null);
@@ -1302,6 +1620,20 @@ function TinyEditor({
 
       const isCmdOrCtrl = e.ctrlKey || e.metaKey;
       if (!isCmdOrCtrl) return;
+
+      if (!e.altKey && e.key === "Enter" && !isPreview && target === textareaRef.current) {
+        const textarea = textareaRef.current;
+        if (textarea) {
+          const offset = textarea.selectionStart ?? 0;
+          const link = findActiveWikiLinkAtOffset(docStateRef.current.links, offset, true);
+          if (link) {
+            e.preventDefault();
+            setWikiLinkPopover(null);
+            void handleOpenWikiLink(link.target);
+            return;
+          }
+        }
+      }
 
       if (!readOnly && !isPreview && isVoiceToggleShortcut(e)) {
         e.preventDefault();
@@ -1390,6 +1722,8 @@ function TinyEditor({
     isPreview,
     goTo,
     spellcheckPopover,
+    wikiLinkPopover,
+    handleOpenWikiLink,
     isSpellcheckActive,
     readOnly,
     spellErrors,
@@ -1405,16 +1739,49 @@ function TinyEditor({
       if (!isDictationMutatingRef.current && dictationAnchorRef.current !== null) {
         dictationAnchorRef.current = null;
       }
-      const newVal = e.target.value;
+      const rawNewVal = e.target.value;
       const textarea = e.target;
-      const caretPos = textarea.selectionStart || 0;
+      let caretPos = textarea.selectionStart || 0;
       const scrollTop = textarea.scrollTop || 0;
-      const oldVal = content;
+      const prevState = docStateRef.current;
+      const oldVal = prevState.cleanText;
 
-      if (newVal === oldVal) return;
+      if (rawNewVal === oldVal) return;
+
+      let newVal = rawNewVal;
+      let nextLinks = adjustWikiLinksForEdit(oldVal, newVal, prevState.links);
+
+      const pendingInsert = pendingWikiInsertRef.current;
+      if (pendingInsert) {
+        pendingWikiInsertRef.current = null;
+        nextLinks = [...nextLinks, pendingInsert].sort((a, b) => a.start - b.start);
+      } else {
+        const literalLinks = extractWikiLinks(newVal);
+        if (literalLinks.length > 0) {
+          const lit = literalLinks[0];
+          const label = lit.alias ?? lit.target;
+          const collapsed = newVal.slice(0, lit.start) + label + newVal.slice(lit.end);
+          nextLinks = adjustWikiLinksForEdit(newVal, collapsed, nextLinks);
+          nextLinks = [
+            ...nextLinks,
+            { start: lit.start, end: lit.start + label.length, target: lit.target, label },
+          ].sort((a, b) => a.start - b.start);
+          if (caretPos >= lit.end) {
+            caretPos -= lit.raw.length - label.length;
+          } else if (caretPos > lit.start) {
+            caretPos = lit.start + label.length;
+          }
+          newVal = collapsed;
+          requestAnimationFrame(() => {
+            const el = textareaRef.current;
+            if (!el) return;
+            el.setSelectionRange(caretPos, caretPos);
+          });
+        }
+      }
 
       const lenDiff = Math.abs(newVal.length - oldVal.length);
-      const isBulkEdit = lenDiff > 2;
+      const isBulkEdit = lenDiff > 2 || pendingInsert !== null;
       const lastCharTyped =
         newVal.length > oldVal.length && caretPos > 0
           ? newVal[caretPos - 1]
@@ -1432,14 +1799,14 @@ function TinyEditor({
         undoStackRef.current.push(lastSnapshotRef.current);
         if (undoStackRef.current.length > 100) undoStackRef.current.shift();
         redoStackRef.current = [];
-        lastSnapshotRef.current = { content: newVal, caretPos, scrollTop };
+        lastSnapshotRef.current = { content: newVal, links: nextLinks, caretPos, scrollTop };
         isTypingWordRef.current = false;
       } else if (isSpaceOrNewline) {
         if (wordTimerRef.current) {
           clearTimeout(wordTimerRef.current);
           wordTimerRef.current = null;
         }
-        lastSnapshotRef.current = { content: newVal, caretPos, scrollTop };
+        lastSnapshotRef.current = { content: newVal, links: nextLinks, caretPos, scrollTop };
         redoStackRef.current = [];
         isTypingWordRef.current = false;
       } else {
@@ -1457,12 +1824,12 @@ function TinyEditor({
 
         wordTimerRef.current = setTimeout(() => {
           isTypingWordRef.current = false;
-          lastSnapshotRef.current = { content: newVal, caretPos, scrollTop };
+          lastSnapshotRef.current = { content: newVal, links: nextLinks, caretPos, scrollTop };
           wordTimerRef.current = null;
         }, 800);
       }
 
-      onContentChange(newVal);
+      emitCleanState(newVal, nextLinks);
       markTyping();
       if (keepCaretVisibleRef.current) {
         keepCaretVisibleRef.current = false;
@@ -1490,15 +1857,34 @@ function TinyEditor({
         pendingParticlesRef.current = true;
       }
       updateCaretState();
+      updateWikiLinkPopover(newVal, caretPos, caretPos);
       if (!suppressKeepCaretCenteredRef.current) {
         keepCaretCentered();
       }
     },
-    [content, onContentChange, markTyping, isCaretParticlesEnabled, updateCaretState, keepCaretCentered]
+    [emitCleanState, markTyping, isCaretParticlesEnabled, updateCaretState, updateWikiLinkPopover, keepCaretCentered]
   );
 
   const isSearchActive = searchState !== null && searchState.query.trim().length > 0;
-  const needsDisplayLayer = isParagraphFocus || isSearchActive || isSpellcheckActive;
+  const needsDisplayLayer = isParagraphFocus || isSearchActive || isSpellcheckActive || docState.links.length > 0;
+
+  const getWikiLinkFromDisplayPoint = useCallback((clientX: number, clientY: number): string | null => {
+    const textarea = textareaRef.current;
+    const display = displayRef.current;
+    if (!textarea || !display || docStateRef.current.links.length === 0) return null;
+
+    const prevTextareaPE = textarea.style.pointerEvents;
+    const prevDisplayPE = display.style.pointerEvents;
+    textarea.style.pointerEvents = "none";
+    display.style.pointerEvents = "auto";
+    try {
+      const hit = document.elementFromPoint(clientX, clientY)?.closest<HTMLElement>("[data-wikilink-target]");
+      return hit?.dataset.wikilinkTarget ?? null;
+    } finally {
+      textarea.style.pointerEvents = prevTextareaPE;
+      display.style.pointerEvents = prevDisplayPE;
+    }
+  }, []);
 
   const getOffsetFromDisplayPoint = useCallback((clientX: number, clientY: number): number | null => {
     const textarea = textareaRef.current;
@@ -1614,8 +2000,11 @@ function TinyEditor({
         const nextVal =
           currentVal.slice(0, error.start) + suggestion + currentVal.slice(error.end);
         const newCaret = error.start + suggestion.length;
+        const prevState = docStateRef.current;
+        const nextLinks = adjustWikiLinksForEdit(prevState.cleanText, nextVal, prevState.links);
         undoStackRef.current.push({
           content: currentVal,
+          links: prevState.links,
           caretPos: textarea.selectionStart,
           scrollTop: textarea.scrollTop,
         });
@@ -1623,10 +2012,11 @@ function TinyEditor({
         redoStackRef.current = [];
         lastSnapshotRef.current = {
           content: nextVal,
+          links: nextLinks,
           caretPos: newCaret,
           scrollTop: textarea.scrollTop,
         };
-        onContentChange(nextVal);
+        emitCleanState(nextVal, nextLinks);
         requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (!el) return;
@@ -1636,7 +2026,7 @@ function TinyEditor({
       }
       restoreScrollExact(savedScrollTop, savedScrollLeft);
     },
-    [onContentChange, restoreScrollExact]
+    [emitCleanState, restoreScrollExact]
   );
 
   const handleReplaceAllSpellOccurrences = useCallback(
@@ -1679,7 +2069,9 @@ function TinyEditor({
       isDictationMutatingRef.current = true;
       dictationAnchorRef.current = edit.nextAnchor;
 
-      onContentChange(edit.nextText);
+      const prevState = docStateRef.current;
+      const nextLinks = adjustWikiLinksForEdit(prevState.cleanText, edit.nextText, prevState.links);
+      emitCleanState(edit.nextText, nextLinks);
 
       requestAnimationFrame(() => {
         const el = textareaRef.current;
@@ -1692,7 +2084,7 @@ function TinyEditor({
       });
       preserveScrollAfterPaste(savedScrollTop, savedScrollLeft);
     },
-    [onContentChange, preserveScrollAfterPaste, readOnly, updateCaretState]
+    [emitCleanState, preserveScrollAfterPaste, readOnly, updateCaretState]
   );
 
   const handleVoiceFinalText = useCallback(
@@ -1736,8 +2128,11 @@ function TinyEditor({
         const preDictationVal = anchor
           ? currentVal.slice(0, anchor.start) + currentVal.slice(anchor.end)
           : currentVal;
+        const prevState = docStateRef.current;
+        const nextLinks = adjustWikiLinksForEdit(prevState.cleanText, edit.nextText, prevState.links);
         undoStackRef.current.push({
           content: preDictationVal,
+          links: prevState.links,
           caretPos: edit.replaceStart,
           scrollTop: savedScrollTop,
         });
@@ -1745,10 +2140,11 @@ function TinyEditor({
         redoStackRef.current = [];
         lastSnapshotRef.current = {
           content: edit.nextText,
+          links: nextLinks,
           caretPos: edit.caretPos,
           scrollTop: savedScrollTop,
         };
-        onContentChange(edit.nextText);
+        emitCleanState(edit.nextText, nextLinks);
         requestAnimationFrame(() => {
           const el = textareaRef.current;
           if (!el) return;
@@ -1760,7 +2156,7 @@ function TinyEditor({
       isDictationMutatingRef.current = false;
       preserveScrollAfterPaste(savedScrollTop, savedScrollLeft);
     },
-    [onContentChange, preserveScrollAfterPaste, readOnly, updateCaretState]
+    [emitCleanState, preserveScrollAfterPaste, readOnly, updateCaretState]
   );
 
   const handleVoiceError = useCallback(
@@ -1934,8 +2330,12 @@ function TinyEditor({
       <SearchReplaceModal
         isOpen={isSearchOpen}
         onClose={() => setIsSearchOpen(false)}
-        content={content}
-        onContentChange={onContentChange}
+        content={docState.cleanText}
+        onContentChange={nextClean => {
+          const prevState = docStateRef.current;
+          const nextLinks = adjustWikiLinksForEdit(prevState.cleanText, nextClean, prevState.links);
+          emitCleanState(nextClean, nextLinks);
+        }}
         textareaRef={textareaRef}
         onSearchStateChange={setSearchState}
       />
@@ -1958,6 +2358,29 @@ function TinyEditor({
         onCut={handleClipboardCut}
         onCopy={handleClipboardCopy}
         onPaste={handleClipboardPaste}
+      />
+
+      <WikiLinkPopover
+        state={wikiLinkPopover}
+        activeIndex={wikiLinkActiveIndex}
+        isDay={isDay}
+        onActiveIndexChange={setWikiLinkActiveIndex}
+        onSelect={handleSelectWikiLinkCandidate}
+        onClose={handleCloseWikiLinkPopover}
+      />
+
+      <Modal
+        isOpen={pendingCreateLinkTarget !== null}
+        onClose={() => {
+          if (!isCreatingLinkedNote) setPendingCreateLinkTarget(null);
+        }}
+        onConfirm={() => {
+          void handleConfirmCreateLinkedNote();
+        }}
+        title={t("editor.wikiLinkMissingTitle")}
+        description={t("editor.wikiLinkMissingDescription", { name: pendingCreateLinkTarget ?? "" })}
+        confirmText={t("editor.wikiLinkCreateConfirm")}
+        busy={isCreatingLinkedNote}
       />
 
       {/* Capa de fondo para el modo foco por párrafo o búsqueda (Réplica continua 1:1) */}
@@ -2038,7 +2461,44 @@ function TinyEditor({
         onChange={handleChange}
         onInput={markTyping}
         onKeyDown={(e) => {
+          if (wikiLinkPopover) {
+            if (e.key === "ArrowDown" && wikiLinkPopover.candidates.length > 0) {
+              e.preventDefault();
+              setWikiLinkActiveIndex(prev => (prev + 1) % wikiLinkPopover.candidates.length);
+              return;
+            }
+            if (e.key === "ArrowUp" && wikiLinkPopover.candidates.length > 0) {
+              e.preventDefault();
+              setWikiLinkActiveIndex(prev => (prev - 1 + wikiLinkPopover.candidates.length) % wikiLinkPopover.candidates.length);
+              return;
+            }
+            if ((e.key === "Enter" || e.key === "Tab") && !e.ctrlKey && !e.metaKey && !e.altKey && wikiLinkPopover.candidates.length > 0) {
+              e.preventDefault();
+              const chosen = wikiLinkPopover.candidates[wikiLinkActiveIndex] ?? wikiLinkPopover.candidates[0];
+              if (chosen) handleSelectWikiLinkCandidate(chosen);
+              return;
+            }
+          }
           const el = textareaRef.current;
+          if (
+            !wikiLinkPopover &&
+            !isPreview &&
+            e.key === "Enter" &&
+            !e.ctrlKey &&
+            !e.metaKey &&
+            !e.altKey &&
+            !e.shiftKey &&
+            el &&
+            el.selectionStart === el.selectionEnd
+          ) {
+            const offset = el.selectionStart ?? 0;
+            const activeLink = findActiveWikiLinkAtOffset(docStateRef.current.links, offset, false);
+            if (activeLink && offset > activeLink.start && offset < activeLink.end) {
+              e.preventDefault();
+              void handleOpenWikiLink(activeLink.target);
+              return;
+            }
+          }
           const isSpaceInMiddle =
             !isCaretHiddenWhileTyping &&
             e.key === " " &&
@@ -2081,6 +2541,7 @@ function TinyEditor({
         }}
         onKeyUp={handleKeyUp}
         onMouseDown={(e) => {
+          mouseDownPointRef.current = { x: e.clientX, y: e.clientY };
           if (caretHideTimerRef.current !== null) {
             clearTimeout(caretHideTimerRef.current);
             caretHideTimerRef.current = null;
@@ -2100,7 +2561,39 @@ function TinyEditor({
           });
           handleInteraction();
         }}
-        onClick={handleInteractionWithDebug}
+        onClick={(e) => {
+          const textarea = textareaRef.current;
+          const downPt = mouseDownPointRef.current;
+          const isSmallClick =
+            !downPt ||
+            (Math.abs(e.clientX - downPt.x) < 5 && Math.abs(e.clientY - downPt.y) < 5);
+
+          if (
+            !isPreview &&
+            textarea &&
+            isSmallClick &&
+            textarea.selectionStart === textarea.selectionEnd &&
+            docStateRef.current.links.length > 0
+          ) {
+            const hitTarget = getWikiLinkFromDisplayPoint(e.clientX, e.clientY);
+            const fallbackLink =
+              !hitTarget && (e.ctrlKey || e.metaKey)
+                ? findActiveWikiLinkAtOffset(
+                    docStateRef.current.links,
+                    getOffsetFromDisplayPoint(e.clientX, e.clientY) ?? textarea.selectionStart ?? 0,
+                    true
+                  )
+                : null;
+            const targetToOpen = hitTarget ?? fallbackLink?.target ?? null;
+            if (targetToOpen) {
+              e.preventDefault();
+              setWikiLinkPopover(null);
+              void handleOpenWikiLink(targetToOpen);
+              return;
+            }
+          }
+          handleInteractionWithDebug(e);
+        }}
         onSelect={(e) => {
           const el = textareaRef.current;
           if (el && el.selectionStart !== el.selectionEnd) {
@@ -2172,12 +2665,15 @@ function TinyEditor({
 
       {isPreview && (
         <MarkdownPreview
-          content={content}
+          content={rawContent}
           isDay={isDay}
           fontClass={fontClass}
           fontSize={fontSize}
           letterSpacing={letterSpacing}
           scrollRef={previewRef}
+          onWikiLinkClick={target => {
+            void handleOpenWikiLink(target);
+          }}
         />
       )}
 

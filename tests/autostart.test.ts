@@ -7,6 +7,7 @@ import {
   WORKSPACE_PERSISTENT_KEYS,
 } from "../src/utils/persistentPreferences.ts";
 import {
+  isAutostartRestrictedInDev,
   readAutostartEnabled,
   setAutostartEnabled,
   type AutostartAdapter,
@@ -98,7 +99,35 @@ test("Preferences ubica el toggle de autoarranque debajo de Editor predeterminad
   );
   assert.ok(code.includes("readAutostartEnabled"));
   assert.ok(code.includes("setAutostartEnabled"));
+  assert.ok(code.includes("isAutostartRestrictedInDev"));
+  assert.ok(code.includes("autostartDevRestricted"));
   assert.ok(code.includes('role="switch"'));
+});
+
+test("en modo desarrollo/debug el autoarranque se reporta deshabilitado y nunca invoca enable()", async () => {
+  let enableCalls = 0;
+  let disableCalls = 0;
+
+  const adapter: AutostartAdapter = {
+    isEnabled: async () => true,
+    enable: async () => {
+      enableCalls += 1;
+    },
+    disable: async () => {
+      disableCalls += 1;
+    },
+  };
+
+  assert.equal(await isAutostartRestrictedInDev(true, async () => false), true);
+  assert.equal(await isAutostartRestrictedInDev(false, async () => true), true);
+  assert.equal(await isAutostartRestrictedInDev(false, async () => false), false);
+
+  assert.equal(await readAutostartEnabled(adapter, { isDev: true }), false);
+
+  const res = await setAutostartEnabled(true, adapter, { isDev: true });
+  assert.deepEqual(res, { ok: false, enabled: false });
+  assert.equal(enableCalls, 0);
+  assert.equal(disableCalls, 0);
 });
 
 test("migrated.json incluye permisos de autostart", () => {

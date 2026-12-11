@@ -16,6 +16,11 @@ import { logger } from "./utils/logger.ts";
 import { reconcilePendingDeletedCleanup } from "./utils/deletedPathCleanup.ts";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "./utils/gdriveRemote.ts";
 import { hydrateSortOptionFromStorage } from "./store/searchStore.ts";
+import { PAGES } from "./utils/consts.ts";
+import { listen } from "@tauri-apps/api/event";
+
+const isQuickNoteWindow =
+  typeof window !== "undefined" && window.location.pathname === PAGES.quickNote;
 
 const root = document.getElementById("root") as Container;
 
@@ -69,68 +74,77 @@ createRoot(root).render(
     <Suspense fallback={<div className="w-full min-h-screen bg-[#101010] light:bg-[#F7F8FA]" />}>
       <RouterProvider router={router} future={{ v7_startTransition: true }} />
     </Suspense>
-    <Toast />
-    {GDRIVE_REMOTE_SYNC_ENABLED ? <DriveConnectionModal /> : null}
+    {!isQuickNoteWindow ? <Toast /> : null}
+    {!isQuickNoteWindow && GDRIVE_REMOTE_SYNC_ENABLED ? <DriveConnectionModal /> : null}
   </StrictMode>
 );
 
+if (!isQuickNoteWindow) {
+  // Inicializar notificador y drenado de recuperaciones de archivos temporales
+  void initRecoveryNotifier();
 
-// Inicializar notificador y drenado de recuperaciones de archivos temporales
-void initRecoveryNotifier();
+  // Inicializar escucha y drenado de archivos abiertos desde el sistema operativo
+  void initExternalFileListener();
 
-// Inicializar escucha y drenado de archivos abiertos desde el sistema operativo
-void initExternalFileListener();
-
-// Notificar si la app acaba de ser actualizada
-setTimeout(() => {
-  void notifyIfJustUpdated();
-}, 600);
-
-// Comprobación de actualizaciones al iniciar si hay conexión a internet
-if (typeof navigator !== "undefined" && navigator.onLine) {
+  // Notificar si la app acaba de ser actualizada
   setTimeout(() => {
-    void checkAndApplyUpdate(false);
-  }, 2500);
-}
+    void notifyIfJustUpdated();
+  }, 600);
 
-// Inicializar estado local y, solo si está habilitado, Google Drive remoto.
-void (async () => {
-  try {
-    await initStartupPreferences();
-    hydrateSortOptionFromStorage();
-    // Reconciliación tras reinicio: limpiar prefs de eliminaciones completadas pendientes,
-    // sin borrar prefs de elementos nuevos que reutilicen rutas antiguas.
-    await reconcilePendingDeletedCleanup();
-    await initializeArchiveState();
-    if (GDRIVE_REMOTE_SYNC_ENABLED) {
-      await useSyncStore.getState().fetchStatus();
-      const syncState = useSyncStore.getState();
-      if (
-        syncState.isConnected &&
-        typeof navigator !== "undefined" &&
-        navigator.onLine
-      ) {
-        setTimeout(() => {
-          void useSyncStore.getState().syncNow(true);
-        }, 1500);
-      }
-    }
-  } catch (error) {
-    logger.error("Could not initialize archive state", error);
+  // Comprobación de actualizaciones al iniciar si hay conexión a internet
+  if (typeof navigator !== "undefined" && navigator.onLine) {
+    setTimeout(() => {
+      void checkAndApplyUpdate(false);
+    }, 2500);
   }
-})();
 
-if (typeof window !== "undefined") {
-  window.addEventListener("online", () => {
-    void checkAndApplyUpdate(false);
+  // Inicializar estado local y, solo si está habilitado, Google Drive remoto.
+  void (async () => {
+    try {
+      await initStartupPreferences();
+      hydrateSortOptionFromStorage();
+      // Reconciliación tras reinicio: limpiar prefs de eliminaciones completadas pendientes,
+      // sin borrar prefs de elementos nuevos que reutilicen rutas antiguas.
+      await reconcilePendingDeletedCleanup();
+      await initializeArchiveState();
+      if (GDRIVE_REMOTE_SYNC_ENABLED) {
+        await useSyncStore.getState().fetchStatus();
+        const syncState = useSyncStore.getState();
+        if (
+          syncState.isConnected &&
+          typeof navigator !== "undefined" &&
+          navigator.onLine
+        ) {
+          setTimeout(() => {
+            void useSyncStore.getState().syncNow(true);
+          }, 1500);
+        }
+      }
+    } catch (error) {
+      logger.error("Could not initialize archive state", error);
+    }
+  })();
+
+  if (typeof window !== "undefined") {
+    window.addEventListener("online", () => {
+      void checkAndApplyUpdate(false);
+      if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
+      const syncState = useSyncStore.getState();
+      if (syncState.isConnected) {
+        void syncState.syncNow(true, true);
+      }
+    });
+
+    window.addEventListener("focus", () => {
+      void initRecoveryNotifier();
+    });
+  }
+
+  void listen("lyra://quick-note-created", () => {
     if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const syncState = useSyncStore.getState();
     if (syncState.isConnected) {
       void syncState.syncNow(true, true);
     }
-  });
-
-  window.addEventListener("focus", () => {
-    void initRecoveryNotifier();
   });
 }

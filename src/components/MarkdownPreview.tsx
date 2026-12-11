@@ -13,6 +13,7 @@ interface MarkdownPreviewProps {
   fontSize: string;
   letterSpacing: number;
   scrollRef?: RefObject<HTMLDivElement>;
+  onWikiLinkClick?: (target: string) => void;
 }
 
 export default function MarkdownPreview({
@@ -22,6 +23,7 @@ export default function MarkdownPreview({
   fontSize,
   letterSpacing,
   scrollRef,
+  onWikiLinkClick,
 }: MarkdownPreviewProps): Component {
   const internalRef = useRef<HTMLDivElement>(null);
   const activeRef = scrollRef ?? internalRef;
@@ -57,6 +59,7 @@ export default function MarkdownPreview({
         blocks={blocks}
         isDay={isDay}
         emptyFallback={<p className="opacity-40 italic">Documento vacío</p>}
+        onWikiLinkClick={onWikiLinkClick}
       />
     </div>
   );

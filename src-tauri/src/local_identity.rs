@@ -543,15 +543,21 @@ pub(crate) fn register_restored_note_id(base: &Path, name: &str, lyra_id: &str) 
     }
     let path = crate::gdrive::sync::resolve_safe_path(base, name)?;
     let mut registry = read_registry(base)?;
-    if let Some(existing) = registry.notes.get(name) {
-        if existing.id == lyra_id {
-            return Ok(());
-        }
-        return Err(format!("La nota '{name}' ya tiene otra identidad local registrada"));
-    }
     let dir = metadata_dir(base)?;
     let anchor_name = format!("{lyra_id}.anchor");
     let anchor = dir.join(&anchor_name);
+    if let Some(existing) = registry.notes.get(name) {
+        if existing.id != lyra_id {
+            return Err(format!("La nota '{name}' ya tiene otra identidad local registrada"));
+        }
+        let existing_anchor = dir.join(&existing.anchor);
+        if same_physical(&path, &existing_anchor).unwrap_or(false) {
+            return Ok(());
+        }
+        if existing_anchor.exists() {
+            let _ = fs::remove_file(&existing_anchor);
+        }
+    }
     if anchor.exists() {
         let _ = fs::remove_file(&anchor);
     }
@@ -568,6 +574,42 @@ pub(crate) fn register_restored_note_id(base: &Path, name: &str, lyra_id: &str) 
         },
     );
     write_registry(base, &registry)
+}
+
+/// Re-vincula el ancla física de una nota ya registrada tras un reemplazo autorizado
+/// (por ejemplo, resolución KeepRemote de conflictos), o la registra si aún no tenía identidad.
+pub(crate) fn relink_or_open_note(base: &Path, name: &str) -> Result<String, String> {
+    let path = crate::gdrive::sync::resolve_safe_path(base, name)?;
+    let mut registry = read_registry(base)?;
+    if let Some(existing) = registry.notes.get(name).cloned() {
+        let dir = metadata_dir(base)?;
+        let anchor_name = format!("{}.anchor", existing.id);
+        let anchor = dir.join(&anchor_name);
+        let existing_anchor = dir.join(&existing.anchor);
+        if !same_physical(&path, &existing_anchor).unwrap_or(false) {
+            if existing_anchor.exists() {
+                let _ = fs::remove_file(&existing_anchor);
+            }
+            if anchor.exists() {
+                let _ = fs::remove_file(&anchor);
+            }
+            fs::hard_link(&path, &anchor)
+                .map_err(|e| format!("Cannot relink note identity on this volume: {e}"))?;
+            if !same_physical(&path, &anchor)? {
+                return Err("Note path changed while relinking identity".into());
+            }
+            registry.notes.insert(
+                name.to_string(),
+                NoteIdentity {
+                    id: existing.id.clone(),
+                    anchor: anchor_name,
+                },
+            );
+            write_registry(base, &registry)?;
+        }
+        return Ok(existing.id);
+    }
+    open_note(base, name).map(|(id, _)| id)
 }
 
 pub(crate) fn is_registered_note(base: &Path, name: &str) -> bool {

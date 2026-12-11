@@ -114,7 +114,12 @@ export function resolveRenamedFolderPhysicalPath(visibleInput: string, currentPh
   return resolveNewFolderPhysicalPath(visibleInput, parentPath, currentPhysicalPath);
 }
 
-export function commitVisibleName(physicalPath: string, kind: "file" | "folder", visibleSegment: string): void {
+export function commitVisibleName(
+  physicalPath: string,
+  kind: "file" | "folder",
+  visibleSegment: string,
+  expectedWorkspaceEpoch?: number
+): void {
   prepareMetadataWrite(kind, physicalPath);
   const physicalSeg = getFileBaseName(physicalPath);
   if (visibleSegment === physicalSeg) {
@@ -132,7 +137,7 @@ export function commitVisibleName(physicalPath: string, kind: "file" | "folder",
     } catch { /* ignore */ }
   } else {
     setVisibleNameForPath(physicalPath, kind, visibleSegment);
-    bindMetadataWithFeedback(kind, physicalPath);
+    bindMetadataWithFeedback(kind, physicalPath, expectedWorkspaceEpoch);
   }
   configStore.getState().bumpPrefTick();
   scheduleSavePersistentPreferences();

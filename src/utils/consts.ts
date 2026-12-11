@@ -8,6 +8,7 @@ const PAGES: Pages = {
   list: "/",
   file: "/file",
   preferences: "/preferences",
+  quickNote: "/quick-note",
 };
 
 const THEMES: Themes = {
@@ -94,6 +95,7 @@ interface Pages {
   list: string;
   file: string;
   preferences: string;
+  quickNote: string;
 }
 
 interface Themes {

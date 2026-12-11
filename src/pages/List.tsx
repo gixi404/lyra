@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
+import { listen } from "@tauri-apps/api/event";
 import Form from "../components/Form.tsx";
 import ListFiles from "../components/ListFiles.tsx";
 import MainContainer from "../components/MainContainer.tsx";
@@ -399,8 +400,8 @@ function List(): Component {
   useEffect(() => {
     let disposed = false;
     let pending = false;
-    const refresh = async () => {
-      if (disposed || pending || document.visibilityState === "hidden") return;
+    const refresh = async (force = false) => {
+      if (disposed || pending || (!force && document.visibilityState === "hidden")) return;
       pending = true;
       const gen = fileStore.getState().listingGeneration;
       try {
@@ -487,9 +488,23 @@ function List(): Component {
         }
       } finally { pending = false; }
     };
-    window.addEventListener("focus", refresh);
+    const onFocusRefresh = () => void refresh();
+    window.addEventListener("focus", onFocusRefresh);
     const timer = window.setInterval(() => void refresh(), 60_000);
-    return () => { disposed = true; window.removeEventListener("focus", refresh); window.clearInterval(timer); };
+    let unlistenQuickNote: (() => void) | undefined;
+    void listen("lyra://quick-note-created", () => {
+      configStore.getState().bumpPrefTick();
+      void refresh(true);
+    }).then(fn => {
+      if (disposed) fn();
+      else unlistenQuickNote = fn;
+    });
+    return () => {
+      disposed = true;
+      window.removeEventListener("focus", onFocusRefresh);
+      window.clearInterval(timer);
+      if (unlistenQuickNote) unlistenQuickNote();
+    };
   }, [getFilesWithStats, setFilesWithStats, setFolders, setFolderListingWarnings, setArchivedFolders]);
 
   return (

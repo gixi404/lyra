@@ -1239,6 +1239,48 @@ pub fn ensure_account_workspace_at(
     Ok(desc)
 }
 
+/// Persiste el workspace activo en `.workspaces.json` (con respaldo durable) para que
+/// los reinicios de la aplicación restauren exactamente el workspace conectado.
+pub fn persist_active_workspace_at(
+    base_lyra_dir: &Path,
+    active_id: &str,
+    descriptor: Option<&WorkspaceDescriptor>,
+) -> Result<(), String> {
+    if !is_valid_workspace_id(active_id) {
+        return Err(format!("ID de workspace inválido: '{active_id}'"));
+    }
+    ensure_safe_real_dir(base_lyra_dir)?;
+    let registry_path = base_lyra_dir.join(WORKSPACES_REGISTRY_FILE);
+    let mut registry: WorkspacesRegistry = match read_json_with_backup::<WorkspacesRegistry>(&registry_path)? {
+        Some(reg) if reg.version == WORKSPACES_REGISTRY_VERSION => reg,
+        _ => WorkspacesRegistry {
+            version: WORKSPACES_REGISTRY_VERSION,
+            active_workspace_id: active_id.to_string(),
+            workspaces: BTreeMap::new(),
+        },
+    };
+    let now = now_ms();
+    if let Some(desc) = descriptor {
+        let mut updated = desc.clone();
+        if let Some(existing) = registry.workspaces.get(&desc.id) {
+            updated.created_at = existing.created_at;
+        }
+        updated.last_active_at = now;
+        registry.workspaces.insert(desc.id.clone(), updated);
+    } else if let Some(existing) = registry.workspaces.get_mut(active_id) {
+        existing.last_active_at = now;
+    } else if active_id == "local" {
+        let local_dir = resolve_workspace_dir(base_lyra_dir, "local")?;
+        if local_dir.exists() {
+            let desc = classify_existing_workspace("local", &local_dir);
+            registry.workspaces.insert("local".to_string(), desc);
+        }
+    }
+    registry.active_workspace_id = active_id.to_string();
+    let reg_bytes = serde_json::to_vec_pretty(&registry).map_err(|e| e.to_string())?;
+    write_with_durable_backup(&registry_path, &reg_bytes, is_registry_valid)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

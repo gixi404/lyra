@@ -43,7 +43,19 @@ import {
   checkDefaultAppStatus,
   type DefaultAppAssociationStatus,
 } from "../utils/defaultApp.ts";
-import { readAutostartEnabled, setAutostartEnabled } from "../utils/autostart.ts";
+import {
+  isAutostartRestrictedInDev,
+  readAutostartEnabled,
+  setAutostartEnabled,
+} from "../utils/autostart.ts";
+import {
+  DEFAULT_QUICK_NOTE_SHORTCUT,
+  formatShortcutForDisplay,
+  getStoredQuickNoteShortcut,
+  resetStoredQuickNoteShortcut,
+  setStoredQuickNoteShortcut,
+  shortcutFromKeyboardEvent,
+} from "../utils/quickNoteShortcut.ts";
 import { useToastStore } from "../store/toastStore.ts";
 import {
   checkAndApplyUpdate,
@@ -151,7 +163,12 @@ function Preferences(): Component {
       { keys: `/  ${t("preferences.shortcuts.or")}  Ctrl + F`, label: t("preferences.shortcuts.searchList") },
       { keys: "Enter", label: t("preferences.shortcuts.openSingleMatch") },
       { keys: "Ctrl + M", label: t("preferences.shortcuts.voiceDictation") },
-    ],
+      {
+        keys: "",
+        label: t("preferences.shortcuts.quickNote"),
+        isQuickNote: true,
+      },
+    ] as readonly { keys: string; label: string; isQuickNote?: boolean }[],
     // NOTA: Al agregar funcionalidades en esta lista o en notas de versión, NO usar formato
     // markdown (**negrita**, cursiva, enlaces, etc.). Cada elemento se muestra como texto plano directo.
     defaultChangelog = [
@@ -183,6 +200,7 @@ function Preferences(): Component {
     [configuringDefaultApp, setConfiguringDefaultApp] = useState<boolean>(false),
     [associationStatus, setAssociationStatus] = useState<DefaultAppAssociationStatus | null>(null),
     [autostartEnabled, setAutostartEnabledState] = useState<boolean>(false),
+    [autostartDevRestricted, setAutostartDevRestricted] = useState<boolean>(false),
     [togglingAutostart, setTogglingAutostart] = useState<boolean>(false),
     [activeTab, setActiveTab] = useState<PreferencesTab>(() => {
       try {
@@ -243,13 +261,136 @@ function Preferences(): Component {
     void getVersion().then(setCurrentVersion).catch(() => {});
   }, []);
 
+  const [quickNoteShortcut, setQuickNoteShortcutState] = useState<string>(() =>
+    getStoredQuickNoteShortcut()
+  );
+  const [recordingQuickNoteShortcut, setRecordingQuickNoteShortcut] = useState<boolean>(false);
+  const [quickNoteConflict, setQuickNoteConflict] = useState<boolean>(false);
+  const [quickNoteShortcutStatus, setQuickNoteShortcutStatus] = useState<{
+    ok?: boolean;
+    registered: boolean;
+    conflict?: boolean;
+    mechanism: string;
+    shortcut?: string;
+    error?: string | null;
+  } | null>(null);
+  const [retryingQuickNoteShortcut, setRetryingQuickNoteShortcut] = useState<boolean>(false);
+
+  useEffect(() => {
+    const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    if (!isTauri) return;
+    let isMounted = true;
+    void invoke<{
+      ok?: boolean;
+      registered: boolean;
+      conflict?: boolean;
+      mechanism: string;
+      shortcut?: string;
+      error?: string | null;
+    }>("get_quick_note_shortcut_status")
+      .then(status => {
+        if (!isMounted) return;
+        setQuickNoteShortcutStatus(status);
+        if (status.shortcut) {
+          setQuickNoteShortcutState(status.shortcut);
+          setStoredQuickNoteShortcut(status.shortcut);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  const applyQuickNoteShortcut = async (nextCanonical: string) => {
+    setQuickNoteConflict(false);
+    const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    if (!isTauri) {
+      setQuickNoteShortcutState(nextCanonical);
+      setStoredQuickNoteShortcut(nextCanonical);
+      return;
+    }
+    try {
+      const status = await invoke<{
+        ok?: boolean;
+        registered: boolean;
+        conflict?: boolean;
+        mechanism: string;
+        shortcut?: string;
+        error?: string | null;
+      }>("set_quick_note_shortcut", { shortcut: nextCanonical });
+      setQuickNoteShortcutStatus(status);
+      if (status.conflict) {
+        setQuickNoteConflict(true);
+        if (status.shortcut) {
+          setQuickNoteShortcutState(status.shortcut);
+          setStoredQuickNoteShortcut(status.shortcut);
+        }
+      } else {
+        setQuickNoteConflict(false);
+        const applied = status.shortcut ?? nextCanonical;
+        setQuickNoteShortcutState(applied);
+        setStoredQuickNoteShortcut(applied);
+      }
+    } catch {
+      // Keep current shortcut if IPC fails.
+    }
+  };
+
+  useEffect(() => {
+    if (!recordingQuickNoteShortcut) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingQuickNoteShortcut(false);
+        return;
+      }
+      const next = shortcutFromKeyboardEvent(e);
+      if (!next) return;
+      setRecordingQuickNoteShortcut(false);
+      void applyQuickNoteShortcut(next);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recordingQuickNoteShortcut]);
+
+  const handleRetryQuickNoteShortcut = async () => {
+    if (retryingQuickNoteShortcut) return;
+    setRetryingQuickNoteShortcut(true);
+    try {
+      const status = await invoke<{
+        ok?: boolean;
+        registered: boolean;
+        conflict?: boolean;
+        mechanism: string;
+        shortcut?: string;
+        error?: string | null;
+      }>("retry_quick_note_shortcut_registration");
+      setQuickNoteShortcutStatus(status);
+      setQuickNoteConflict(Boolean(status.conflict));
+    } catch {
+      // Keep current failed state if invoke fails.
+    } finally {
+      setRetryingQuickNoteShortcut(false);
+    }
+  };
+
   useEffect(() => {
     let isMounted = true;
-    void readAutostartEnabled().then((enabled) => {
+    void (async () => {
+      const restricted = await isAutostartRestrictedInDev();
+      if (!isMounted) return;
+      setAutostartDevRestricted(restricted);
+      if (restricted) {
+        setAutostartEnabledState(false);
+        return;
+      }
+      const enabled = await readAutostartEnabled();
       if (isMounted) {
         setAutostartEnabledState(enabled);
       }
-    });
+    })();
     return () => {
       isMounted = false;
     };
@@ -420,10 +561,12 @@ function Preferences(): Component {
   }
 
   async function handleToggleAutostart(): Promise<void> {
-    if (togglingAutostart) return;
+    if (togglingAutostart || autostartDevRestricted) return;
     setTogglingAutostart(true);
     try {
-      const result = await setAutostartEnabled(!autostartEnabled);
+      const result = await setAutostartEnabled(!autostartEnabled, undefined, {
+        isDev: autostartDevRestricted,
+      });
       setAutostartEnabledState(result.enabled);
       if (!result.ok) {
         useToastStore.getState().addToast("error", t("preferences.launchAtStartupError"));
@@ -773,32 +916,39 @@ function Preferences(): Component {
                 </div>
 
                 {/* Abrir al iniciar el equipo */}
-                <div className="flex justify-between items-center w-full gap-x-2">
-                  <div className="flex items-center gap-x-2 sm:gap-x-3 min-w-0">
-                    <Power size={24} className="shrink-0 sm:w-[28px] sm:h-[28px]" />
-                    <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
-                      {t("preferences.launchAtStartup")}
-                    </p>
+                <div className="flex flex-col gap-y-1 w-full">
+                  <div className="flex justify-between items-center w-full gap-x-2">
+                    <div className="flex items-center gap-x-2 sm:gap-x-3 min-w-0">
+                      <Power size={24} className="shrink-0 sm:w-[28px] sm:h-[28px]" />
+                      <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
+                        {t("preferences.launchAtStartup")}
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={autostartDevRestricted ? false : autostartEnabled}
+                      aria-label={t("preferences.launchAtStartup")}
+                      disabled={togglingAutostart || autostartDevRestricted}
+                      onClick={() => void handleToggleAutostart()}
+                      className={twMerge(
+                        "cursor-pointer px-3 flex items-center justify-center gap-x-2 disabled:opacity-40 disabled:cursor-not-allowed",
+                        controlBaseClass,
+                        !autostartDevRestricted && autostartEnabled
+                          ? isDay
+                            ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
+                            : "bg-accent/15 text-accent border-accent/40 font-semibold"
+                          : controlSurfaceClass
+                      )}
+                    >
+                      {!autostartDevRestricted && autostartEnabled ? t("common.enabled") : t("common.disabled")}
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    role="switch"
-                    aria-checked={autostartEnabled}
-                    aria-label={t("preferences.launchAtStartup")}
-                    disabled={togglingAutostart}
-                    onClick={() => void handleToggleAutostart()}
-                    className={twMerge(
-                      "cursor-pointer px-3 flex items-center justify-center gap-x-2 disabled:opacity-40 disabled:cursor-not-allowed",
-                      controlBaseClass,
-                      autostartEnabled
-                        ? isDay
-                          ? "bg-accent-subtle text-accent-text border-accent/30 font-semibold"
-                          : "bg-accent/15 text-accent border-accent/40 font-semibold"
-                        : controlSurfaceClass
-                    )}
-                  >
-                    {autostartEnabled ? t("common.enabled") : t("common.disabled")}
-                  </button>
+                  {autostartDevRestricted && (
+                    <p className={twMerge("text-xs pl-8 sm:pl-10", isDay ? "text-neutral-500" : "text-zinc-400")}>
+                      {t("preferences.launchAtStartupDevOnly")}
+                    </p>
+                  )}
                 </div>
               </>
             )}
@@ -880,18 +1030,106 @@ function Preferences(): Component {
                 <h2 className={panelHeaderClass}>{t("preferences.shortcutsTitle")}</h2>
                 <div className="flex flex-col gap-y-3 pt-1">
                   {shortcutsList.map(sc => (
-                    <div key={sc.keys} className="flex items-center justify-between text-xs sm:text-sm gap-x-4">
-                      <span className={isDay ? "text-neutral-800 font-medium" : "text-zinc-200 font-medium"}>{sc.label}</span>
-                      <kbd
-                        className={twMerge(
-                          "px-2 py-1 rounded font-mono text-xs font-semibold shadow-sm border shrink-0",
-                          isDay
-                            ? "bg-white text-neutral-900 border-neutral-300"
-                            : "bg-zinc-800 text-white border-zinc-700"
+                    <div key={sc.label} className="flex flex-col gap-y-1.5">
+                      <div className="flex items-center justify-between text-xs sm:text-sm gap-x-4">
+                        <span className={isDay ? "text-neutral-800 font-medium" : "text-zinc-200 font-medium"}>{sc.label}</span>
+                        {sc.isQuickNote ? (
+                          <div className="flex items-center gap-2 shrink-0">
+                            {quickNoteShortcut !== DEFAULT_QUICK_NOTE_SHORTCUT && !recordingQuickNoteShortcut && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  resetStoredQuickNoteShortcut();
+                                  void applyQuickNoteShortcut(DEFAULT_QUICK_NOTE_SHORTCUT);
+                                }}
+                                className={twMerge(
+                                  "px-2 py-1 rounded text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent",
+                                  isDay
+                                    ? "text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
+                                    : "text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
+                                )}
+                              >
+                                {t("preferences.shortcuts.resetQuickNote")}
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setQuickNoteConflict(false);
+                                setRecordingQuickNoteShortcut(prev => !prev);
+                              }}
+                              title={t("preferences.shortcuts.changeQuickNoteShortcut")}
+                              aria-label={t("preferences.shortcuts.changeQuickNoteShortcut")}
+                              className={twMerge(
+                                "px-2 py-1 rounded font-mono text-xs font-semibold shadow-sm border shrink-0 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer",
+                                recordingQuickNoteShortcut
+                                  ? isDay
+                                    ? "bg-accent-subtle text-accent-text border-accent ring-2 ring-accent"
+                                    : "bg-accent/15 text-accent border-accent ring-2 ring-accent"
+                                  : isDay
+                                    ? "bg-white text-neutral-900 border-neutral-300 hover:bg-neutral-50"
+                                    : "bg-zinc-800 text-white border-zinc-700 hover:bg-zinc-700"
+                              )}
+                            >
+                              {recordingQuickNoteShortcut
+                                ? t("preferences.shortcuts.recordingShort")
+                                : formatShortcutForDisplay(quickNoteShortcut)}
+                            </button>
+                          </div>
+                        ) : (
+                          <kbd
+                            className={twMerge(
+                              "px-2 py-1 rounded font-mono text-xs font-semibold shadow-sm border shrink-0",
+                              isDay
+                                ? "bg-white text-neutral-900 border-neutral-300"
+                                : "bg-zinc-800 text-white border-zinc-700"
+                            )}
+                          >
+                            {sc.keys}
+                          </kbd>
                         )}
-                      >
-                        {sc.keys}
-                      </kbd>
+                      </div>
+                      {sc.isQuickNote && recordingQuickNoteShortcut && (
+                        <p className={twMerge("text-xs", isDay ? "text-accent-text" : "text-accent")}>
+                          {t("preferences.shortcuts.recordingPrompt")}
+                        </p>
+                      )}
+                      {sc.isQuickNote && quickNoteConflict && (
+                        <p
+                          role="alert"
+                          className={twMerge("text-xs", isDay ? "text-danger-text" : "text-danger")}
+                        >
+                          {t("preferences.shortcuts.quickNoteConflict")}
+                        </p>
+                      )}
+                      {sc.isQuickNote && quickNoteShortcutStatus?.mechanism === "failed" && (
+                        <div
+                          className={twMerge(
+                            "flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs border",
+                            isDay
+                              ? "bg-neutral-50 border-neutral-200 text-neutral-600"
+                              : "bg-zinc-900/60 border-zinc-800 text-zinc-400"
+                          )}
+                        >
+                          <span>{t("preferences.shortcuts.quickNoteRegistrationFailed")}</span>
+                          <button
+                            type="button"
+                            disabled={retryingQuickNoteShortcut}
+                            onClick={() => void handleRetryQuickNoteShortcut()}
+                            className={twMerge(
+                              "inline-flex items-center px-2.5 py-1 rounded text-xs font-medium transition-colors shadow-sm border outline-none focus-visible:ring-2 focus-visible:ring-accent shrink-0",
+                              isDay
+                                ? "bg-white text-neutral-800 border-neutral-300 hover:bg-neutral-100"
+                                : "bg-zinc-800 text-zinc-200 border-zinc-700 hover:bg-zinc-700",
+                              retryingQuickNoteShortcut ? "opacity-60 cursor-wait" : ""
+                            )}
+                          >
+                            {retryingQuickNoteShortcut
+                              ? t("preferences.shortcuts.retryingQuickNoteRegistration")
+                              : t("preferences.shortcuts.retryQuickNoteRegistration")}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>

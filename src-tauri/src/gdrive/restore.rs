@@ -831,6 +831,11 @@ pub async fn refresh_open_conflicts(
         if primary_untouched {
             if let Some(ref mut primary) = conflict.primary_copy {
                 write_file_atomic_durable(&ws_dir.join(&primary.rel_path), &remote_bytes)?;
+                crate::local_identity::register_restored_note_id(
+                    ws_dir,
+                    &primary.rel_path,
+                    &primary.copy_note_id,
+                )?;
                 primary.initial_sha256 = new_sha.clone();
                 primary.initial_md5 = new_md5.clone();
                 primary.source_remote_md5 = new_md5.clone();
@@ -1012,6 +1017,7 @@ pub async fn resolve_conflict_core(
                     trash::delete(&orig_path).map_err(|e| e.to_string())?;
                 }
                 write_file_atomic_durable(&orig_path, &copy_bytes)?;
+                crate::local_identity::relink_or_open_note(ws_dir, &conflict.original_rel_path)?;
                 let _ = trash::delete(&copy_path);
                 Ok::<_, String>(())
             })?;

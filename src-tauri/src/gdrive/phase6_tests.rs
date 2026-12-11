@@ -1493,3 +1493,79 @@ async fn phase6_backup_atomic_restore_nested_and_rollback_on_mid_failure() {
     assert!(pc2.path().join("ArchivoVacio").is_dir());
     assert!(m2.last_known_snapshot_id.is_some());
 }
+
+#[tokio::test]
+async fn phase6_e2e_connect_backup_restart_preserves_workspace_listing_and_note_identity() {
+    let _g = super::disabled_release_tests::PHASE4_GLOBAL_CYCLE_LOCK.lock().await;
+    let server = spawn_mock_drive();
+    let client = DriveClient::new_with_base_url(server.base_url.clone()).unwrap();
+
+    let base = TempDir::new().unwrap();
+    crate::workspace::initialize_workspaces_at(base.path()).unwrap();
+    let local_dir = base.path().join("workspaces/local");
+    write_local_note(&local_dir, "6 - La desdicha de Milton.md", b"# Milton\nContenido inicial");
+    write_local_note(&local_dir, "otra_nota.md", b"otra nota");
+    write_local_note(&local_dir, "Carpeta/anidada.md", b"nota anidada");
+    crate::local_identity::open_note(&local_dir, "6 - La desdicha de Milton.md").unwrap();
+
+    let gate = tokio::sync::RwLock::new(make_ws_state(&local_dir));
+    let tree_gate = tokio::sync::RwLock::new(());
+
+    // 1. Conectar Google Drive copiando notas locales al workspace de la cuenta
+    let acc_ws = transition_to_account_workspace(&gate, base.path(), "sub_milton", "milton@test.com", true, 1)
+        .await
+        .unwrap();
+    assert_ne!(acc_ws.workspace_id, "local");
+
+    let (cancel, _guard) = CycleCancellation::register_new();
+
+    // 2. Respaldo inicial a Drive
+    let report = run_pc_cycle(&client, &acc_ws.workspace_dir, "pc1", "sub_milton", "milton@test.com", &gate, &tree_gate, &cancel).await;
+    assert!(report.errors.is_empty(), "errores inesperados en backup: {:?}", report.errors);
+    assert_eq!(report.uploaded.len(), 3);
+
+    // 3. Simular reinicio de Lyra: initialize_workspaces_at debe restaurar el workspace de la cuenta conectada
+    let restarted = crate::workspace::initialize_workspaces_at(base.path()).unwrap();
+    assert_eq!(restarted.registry.active_workspace_id, acc_ws.workspace_id);
+    assert_eq!(restarted.active_dir, acc_ws.workspace_dir);
+
+    let listing = crate::list_note_files_with_stats_at(&restarted.active_dir).unwrap();
+    assert_eq!(
+        listing.files,
+        vec![
+            "6 - La desdicha de Milton.md".to_string(),
+            "Carpeta/anidada.md".to_string(),
+            "otra_nota.md".to_string(),
+        ]
+    );
+
+    // 4. Abrir y guardar la nota tras el reinicio sin errores de Note identity
+    let (note_id, content) = crate::local_identity::open_note(&restarted.active_dir, "6 - La desdicha de Milton.md")
+        .expect("abrir nota tras reinicio no debe fallar");
+    assert_eq!(content, "# Milton\nContenido inicial");
+    crate::local_identity::save_note(
+        &restarted.active_dir,
+        "6 - La desdicha de Milton.md",
+        &note_id,
+        b"# Milton\nEditado tras reinicio",
+    )
+    .expect("guardar nota tras reinicio debe funcionar sin Note identity errors");
+
+    // 5. Verificar que register_restored_note_id re-vincula el ancla si un reemplazo atómico cambia el inodo
+    crate::workspace::write_file_atomic_durable(
+        &restarted.active_dir.join("6 - La desdicha de Milton.md"),
+        b"# Milton\nRestaurado desde Drive",
+    )
+    .unwrap();
+    crate::local_identity::register_restored_note_id(
+        &restarted.active_dir,
+        "6 - La desdicha de Milton.md",
+        &note_id,
+    )
+    .expect("register_restored_note_id debe re-vincular el ancla tras escritura atómica");
+    let (reopened_id, reopened_content) =
+        crate::local_identity::open_note(&restarted.active_dir, "6 - La desdicha de Milton.md")
+            .expect("abrir nota re-vinculada no debe reportar Note identity changed externally");
+    assert_eq!(reopened_id, note_id);
+    assert_eq!(reopened_content, "# Milton\nRestaurado desde Drive");
+}

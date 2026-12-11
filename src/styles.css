@@ -66,6 +66,11 @@
     background-color: #101010;
   }
 
+  html.in-quick-note, html.in-quick-note body, html.in-quick-note #root {
+    background-color: transparent !important;
+    overflow: hidden !important;
+  }
+
   html {
     scrollbar-gutter: stable;
     overflow-y: scroll;

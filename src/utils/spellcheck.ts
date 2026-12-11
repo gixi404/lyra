@@ -1,3 +1,5 @@
+import type { WikiLinkDisplaySpan } from "./wikiLinks.ts";
+
 export interface SpellError {
   start: number;
   end: number;
@@ -79,6 +81,11 @@ export interface ParagraphSegment {
   text: string;
   search: "active" | "inactive" | null;
   spellError: SpellError | null;
+  wikiLink?: {
+    role: "delimiter" | "label";
+    isEditing: boolean;
+    target: string;
+  } | null;
 }
 
 export interface SearchHighlightInput {
@@ -175,7 +182,8 @@ export function buildParagraphSegments(
   paragraph: string,
   paraStartChar: number,
   search: SearchHighlightInput | null,
-  spellErrors: readonly SpellError[]
+  spellErrors: readonly SpellError[],
+  wikiLinkSpans: readonly WikiLinkDisplaySpan[] = []
 ): ParagraphSegment[] | null {
   if (!paragraph) return null;
 
@@ -207,7 +215,26 @@ export function buildParagraphSegments(
     }
   }
 
-  if (searchRanges.length === 0 && spellRanges.length === 0) {
+  const wikiRanges: {
+    start: number;
+    end: number;
+    role: "delimiter" | "label";
+    isEditing: boolean;
+    target: string;
+  }[] = [];
+  for (const span of wikiLinkSpans) {
+    if (span.end > paraStartChar && span.start < paraEndChar) {
+      wikiRanges.push({
+        start: Math.max(0, span.start - paraStartChar),
+        end: Math.min(paragraph.length, span.end - paraStartChar),
+        role: span.role,
+        isEditing: span.isEditing,
+        target: span.target,
+      });
+    }
+  }
+
+  if (searchRanges.length === 0 && spellRanges.length === 0 && wikiRanges.length === 0) {
     return null;
   }
 
@@ -217,6 +244,10 @@ export function buildParagraphSegments(
     boundaries.add(r.end);
   }
   for (const r of spellRanges) {
+    boundaries.add(r.start);
+    boundaries.add(r.end);
+  }
+  for (const r of wikiRanges) {
     boundaries.add(r.start);
     boundaries.add(r.end);
   }
@@ -245,10 +276,19 @@ export function buildParagraphSegments(
       }
     }
 
+    let wikiLink: ParagraphSegment["wikiLink"] = null;
+    for (const r of wikiRanges) {
+      if (a >= r.start && b <= r.end) {
+        wikiLink = { role: r.role, isEditing: r.isEditing, target: r.target };
+        break;
+      }
+    }
+
     segments.push({
       text: paragraph.slice(a, b),
       search: searchKind,
       spellError: spellErr,
+      ...(wikiLink ? { wikiLink } : {}),
     });
   }
 
