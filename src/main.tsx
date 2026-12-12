@@ -72,7 +72,7 @@ try {
 
 createRoot(root).render(
   <StrictMode>
-    <Suspense fallback={<div className="w-full min-h-screen bg-[#101010] light:bg-[#F7F8FA]" />}>
+    <Suspense fallback={<div className="w-full min-h-screen bg-background" />}>
       <RouterProvider router={router} future={{ v7_startTransition: true }} />
     </Suspense>
     {!isQuickNoteWindow ? <Toast /> : null}

@@ -74,6 +74,20 @@ function QuickNote() {
     syncRootThemeClasses(isDay);
   }, [isDay]);
 
+  useEffect(() => {
+    let cancelled = false;
+    const rafId = requestAnimationFrame(() => {
+      if (cancelled) return;
+      void invoke("quick_note_ready").catch(err => {
+        logger.warn("Could not signal quick_note_ready", err);
+      });
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(rafId);
+    };
+  }, []);
+
   const syncFromStorageAndFocus = useCallback(() => {
     try {
       const lang = normalizeAppLanguage(window.localStorage.getItem("app-language"));

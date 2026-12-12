@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -36,7 +36,20 @@ if (!process.env.TAURI_SIGNING_PRIVATE_KEY) {
   }
 }
 
-// 3. Resolver y ejecutar el CLI oficial de Tauri
+// 3. En modo dev, finalizar cualquier instancia previa de Lyra para evitar que single-instance cierre la nueva
+if (process.argv[2] === "dev") {
+  try {
+    if (process.platform === "win32") {
+      execFileSync("taskkill", ["/F", "/IM", "lyra.exe"], { stdio: "ignore" });
+    } else {
+      execFileSync("pkill", ["-x", "lyra"], { stdio: "ignore" });
+    }
+  } catch {
+    // No había instancia previa ejecutándose
+  }
+}
+
+// 4. Resolver y ejecutar el CLI oficial de Tauri
 const tauriCliPath = require.resolve("@tauri-apps/cli/tauri.js");
 const child = spawn(process.execPath, [tauriCliPath, ...process.argv.slice(2)], {
   stdio: "inherit",

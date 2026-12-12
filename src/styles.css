@@ -71,6 +71,10 @@
     overflow: hidden !important;
   }
 
+  *, *::before, *::after {
+    scroll-behavior: smooth;
+  }
+
   html {
     scrollbar-gutter: stable;
     overflow-y: scroll;

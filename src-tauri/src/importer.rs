@@ -286,6 +286,26 @@ pub fn is_internal_lyra_file(lyra_dir: &Path, file_path: &Path) -> Option<String
     None
 }
 
+const EXTERNAL_IMPORTS_MAP_FILE: &str = ".lyra_external_imports.json";
+
+fn load_external_imports_map(lyra_dir: &Path) -> HashMap<String, String> {
+    let map_path = lyra_dir.join(EXTERNAL_IMPORTS_MAP_FILE);
+    let Ok(content) = fs::read_to_string(&map_path) else {
+        return HashMap::new();
+    };
+    serde_json::from_str(&content).unwrap_or_default()
+}
+
+fn save_external_imports_map(lyra_dir: &Path, map: &HashMap<String, String>) {
+    let map_path = lyra_dir.join(EXTERNAL_IMPORTS_MAP_FILE);
+    let tmp_path = lyra_dir.join(format!("{}.tmp", EXTERNAL_IMPORTS_MAP_FILE));
+    if let Ok(json) = serde_json::to_string(map) {
+        if fs::write(&tmp_path, json).is_ok() {
+            let _ = fs::rename(&tmp_path, &map_path);
+        }
+    }
+}
+
 /// Importa un conjunto de archivos externos hacia `lyra_dir` de forma atómica y segura,
 /// o reconoce y abre directamente archivos que ya pertenecen internamente a Lyra sin duplicarlos.
 /// Registra cada nota importada en la procedencia local de Google Drive para permitir su sincronización.
@@ -346,6 +366,26 @@ pub async fn import_paths(
                 let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
 
                 let source_key = resolved_path.canonicalize().unwrap_or_else(|_| resolved_path.clone());
+                let source_key_str = source_key.to_string_lossy().to_string();
+                let mut external_map = load_external_imports_map(lyra_dir);
+                if let Some(existing_name) = external_map.get(&source_key_str).cloned() {
+                    let existing_path = lyra_dir.join(&existing_name);
+                    let exists_in_lyra = fs::symlink_metadata(&existing_path)
+                        .map(|m| m.file_type().is_file())
+                        .unwrap_or(false);
+                    if exists_in_lyra {
+                        let size = existing_path.metadata().map(|m| m.len()).unwrap_or(0);
+                        result.imported.push(ImportedFile {
+                            original_path: trimmed.to_string(),
+                            file_name: existing_name,
+                            size,
+                            is_internal: true,
+                            provenance_recorded: true,
+                        });
+                        continue;
+                    }
+                }
+
                 let digest = content_sha256(&bytes);
                 let pending = PENDING_PROVENANCE_IMPORTS.lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -391,6 +431,8 @@ pub async fn import_paths(
 
                 match write_unique_imported_file(lyra_dir, &orig_name, &bytes) {
                     Ok(created_name) => {
+                        external_map.insert(source_key_str, created_name.clone());
+                        save_external_imports_map(lyra_dir, &external_map);
                         let size = bytes.len() as u64;
                         // Registrar procedencia de la nueva nota importada
                         let provenance_recorded = gdrive::provenance::record_local_write(
@@ -879,5 +921,35 @@ mod tests {
         // La copia importada existe con el contenido externo
         let copy_path = lyra_dir.path().join("documento (1).txt");
         assert_eq!(fs::read_to_string(&copy_path).unwrap(), "texto externo nuevo");
+    }
+
+    #[tokio::test]
+    async fn test_import_paths_reopening_same_external_file_opens_existing() {
+        let lyra_dir = tempdir().unwrap();
+        let external_dir = tempdir().unwrap();
+
+        let external_file = external_dir.path().join("chat.txt");
+        fs::write(&external_file, "hola lyra").unwrap();
+        let paths = vec![external_file.to_string_lossy().to_string()];
+
+        // Primera apertura: importa el archivo
+        let res1 = import_paths(lyra_dir.path(), &paths, None).await;
+        assert_eq!(res1.imported.len(), 1);
+        assert_eq!(res1.imported[0].file_name, "chat.txt");
+        assert!(!res1.imported[0].is_internal);
+
+        // Segunda apertura del mismo archivo externo: abre el existente sin duplicar
+        let res2 = import_paths(lyra_dir.path(), &paths, None).await;
+        assert_eq!(res2.imported.len(), 1);
+        assert_eq!(res2.imported[0].file_name, "chat.txt");
+        assert!(res2.imported[0].is_internal);
+        assert!(!lyra_dir.path().join("chat (1).txt").exists());
+
+        // Si se elimina la copia en Lyra, volver a abrirlo lo re-importa
+        fs::remove_file(lyra_dir.path().join("chat.txt")).unwrap();
+        let res3 = import_paths(lyra_dir.path(), &paths, None).await;
+        assert_eq!(res3.imported.len(), 1);
+        assert_eq!(res3.imported[0].file_name, "chat.txt");
+        assert!(!res3.imported[0].is_internal);
     }
 }

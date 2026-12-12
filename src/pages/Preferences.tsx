@@ -2,7 +2,7 @@ import InfoTooltip from "../components/InfoTooltip.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
 import { documentDir, join } from "@tauri-apps/api/path";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   AlignLeft as AlignIcon,
   AppWindow,
@@ -411,12 +411,14 @@ function Preferences(): Component {
       setActiveTab("novedades");
     }
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+    contentRef.current?.scrollTo({ top: 0, left: 0, behavior: "instant" });
   }, []);
 
   useEffect(() => {
     const handleOpenNovedades = () => {
       setActiveTab("novedades");
       window.scrollTo({ top: 0, left: 0, behavior: "instant" });
+      contentRef.current?.scrollTo({ top: 0, left: 0, behavior: "instant" });
     };
     window.addEventListener("lyra:open-novedades", handleOpenNovedades);
     return () => window.removeEventListener("lyra:open-novedades", handleOpenNovedades);
@@ -608,14 +610,20 @@ function Preferences(): Component {
     { id: "novedades", label: t("preferences.tabs.changelog"), icon: Sparkles },
   ];
 
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    contentRef.current?.scrollTo({ top: 0, left: 0, behavior: "instant" });
+  }, [activeTab]);
+
   return (
     <MainContainer>
-      <div className="flex flex-col items-center justify-start w-full min-h-screen pt-14 sm:pt-20 px-6 pb-12">
-        <div className="w-full max-w-[820px] flex flex-row items-start gap-x-10 pt-2">
+      <div className="flex flex-col items-center justify-start w-full h-screen overflow-hidden pt-14 sm:pt-20 px-6">
+        <div className="w-full max-w-[820px] flex-1 min-h-0 flex flex-row items-stretch gap-x-10 pt-2">
           {/* Sidebar de categorías */}
           <nav
             aria-label={t("preferences.categoriesAria")}
-            className="w-[196px] shrink-0 sticky top-20 flex flex-col gap-y-1 select-none"
+            className="w-[196px] shrink-0 flex flex-col gap-y-1 select-none"
           >
             {navItems.map(item => {
               const Icon = item.icon;
@@ -645,7 +653,10 @@ function Preferences(): Component {
           </nav>
 
           {/* Panel derecho de contenido */}
-          <div className="flex-1 min-w-0 max-w-[560px] flex flex-col gap-y-5">
+          <div
+            ref={contentRef}
+            className="flex-1 min-w-0 max-w-[560px] h-full overflow-y-auto pb-12 pr-2 flex flex-col gap-y-5"
+          >
             {activeTab === "editor" && (
               <>
                 <h2 className={panelHeaderClass}>{t("preferences.tabs.editor")}</h2>

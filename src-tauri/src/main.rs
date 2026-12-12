@@ -3,7 +3,7 @@ use std::process::Command;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::Manager;
 
 mod default_app;
@@ -1005,6 +1005,38 @@ mod tests {
         assert_eq!(QUICK_NOTE_WINDOW_WIDTH, 360.0);
         assert_eq!(QUICK_NOTE_WINDOW_HEIGHT, 156.0);
     }
+
+    #[test]
+    fn quick_note_background_color_matches_theme_preference() {
+        assert_eq!(
+            theme_background_color_from_preference(Some("sunny-day"), false),
+            LYRA_LIGHT_BG
+        );
+        assert_eq!(
+            theme_background_color_from_preference(Some("Day"), false),
+            LYRA_LIGHT_BG
+        );
+        assert_eq!(
+            theme_background_color_from_preference(Some("clear-nigth"), true),
+            LYRA_DARK_BG
+        );
+        assert_eq!(
+            theme_background_color_from_preference(Some("dark-nigth"), true),
+            LYRA_DARK_BG
+        );
+        assert_eq!(
+            theme_background_color_from_preference(Some("auto"), true),
+            LYRA_LIGHT_BG
+        );
+        assert_eq!(
+            theme_background_color_from_preference(Some("auto"), false),
+            LYRA_DARK_BG
+        );
+        assert_eq!(
+            theme_background_color_from_preference(None, true),
+            LYRA_LIGHT_BG
+        );
+    }
 }
 
 /// Detecta si el proceso se inició con el argumento `--minimized` (p. ej. autostart).
@@ -1066,41 +1098,115 @@ fn start_minimized() -> bool {
 }
 
 /// Muestra la ventana principal. En modo minimizado (y sin force_foreground)
-/// la deja minimizada y sin foco; en caso contrario la trae al frente.
+/// la deja minimizada y sin foco; en caso contrario la restaura, centra y enfoca.
 fn reveal_main_window(window: &tauri::WebviewWindow, force_foreground: bool) {
     if !force_foreground && start_minimized() {
         let _ = window.show();
         let _ = window.minimize();
         return;
     }
-    let _ = window.show();
     let _ = window.unminimize();
+    let _ = window.center();
+    let _ = window.show();
+    let _ = window.center();
     let _ = window.set_focus();
 }
 
-/// Muestra y enfoca únicamente la ventana de captura rápida sin restaurar ni robar
-/// foco con la ventana principal. La crea dinámicamente en el primer uso para
-/// evitar inicializar un WebView transparente oculto en el arranque.
+/// Estado de montaje/visibilidad de la ventana flotante `quick-note` para evitar
+/// el parpadeo blanco inicial esperando a que React pinte el primer frame.
+#[derive(Default)]
+struct QuickNoteWindowState {
+    ready: AtomicBool,
+    pending_reveal: AtomicBool,
+    reveal_gen: AtomicU64,
+}
+
 const QUICK_NOTE_WINDOW_WIDTH: f64 = 360.0;
 const QUICK_NOTE_WINDOW_HEIGHT: f64 = 156.0;
+const QUICK_NOTE_READY_FALLBACK_MS: u64 = 250;
+const LYRA_DARK_BG: tauri::window::Color = tauri::window::Color(16, 16, 16, 255);
+const LYRA_LIGHT_BG: tauri::window::Color = tauri::window::Color(247, 248, 250, 255);
 
+fn theme_background_color_from_preference(
+    theme: Option<&str>,
+    system_is_light: bool,
+) -> tauri::window::Color {
+    match theme {
+        Some("sunny-day") | Some("Day") => LYRA_LIGHT_BG,
+        Some("clear-nigth") | Some("dark-nigth") => LYRA_DARK_BG,
+        _ => {
+            if system_is_light {
+                LYRA_LIGHT_BG
+            } else {
+                LYRA_DARK_BG
+            }
+        }
+    }
+}
+
+fn resolve_quick_note_background_color(app: &tauri::AppHandle) -> tauri::window::Color {
+    let saved_theme = app.path().document_dir().ok().and_then(|doc_dir| {
+        let prefs_path = doc_dir.join("lyra").join(workspace::GLOBAL_PREFERENCES_FILE);
+        let raw = std::fs::read_to_string(prefs_path).ok()?;
+        let json: serde_json::Value = serde_json::from_str(&raw).ok()?;
+        json.get("theme")?.as_str().map(|s| s.to_string())
+    });
+
+    let system_is_light = app
+        .get_webview_window("main")
+        .and_then(|w| w.theme().ok())
+        .map(|t| matches!(t, tauri::Theme::Light))
+        .unwrap_or(false);
+
+    theme_background_color_from_preference(saved_theme.as_deref(), system_is_light)
+}
+
+fn present_quick_note_window(window: &tauri::WebviewWindow) {
+    let _ = window.center();
+    let _ = window.show();
+    let _ = window.center();
+    let _ = window.set_focus();
+    use tauri::Emitter;
+    let _ = window.emit("lyra://quick-note-opened", ());
+}
+
+/// Muestra y enfoca únicamente la ventana de captura rápida sin restaurar ni robar
+/// foco con la ventana principal. En su primera creación arranca oculta (`visible(false)`)
+/// con el color de fondo del tema activo y espera el handshake `quick_note_ready`
+/// (con un respaldo de 250 ms) para evitar cualquier frame blanco del WebView.
 fn reveal_quick_note_window(app: &tauri::AppHandle) {
+    let bg_color = resolve_quick_note_background_color(app);
+
     if let Some(window) = app.get_webview_window("quick-note") {
         if window.is_visible().unwrap_or(false) {
+            if let Some(state) = app.try_state::<QuickNoteWindowState>() {
+                state.pending_reveal.store(false, Ordering::SeqCst);
+            }
             let _ = window.hide();
             return;
         }
-        if !is_wayland_session() {
-            let _ = window.center();
+        let _ = window.set_background_color(Some(bg_color));
+        let is_ready = app
+            .try_state::<QuickNoteWindowState>()
+            .map(|state| state.ready.load(Ordering::SeqCst))
+            .unwrap_or(true);
+        if is_ready {
+            present_quick_note_window(&window);
+        } else if let Some(state) = app.try_state::<QuickNoteWindowState>() {
+            state.pending_reveal.store(true, Ordering::SeqCst);
         }
-        let _ = window.show();
-        let _ = window.set_focus();
-        use tauri::Emitter;
-        let _ = window.emit("lyra://quick-note-opened", ());
         return;
     }
 
-    let mut builder = tauri::WebviewWindowBuilder::new(
+    let gen = if let Some(state) = app.try_state::<QuickNoteWindowState>() {
+        state.ready.store(false, Ordering::SeqCst);
+        state.pending_reveal.store(true, Ordering::SeqCst);
+        state.reveal_gen.fetch_add(1, Ordering::SeqCst) + 1
+    } else {
+        1
+    };
+
+    let builder = tauri::WebviewWindowBuilder::new(
         app,
         "quick-note",
         tauri::WebviewUrl::App("/quick-note".into()),
@@ -1113,17 +1219,47 @@ fn reveal_quick_note_window(app: &tauri::AppHandle) {
     .skip_taskbar(true)
     .decorations(false)
     .transparent(false)
+    .background_color(bg_color)
     .focused(true)
-    .visible(true);
+    .visible(false);
 
-    if !is_wayland_session() {
-        builder = builder.center();
+    if builder.build().is_ok() {
+        let app_handle = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(QUICK_NOTE_READY_FALLBACK_MS));
+            let handle = app_handle.clone();
+            let _ = app_handle.run_on_main_thread(move || {
+                let Some(state) = handle.try_state::<QuickNoteWindowState>() else {
+                    return;
+                };
+                if state.reveal_gen.load(Ordering::SeqCst) != gen {
+                    return;
+                }
+                if state.pending_reveal.swap(false, Ordering::SeqCst) {
+                    if let Some(window) = handle.get_webview_window("quick-note") {
+                        present_quick_note_window(&window);
+                    }
+                }
+            });
+        });
+    } else if let Some(state) = app.try_state::<QuickNoteWindowState>() {
+        state.pending_reveal.store(false, Ordering::SeqCst);
     }
+}
 
-    if let Ok(window) = builder.build() {
-        let _ = window.set_focus();
-        use tauri::Emitter;
-        let _ = window.emit("lyra://quick-note-opened", ());
+#[tauri::command]
+fn quick_note_ready(app: tauri::AppHandle) {
+    let should_present = if let Some(state) = app.try_state::<QuickNoteWindowState>() {
+        state.ready.store(true, Ordering::SeqCst);
+        state.pending_reveal.swap(false, Ordering::SeqCst)
+    } else {
+        true
+    };
+
+    if should_present {
+        if let Some(window) = app.get_webview_window("quick-note") {
+            present_quick_note_window(&window);
+        }
     }
 }
 
@@ -1680,6 +1816,7 @@ fn main() {
 
     let app = tauri::Builder::default()
         .manage(pending_files)
+        .manage(QuickNoteWindowState::default())
         .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(move |app, args, cwd| {
             if has_quick_note_arg(&args) {
@@ -1875,9 +2012,21 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if window.label() == "quick-note" {
-                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                    api.prevent_close();
-                    let _ = window.hide();
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. } => {
+                        api.prevent_close();
+                        if let Some(state) = window.app_handle().try_state::<QuickNoteWindowState>() {
+                            state.pending_reveal.store(false, Ordering::SeqCst);
+                        }
+                        let _ = window.hide();
+                    }
+                    tauri::WindowEvent::Destroyed => {
+                        if let Some(state) = window.app_handle().try_state::<QuickNoteWindowState>() {
+                            state.ready.store(false, Ordering::SeqCst);
+                            state.pending_reveal.store(false, Ordering::SeqCst);
+                        }
+                    }
+                    _ => {}
                 }
                 return;
             }
@@ -1915,6 +2064,7 @@ fn main() {
             get_platform_os,
             show_main_window,
             open_main_from_quick_note,
+            quick_note_ready,
             is_app_exit_requested,
             is_start_minimized,
             is_debug_build,

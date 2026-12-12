@@ -1,4 +1,5 @@
 import { configStore } from "../store/configStore.ts";
+import { workspaceStore } from "../store/workspaceStore.ts";
 import { scrollDebug, snapshotScrollState } from "./scrollDebug.ts";
 
 /**
@@ -29,6 +30,46 @@ const listScrollPositions: Record<ListViewMode, number> = {
   active: 0,
   paper: 0,
 };
+
+const listScrollByRoute = new Map<string, number>();
+let lastKnownEpoch: number | null = null;
+let scrollCaptureFrozen = false;
+
+function getCurrentEpoch(): number {
+  try {
+    return workspaceStore.getState().epoch ?? 1;
+  } catch {
+    return 1;
+  }
+}
+
+function syncEpoch(): number {
+  const epoch = getCurrentEpoch();
+  if (lastKnownEpoch !== null && lastKnownEpoch !== epoch) {
+    listScrollByRoute.clear();
+    listScrollPositions.active = 0;
+    listScrollPositions.paper = 0;
+  }
+  lastKnownEpoch = epoch;
+  return epoch;
+}
+
+function makeRouteKey(view: ListViewMode, folderPath = ""): string {
+  const epoch = syncEpoch();
+  return `${epoch}:${view}:${folderPath}`;
+}
+
+export function freezeListScrollCapture(): void {
+  scrollCaptureFrozen = true;
+}
+
+export function unfreezeListScrollCapture(): void {
+  scrollCaptureFrozen = false;
+}
+
+export function isListScrollCaptureFrozen(): boolean {
+  return scrollCaptureFrozen;
+}
 
 function clampScroll(y: number): number {
   if (!Number.isFinite(y)) return 0;
@@ -78,75 +119,97 @@ export function getEffectiveView(view?: ListViewMode): ListViewMode {
   }
 }
 
-export function getListScroll(view?: ListViewMode): number {
+export function getListScroll(view?: ListViewMode, folderPath = ""): number {
   const mode = getEffectiveView(view);
-  let result = listScrollPositions[mode];
-  try {
-    const key = `lyra_list_scroll_${mode}`;
-    const stored = window.sessionStorage.getItem(key) ??
-      (mode === "active" ? window.sessionStorage.getItem("lyra_list_scroll") : null);
-    if (stored !== null) {
-      const parsed = Number(stored);
-      if (!Number.isNaN(parsed)) {
-        const normalized = clampScroll(parsed);
-        listScrollPositions[mode] = normalized;
-        result = normalized;
+  const routeKey = makeRouteKey(mode, folderPath);
+  if (listScrollByRoute.has(routeKey)) {
+    const result = listScrollByRoute.get(routeKey)!;
+    scrollDebug("getListScroll", { view: mode, folderPath, result });
+    return result;
+  }
+  let result = folderPath === "" ? listScrollPositions[mode] : 0;
+  if (folderPath === "") {
+    try {
+      const key = `lyra_list_scroll_${mode}`;
+      const stored = window.sessionStorage.getItem(key) ??
+        (mode === "active" ? window.sessionStorage.getItem("lyra_list_scroll") : null);
+      if (stored !== null) {
+        const parsed = Number(stored);
+        if (!Number.isNaN(parsed)) {
+          const normalized = clampScroll(parsed);
+          listScrollPositions[mode] = normalized;
+          listScrollByRoute.set(routeKey, normalized);
+          result = normalized;
+        }
       }
-    }
-  } catch {}
-  scrollDebug("getListScroll", { view: mode, result });
+    } catch {}
+  }
+  scrollDebug("getListScroll", { view: mode, folderPath, result });
   return result;
 }
 
-export function setListScroll(y: number, view?: ListViewMode): void {
+export function setListScroll(y: number, view?: ListViewMode, folderPath = ""): void {
   const mode = getEffectiveView(view);
+  const routeKey = makeRouteKey(mode, folderPath);
   const normalized = clampScroll(y);
-  const prev = listScrollPositions[mode];
+  const prev = listScrollByRoute.get(routeKey) ?? (folderPath === "" ? listScrollPositions[mode] : 0);
   const inEditor = isInEditor();
-  // Nunca degradar la posición guardada con lecturas DOM transitorias (p. ej. html overflow:hidden al entrar al editor).
-  if (inEditor && normalized === 0 && prev > 0) {
-    scrollDebug("setListScroll.skip", { view: mode, requested: y, normalized, prev, inEditor, reason: "in-editor-zero-guard" });
+  if (scrollCaptureFrozen && normalized === 0 && prev > 0) {
+    scrollDebug("setListScroll.skip", { view: mode, folderPath, requested: y, normalized, prev, inEditor, reason: "frozen-zero-guard" });
     return;
   }
-  listScrollPositions[mode] = normalized;
-  try {
-    if (typeof window !== "undefined" && window.sessionStorage) {
-      window.sessionStorage.setItem(`lyra_list_scroll_${mode}`, String(normalized));
-      if (mode === "active") {
-        window.sessionStorage.setItem("lyra_list_scroll", String(normalized));
+  // Nunca degradar la posición guardada con lecturas DOM transitorias (p. ej. html overflow:hidden al entrar al editor).
+  if (inEditor && normalized === 0 && prev > 0) {
+    scrollDebug("setListScroll.skip", { view: mode, folderPath, requested: y, normalized, prev, inEditor, reason: "in-editor-zero-guard" });
+    return;
+  }
+  listScrollByRoute.set(routeKey, normalized);
+  if (folderPath === "") {
+    listScrollPositions[mode] = normalized;
+    try {
+      if (typeof window !== "undefined" && window.sessionStorage) {
+        window.sessionStorage.setItem(`lyra_list_scroll_${mode}`, String(normalized));
+        if (mode === "active") {
+          window.sessionStorage.setItem("lyra_list_scroll", String(normalized));
+        }
       }
-    }
-  } catch {}
-  scrollDebug("setListScroll.write", { view: mode, requested: y, normalized, prev, inEditor });
+    } catch {}
+  }
+  scrollDebug("setListScroll.write", { view: mode, folderPath, requested: y, normalized, prev, inEditor });
   snapshotScrollState("after-setListScroll", { view: mode, normalized });
 }
 
 /** Captura la posición actual del DOM solo si el listado está visible (fuera del editor). */
-export function captureListScroll(view?: ListViewMode): number {
+export function captureListScroll(view?: ListViewMode, folderPath = ""): number {
   const mode = getEffectiveView(view);
-  if (isInEditor()) {
-    const stored = getListScroll(mode);
-    scrollDebug("captureListScroll.skip", { view: mode, reason: "in-editor", stored });
+  if (isInEditor() || scrollCaptureFrozen) {
+    const stored = getListScroll(mode, folderPath);
+    scrollDebug("captureListScroll.skip", { view: mode, folderPath, reason: isInEditor() ? "in-editor" : "frozen", stored });
     return stored;
   }
   const pos = getScrollPos(mode);
-  scrollDebug("captureListScroll", { view: mode, pos });
-  setListScroll(pos, mode);
+  scrollDebug("captureListScroll", { view: mode, folderPath, pos });
+  setListScroll(pos, mode, folderPath);
   return pos;
 }
 
-export function resetListScroll(view?: ListViewMode): void {
+export function resetListScroll(view?: ListViewMode, folderPath = ""): void {
   const mode = getEffectiveView(view);
-  listScrollPositions[mode] = 0;
-  try {
-    window.sessionStorage.removeItem(`lyra_list_scroll_${mode}`);
-    if (mode === "active") {
-      window.sessionStorage.removeItem("lyra_list_scroll");
-    }
-  } catch {}
+  const routeKey = makeRouteKey(mode, folderPath);
+  listScrollByRoute.set(routeKey, 0);
+  if (folderPath === "") {
+    listScrollPositions[mode] = 0;
+    try {
+      window.sessionStorage.removeItem(`lyra_list_scroll_${mode}`);
+      if (mode === "active") {
+        window.sessionStorage.removeItem("lyra_list_scroll");
+      }
+    } catch {}
+  }
 }
 
 export function resetAllListScroll(): void {
+  listScrollByRoute.clear();
   resetListScroll("active");
   resetListScroll("paper");
 }

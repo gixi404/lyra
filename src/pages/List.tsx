@@ -15,11 +15,14 @@ import { getFolderDividerColors, getFolderIconColors, getFolderIcons, getFolderT
 import { pruneExplorerKeys } from "../utils/explorerKeys.ts";
 import {
   applyListScroll,
+  freezeListScrollCapture,
   getListContainer,
   getListScroll,
   getMaxScroll,
   getScrollPos,
+  isListScrollCaptureFrozen,
   setListScroll,
+  unfreezeListScrollCapture,
   type ListViewMode,
 } from "../utils/listScroll.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
@@ -79,10 +82,12 @@ function List(): Component {
   viewRef.current = currentView;
 
   useEffect(() => {
+    unfreezeListScrollCapture();
     scrollDebug("List.mount", { view: viewRef.current, files: files.length, folders: folders.length });
     snapshotScrollState("List.mount", { view: viewRef.current });
     document.documentElement.classList.add("in-list-scroll");
     return () => {
+      freezeListScrollCapture();
       document.documentElement.classList.remove("in-list-scroll");
       scrollDebug("List.unmount", { view: viewRef.current });
       snapshotScrollState("List.unmount", { view: viewRef.current });
@@ -212,9 +217,18 @@ function List(): Component {
       return () => { if (raf) window.cancelAnimationFrame(raf); };
     }
 
+    // Esperar a que los archivos/carpetas terminen de cargarse antes de intentar restaurar el scroll.
+    const hasContent = files.length > 0 || folders.length > 0;
+    if (!isInitialized && !hasContent) {
+      return () => { if (raf) window.cancelAnimationFrame(raf); };
+    }
+
     const tryRestore = (): boolean => {
       const maxScroll = getMaxScroll();
       const desired = getListScroll(currentView);
+      if (maxScroll <= 0 && desired > 0) {
+        return false;
+      }
       const clamped = Math.min(desired, maxScroll);
       applyListScroll(clamped);
       const ok = maxScroll >= desired || desired <= 0;
@@ -227,16 +241,22 @@ function List(): Component {
     };
 
     if (!tryRestore()) {
-      // Un frame extra por si el layout del contenedor aún no reflejó la altura final.
-      raf = window.requestAnimationFrame(() => {
-        if (!tryRestore()) {
+      let attempts = 0;
+      const maxAttempts = 5;
+      const retryRestore = (): void => {
+        attempts += 1;
+        if (tryRestore()) return;
+        if (attempts < maxAttempts) {
+          raf = window.requestAnimationFrame(retryRestore);
+        } else {
           const maxScroll = getMaxScroll();
           const desired = getListScroll(currentView);
           applyListScroll(Math.min(desired, maxScroll));
           hasRestoredRef.current = true;
           scrollDebug("List.restore.settle", { desired, applied: Math.min(desired, maxScroll), maxScroll, currentView });
         }
-      });
+      };
+      raf = window.requestAnimationFrame(retryRestore);
     }
     return () => { if (raf) window.cancelAnimationFrame(raf); };
   }, [currentView, isSearching, files, folders, isInitialized]);
@@ -261,6 +281,7 @@ function List(): Component {
     const el = containerRef.current ?? (typeof document !== "undefined" ? document.getElementById("lyra-list-scroll-container") : null);
     if (!el) return;
     const handleScroll = (): void => {
+      if (isListScrollCaptureFrozen() || !hasRestoredRef.current) return;
       const pos = el.scrollTop;
       setListScroll(pos, currentView);
       scrollDebug("List.scrollEvent", { view: currentView, pos, source: "container" });
@@ -268,6 +289,7 @@ function List(): Component {
     el.addEventListener("scroll", handleScroll, { passive: true });
     return () => {
       el.removeEventListener("scroll", handleScroll);
+      if (isListScrollCaptureFrozen()) return;
       const domPos = el.scrollTop;
       const stored = getListScroll(viewRef.current);
       // El contenedor desmontado puede reportar 0; la posición ya se persiste en cada scroll.
