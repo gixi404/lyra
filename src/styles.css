@@ -69,6 +69,7 @@
   html.in-quick-note, html.in-quick-note body, html.in-quick-note #root {
     background-color: transparent !important;
     overflow: hidden !important;
+    scrollbar-gutter: auto !important;
   }
 
   *, *::before, *::after {
@@ -87,9 +88,11 @@
     overflow: hidden !important;
   }
 
-  /* Lista principal: scroll propio e independiente del scroll de documento/editor */
-  html.in-list-scroll {
+  /* Lista principal y preferencias: scroll propio e independiente del scroll de documento/editor */
+  html.in-list-scroll,
+  html.in-preferences {
     overflow: hidden !important;
+    scrollbar-gutter: auto !important;
   }
 
   body:has(html.in-list-scroll) {
@@ -195,6 +198,7 @@ body.is-typing .auto-hide-ui {
 .editor-textarea {
   scrollbar-width: none !important;
   -ms-overflow-style: none !important;
+  scroll-behavior: auto !important;
 }
 
 .editor-display-layer::-webkit-scrollbar,

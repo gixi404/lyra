@@ -1057,6 +1057,7 @@ where
     args.into_iter().skip(1).any(|a| a.as_ref() == "--quick-note")
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn is_wayland_session_from_env(
     xdg_session_type: Option<&str>,
     wayland_display: Option<&str>,
@@ -1121,8 +1122,8 @@ struct QuickNoteWindowState {
     reveal_gen: AtomicU64,
 }
 
-const QUICK_NOTE_WINDOW_WIDTH: f64 = 360.0;
-const QUICK_NOTE_WINDOW_HEIGHT: f64 = 156.0;
+const QUICK_NOTE_WINDOW_WIDTH: f64 = 480.0;
+const QUICK_NOTE_WINDOW_HEIGHT: f64 = 260.0;
 const QUICK_NOTE_READY_FALLBACK_MS: u64 = 250;
 const LYRA_DARK_BG: tauri::window::Color = tauri::window::Color(16, 16, 16, 255);
 const LYRA_LIGHT_BG: tauri::window::Color = tauri::window::Color(247, 248, 250, 255);

@@ -306,6 +306,13 @@ function Preferences(): Component {
     };
   }, []);
 
+  useEffect(() => {
+    document.documentElement.classList.add("in-preferences");
+    return () => {
+      document.documentElement.classList.remove("in-preferences");
+    };
+  }, []);
+
   const applyQuickNoteShortcut = async (nextCanonical: string) => {
     setQuickNoteConflict(false);
     const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);

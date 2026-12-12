@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager, State};
 use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
@@ -12,6 +12,7 @@ const GNOME_KEYBINDINGS_SCHEMA: &str = "org.gnome.settings-daemon.plugins.media-
 #[cfg(target_os = "linux")]
 const GNOME_CUSTOM_KEYBINDING_SCHEMA: &str =
     "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding";
+#[cfg(any(target_os = "linux", test))]
 pub const GNOME_QUICK_NOTE_KEYBINDING_PATH: &str =
     "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/lyra-quick-note/";
 #[cfg(target_os = "linux")]
@@ -367,6 +368,7 @@ fn save_stored_shortcut(app: &AppHandle, canonical: &str) {
 }
 
 /// Parsea una lista GVariant de `gsettings` (ej. `['a', 'b']` o `@as []`) en un `Vec<String>`.
+#[cfg(any(target_os = "linux", test))]
 pub fn parse_gsettings_string_array(raw: &str) -> Vec<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed == "@as []" || trimmed == "[]" {
@@ -394,6 +396,7 @@ pub fn parse_gsettings_string_array(raw: &str) -> Vec<String> {
 }
 
 /// Formatea un `Vec<String>` como literal de array de cadenas para `gsettings set`.
+#[cfg(any(target_os = "linux", test))]
 pub fn format_gsettings_string_array(items: &[String]) -> String {
     if items.is_empty() {
         return "[]".to_string();
@@ -407,6 +410,7 @@ pub fn format_gsettings_string_array(items: &[String]) -> String {
 
 /// Fusiona de forma idempotente `entry_path` dentro de la lista `custom-keybindings`
 /// de GNOME preservando los atajos existentes del usuario.
+#[cfg(any(target_os = "linux", test))]
 pub fn merge_gnome_custom_keybindings(existing_raw: &str, entry_path: &str) -> Option<String> {
     let mut items = parse_gsettings_string_array(existing_raw);
     let count = items.iter().filter(|item| item.as_str() == entry_path).count();
@@ -422,6 +426,7 @@ pub fn merge_gnome_custom_keybindings(existing_raw: &str, entry_path: &str) -> O
 
 /// Formatea de forma segura el comando `<ejecutable> --quick-note` a partir de la ruta
 /// del binario actual (usando `lyra --quick-note` si está instalado en ruta estándar).
+#[cfg(any(target_os = "linux", test))]
 pub fn format_quick_note_command(exe_path: &Path) -> String {
     let normalized = exe_path.to_string_lossy();
     if matches!(

@@ -297,12 +297,11 @@ async fn print_webview_to_pdf(window: &WebviewWindow, output_path: &Path) -> Res
                     let handler = PrintToPdfCompletedHandler::create(Box::new(move |hr, ok| {
                         if let Ok(mut guard) = tx_cb.lock() {
                             if let Some(sender) = guard.take() {
-                                if hr.is_ok() && ok.as_bool() {
+                                if hr.is_ok() && ok {
                                     let _ = sender.send(Ok(()));
                                 } else {
                                     let _ = sender.send(Err(format!(
-                                        "WebView2 PrintToPdf failed (hr={hr:?}, ok={})",
-                                        ok.as_bool()
+                                        "WebView2 PrintToPdf failed (hr={hr:?}, ok={ok})"
                                     )));
                                 }
                             }

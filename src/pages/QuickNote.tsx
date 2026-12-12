@@ -47,7 +47,7 @@ function writeStoredDraft(value: string): void {
 function syncRootThemeClasses(isDay: boolean): void {
   if (typeof document === "undefined") return;
   const bg = isDay ? "#F7F8FA" : "#101010";
-  document.documentElement.classList.remove("in-quick-note");
+  document.documentElement.classList.add("in-quick-note");
   document.documentElement.style.backgroundColor = bg;
   document.body.style.backgroundColor = bg;
   if (isDay) {
