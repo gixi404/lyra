@@ -81,6 +81,7 @@ export interface ParagraphSegment {
   text: string;
   search: "active" | "inactive" | null;
   spellError: SpellError | null;
+  ttsActive?: boolean;
   wikiLink?: {
     role: "delimiter" | "label";
     isEditing: boolean;
@@ -183,7 +184,8 @@ export function buildParagraphSegments(
   paraStartChar: number,
   search: SearchHighlightInput | null,
   spellErrors: readonly SpellError[],
-  wikiLinkSpans: readonly WikiLinkDisplaySpan[] = []
+  wikiLinkSpans: readonly WikiLinkDisplaySpan[] = [],
+  ttsRange: { start: number; end: number } | null = null
 ): ParagraphSegment[] | null {
   if (!paragraph) return null;
 
@@ -235,10 +237,24 @@ export function buildParagraphSegments(
   }
 
   if (searchRanges.length === 0 && spellRanges.length === 0 && wikiRanges.length === 0) {
-    return null;
+    if (!ttsRange || ttsRange.end <= paraStartChar || ttsRange.start >= paraEndChar) {
+      return null;
+    }
   }
 
+  const ttsLocalRange =
+    ttsRange && ttsRange.end > paraStartChar && ttsRange.start < paraEndChar
+      ? {
+          start: Math.max(0, ttsRange.start - paraStartChar),
+          end: Math.min(paragraph.length, ttsRange.end - paraStartChar),
+        }
+      : null;
+
   const boundaries = new Set<number>([0, paragraph.length]);
+  if (ttsLocalRange) {
+    boundaries.add(ttsLocalRange.start);
+    boundaries.add(ttsLocalRange.end);
+  }
   for (const r of searchRanges) {
     boundaries.add(r.start);
     boundaries.add(r.end);
@@ -284,10 +300,15 @@ export function buildParagraphSegments(
       }
     }
 
+    const ttsActive = Boolean(
+      ttsLocalRange && a >= ttsLocalRange.start && b <= ttsLocalRange.end
+    );
+
     segments.push({
       text: paragraph.slice(a, b),
       search: searchKind,
       spellError: spellErr,
+      ...(ttsActive ? { ttsActive: true } : {}),
       ...(wikiLink ? { wikiLink } : {}),
     });
   }

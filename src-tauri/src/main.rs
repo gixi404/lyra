@@ -17,6 +17,7 @@ mod pdf_export;
 mod quick_note_shortcut;
 mod search;
 mod spellcheck;
+mod tts;
 #[cfg(lyra_voice)]
 mod voice;
 mod workspace;
@@ -1001,9 +1002,9 @@ mod tests {
     }
 
     #[test]
-    fn quick_note_window_dimensions_are_360_by_156() {
-        assert_eq!(QUICK_NOTE_WINDOW_WIDTH, 360.0);
-        assert_eq!(QUICK_NOTE_WINDOW_HEIGHT, 156.0);
+    fn quick_note_window_dimensions_are_480_by_260() {
+        assert_eq!(QUICK_NOTE_WINDOW_WIDTH, 480.0);
+        assert_eq!(QUICK_NOTE_WINDOW_HEIGHT, 260.0);
     }
 
     #[test]
@@ -1978,6 +1979,7 @@ fn main() {
             });
 
             app.manage(spellcheck::init_spellcheck_state(app.handle()));
+            app.manage(tts::init_tts_state());
             #[cfg(lyra_voice)]
             app.manage(voice::init_voice_state(app.handle()));
 
@@ -2087,6 +2089,16 @@ fn main() {
             voice::dictation::start_dictation,
             #[cfg(lyra_voice)]
             voice::dictation::stop_dictation,
+            tts::tts_is_available,
+            tts::tts_list_voices,
+            tts::tts_speak,
+            tts::tts_pause,
+            tts::tts_resume,
+            tts::tts_stop,
+            tts::models::tts_get_models_status,
+            tts::models::tts_download_model,
+            tts::models::tts_cancel_model_download,
+            tts::models::tts_delete_model,
             save_note_atomic,
             open_note_identity,
             metadata_identity,
@@ -2162,6 +2174,11 @@ fn main() {
         .expect("error while building tauri application");
 
     app.run(move |app_handle, event| {
+        if let tauri::RunEvent::Exit = event {
+            if let Some(tts_state) = app_handle.try_state::<tts::TtsState>() {
+                tts_state.stop_sync();
+            }
+        }
         #[cfg(target_os = "macos")]
         if let tauri::RunEvent::Opened { urls } = event {
             let mut incoming = Vec::new();

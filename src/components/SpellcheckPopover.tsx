@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { animated, useTransition } from "@react-spring/web";
-import { Ban, BookPlus, ClipboardPaste, Copy, EyeOff, Scissors } from "lucide-react";
+import { Ban, BookPlus, ClipboardPaste, Copy, EyeOff, Scissors, Volume2 } from "lucide-react";
 import { twMerge } from "tailwind-merge";
 import {
   menuBackgroundColor,
@@ -37,6 +37,8 @@ interface SpellcheckPopoverProps {
   onCut: () => void;
   onCopy: () => void;
   onPaste: () => void;
+  showReadAloud?: boolean;
+  onReadAloud?: () => void;
 }
 
 export default function SpellcheckPopover({
@@ -51,6 +53,8 @@ export default function SpellcheckPopover({
   onCut,
   onCopy,
   onPaste,
+  showReadAloud = false,
+  onReadAloud,
 }: SpellcheckPopoverProps): Component | null {
   const { t } = useTranslation();
   const panelRef = useRef<HTMLDivElement | null>(null);
@@ -380,6 +384,31 @@ export default function SpellcheckPopover({
         <ClipboardPaste size={14} className="shrink-0 opacity-75" />
         <span>{t("spellcheck.paste")}</span>
       </button>
+
+      {hasSelection && showReadAloud && onReadAloud && (
+        <>
+          <div className={menuSeparatorClass(isDay)} />
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-item="true"
+            onClick={() => {
+              onReadAloud();
+              onClose();
+            }}
+            className={twMerge(
+              menuItemClass(isDay),
+              "focus-visible:outline-none",
+              isDay
+                ? "focus-visible:bg-neutral-100 focus-visible:text-accent-text"
+                : "focus-visible:bg-zinc-800 focus-visible:text-sky-400"
+            )}
+          >
+            <Volume2 size={14} className="shrink-0 opacity-75" />
+            <span>{t("tts.readAloud")}</span>
+          </button>
+        </>
+      )}
     </animated.div>
         ),
     ),

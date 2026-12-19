@@ -1,16 +1,18 @@
 import { animated, useTransition } from "@react-spring/web";
-import { Download, Eye, Mic, MicOff, Pencil, SlidersHorizontal } from "lucide-react";
+import { Eye, Mic, MicOff, Pencil, Settings, SlidersHorizontal, Square, Volume2 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { twMerge } from "tailwind-merge";
+import TtsPlaybackBar from "./TtsPlaybackBar.tsx";
+import type {
+  TtsModelStatus,
+  TtsStatus,
+} from "../hooks/useTextToSpeech.ts";
 import { useTranslation } from "../i18n/index.ts";
-import {
-  computeDownloadPercent,
-  formatModelSizeMb,
-  getOtherVoiceLang,
-  type VoiceDictationState,
-  type VoiceLang,
-  type VoiceModelProgress,
-  type VoiceModelStatus,
+import type {
+  VoiceDictationState,
+  VoiceLang,
+  VoiceModelProgress,
+  VoiceModelStatus,
 } from "../utils/voiceDictation.ts";
 
 interface EditorToolsPopoverProps {
@@ -33,7 +35,20 @@ interface EditorToolsPopoverProps {
   onToggleDictation: () => Promise<void>;
   onStartDictation: (lang?: VoiceLang) => Promise<boolean>;
   onStopDictation: () => Promise<void>;
-  onDownloadModel: (lang: VoiceLang) => Promise<boolean>;
+  // Lectura en voz alta (TTS)
+  showTtsSection: boolean;
+  ttsStatus: TtsStatus;
+  ttsRate: number;
+  ttsLang: VoiceLang;
+  onChangeTtsLang: (lang: VoiceLang) => Promise<void> | void;
+  ttsModels: TtsModelStatus[];
+  ttsLoadingModels: boolean;
+  onReadAloud: () => Promise<void>;
+  onPauseTts: () => Promise<void>;
+  onResumeTts: () => Promise<void>;
+  onStopTts: () => Promise<void>;
+  onChangeTtsRate: (rate: number) => void;
+  onGoToTtsSettings: () => void;
 }
 
 const LANGS: readonly VoiceLang[] = ["es", "en"];
@@ -56,21 +71,27 @@ export default function EditorToolsPopover({
   onToggleDictation,
   onStartDictation,
   onStopDictation,
-  onDownloadModel,
+  showTtsSection,
+  ttsStatus,
+  ttsRate,
+  ttsLang,
+  onChangeTtsLang,
+  ttsModels,
+  ttsLoadingModels,
+  onReadAloud,
+  onPauseTts,
+  onResumeTts,
+  onStopTts,
+  onChangeTtsRate,
+  onGoToTtsSettings,
 }: EditorToolsPopoverProps) {
   const { t } = useTranslation();
   const containerRef = useRef<HTMLDivElement>(null);
 
   const isListening = dictationState === "listening";
   const currentModel = models.find(m => m.lang === lang);
-  const currentProgress = downloadProgress[lang];
-  const isDownloadingCurrent =
-    Boolean(currentProgress) || Boolean(currentModel?.downloading);
   const isDownloadingAny =
     Object.keys(downloadProgress).length > 0 || models.some(m => m.downloading);
-
-  const otherLang = getOtherVoiceLang(lang);
-  const otherModel = models.find(m => m.lang === otherLang);
 
   const transitions = useTransition(isOpen, {
     from: { opacity: 0, transform: "scale(0.96) translateY(6px)" },
@@ -108,7 +129,7 @@ export default function EditorToolsPopover({
     };
   }, [isOpen, onOpenChange, onRestoreFocus]);
 
-  if (!isMarkdown && !showVoiceSection) {
+  if (!isMarkdown && !showVoiceSection && !showTtsSection) {
     return null;
   }
 
@@ -127,55 +148,50 @@ export default function EditorToolsPopover({
     }
   };
 
-  const currentSizeLabel = formatModelSizeMb(
-    currentModel?.approxDownloadSize ?? (lang === "es" ? 39_817_833 : 41_205_931)
+  const isTtsActive = ttsStatus !== "idle";
+  const isTtsInstalled = ttsModels.some(
+    m => m.installed && m.id.startsWith(`${ttsLang}-`)
   );
-  const downloadPercent = computeDownloadPercent(currentProgress);
-
-  const getProgressLabel = (progress: VoiceModelProgress): string => {
-    if (progress.phase === "verifying") return t("voice.models.verifying");
-    if (progress.phase === "extracting") return t("voice.models.extracting");
-    return t("voice.models.downloading", { percent: computeDownloadPercent(progress) });
-  };
-
-  const keepVisible = isOpen || isListening || isDownloadingAny;
+  const keepVisible =
+    isOpen || isListening || isDownloadingAny;
 
   return (
-    <div
-      ref={containerRef}
-      className={twMerge(
-        "fixed top-4 right-4 sm:right-6 z-[55] no-print flex flex-col items-end",
-        !keepVisible && "auto-hide-ui"
-      )}
-    >
-      {/* Botón disparador alineado exactamente a la altura y diseño del botón de volver en DefaultHeader */}
-      <div className="h-[36px] flex items-center">
-        <button
-          type="button"
-          onClick={() => onOpenChange(!isOpen)}
-          aria-label={t("editor.toolsButton")}
-          aria-expanded={isOpen}
-          title={isListening ? t("voice.micStop") : t("editor.toolsButton")}
-          className={twMerge(
-            "relative p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent flex items-center justify-center gap-x-1.5",
-            isDay
-              ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
-              : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800",
-            isListening && (isDay ? "border-danger/60" : "border-danger/70")
-          )}
-        >
-          {isListening ? <Mic size={18} /> : <SlidersHorizontal size={18} />}
-          {(isListening || isDownloadingAny) && (
-            <span
-              aria-hidden="true"
-              className={twMerge(
-                "h-2 w-2 rounded-full animate-pulse",
-                isListening ? "bg-danger" : "bg-accent"
-              )}
-            />
-          )}
-        </button>
-      </div>
+    <>
+      <div
+        ref={containerRef}
+        className={twMerge(
+          "fixed top-4 right-4 sm:right-6 z-[55] no-print flex flex-col items-end",
+          !keepVisible && "auto-hide-ui"
+        )}
+      >
+        {/* Botón disparador alineado exactamente a la altura y diseño del botón de volver en DefaultHeader */}
+        <div className="h-[36px] flex items-center">
+          <button
+            type="button"
+            onClick={() => onOpenChange(!isOpen)}
+            aria-label={t("editor.toolsButton")}
+            aria-expanded={isOpen}
+            title={isListening ? t("voice.micStop") : t("editor.toolsButton")}
+            className={twMerge(
+              "relative p-2 rounded-xl transition-all duration-150 active:scale-95 shadow-sm border cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-accent flex items-center justify-center gap-x-1.5",
+              isDay
+                ? "bg-white/90 border-neutral-200 text-neutral-600 hover:text-neutral-900 hover:bg-neutral-100"
+                : "bg-zinc-900/90 border-zinc-800 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-800",
+              isListening && (isDay ? "border-danger/60" : "border-danger/70")
+            )}
+          >
+            {isListening ? <Mic size={18} /> : <SlidersHorizontal size={18} />}
+            {(isListening || isDownloadingAny) && (
+              <span
+                aria-hidden="true"
+                className={twMerge(
+                  "h-2 w-2 rounded-full animate-pulse",
+                  isListening ? "bg-danger" : "bg-accent"
+                )}
+              />
+            )}
+          </button>
+        </div>
 
       {/* Popover unificado con la misma transición que SearchReplaceModal */}
       {transitions(
@@ -254,8 +270,8 @@ export default function EditorToolsPopover({
             </div>
           )}
 
-          {/* Separador si ambas secciones están activas */}
-          {isMarkdown && showVoiceSection && (
+          {/* Separador si la vista Markdown y alguna sección de voz/lectura están activas */}
+          {isMarkdown && (showVoiceSection || showTtsSection) && (
             <div className={twMerge("h-px w-full", isDay ? "bg-gray-200" : "bg-zinc-800")} />
           )}
 
@@ -345,72 +361,140 @@ export default function EditorToolsPopover({
                     })}
                   </p>
 
-                  {isDownloadingCurrent && currentProgress && (
-                    <div>
-                      <div className="flex justify-between text-xs mb-1">
-                        <span className={isDay ? "text-neutral-600" : "text-zinc-300"}>
-                          {getProgressLabel(currentProgress)}
-                        </span>
-                      </div>
-                      <div
-                        className={twMerge(
-                          "h-1.5 w-full rounded-full overflow-hidden",
-                          isDay ? "bg-gray-200" : "bg-zinc-700"
-                        )}
-                      >
-                        <div
-                          className="h-full bg-accent transition-all duration-150"
-                          style={{ width: `${downloadPercent}%` }}
-                        />
-                      </div>
-                    </div>
-                  )}
+                  <button
+                    type="button"
+                    disabled={loadingModels}
+                    onClick={() => {
+                      onOpenChange(false);
+                      onGoToTtsSettings();
+                    }}
+                    className={twMerge(
+                      "h-7 px-2.5 rounded-md text-xs font-medium flex items-center justify-center gap-x-1.5 outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:opacity-40",
+                      isDay
+                        ? "bg-accent-text text-white hover:opacity-90"
+                        : "bg-accent text-ink hover:bg-accent-hover"
+                    )}
+                  >
+                    <Settings size={12} />
+                    <span>{t("voice.prompt.downloadModel")}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
-                  {!isDownloadingCurrent && (
-                    <div className="flex flex-wrap items-center gap-1.5">
+          {showVoiceSection && showTtsSection && (
+            <div className={twMerge("h-px w-full", isDay ? "bg-gray-200" : "bg-zinc-800")} />
+          )}
+
+          {/* Lectura en voz alta (TTS) */}
+          {showTtsSection && (
+            <div className="flex flex-col gap-y-2">
+              <div className="flex items-center justify-between gap-x-2">
+                <span
+                  className={twMerge(
+                    "text-xs font-medium",
+                    isDay ? "text-neutral-500" : "text-zinc-400"
+                  )}
+                >
+                  {t("tts.title")}
+                </span>
+
+                <div
+                  role="group"
+                  aria-label={t("voice.languageLabel")}
+                  className={twMerge(
+                    "inline-flex items-center rounded-md p-0.5 text-xs font-medium",
+                    isDay ? "bg-gray-100" : "bg-zinc-800"
+                  )}
+                >
+                  {LANGS.map(option => {
+                    const active = ttsLang === option;
+                    const installed = ttsModels.some(
+                      m => m.installed && m.id.startsWith(`${option}-`)
+                    );
+                    return (
                       <button
+                        key={option}
                         type="button"
-                        disabled={loadingModels}
-                        onClick={() => {
-                          const target = lang;
-                          void onDownloadModel(target).then(ok => {
-                            if (ok) {
-                              void onStartDictation(target);
-                            }
-                          });
-                        }}
+                        onClick={() => void onChangeTtsLang(option)}
+                        aria-pressed={active}
+                        title={t(`voice.languages.${option}`)}
                         className={twMerge(
-                          "h-7 px-2.5 rounded-md text-xs font-medium flex items-center gap-x-1.5 outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:opacity-40",
-                          isDay
-                            ? "bg-accent-text text-white hover:opacity-90"
-                            : "bg-accent text-ink hover:bg-accent-hover"
+                          "px-2 py-0.5 rounded transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer",
+                          active
+                            ? isDay
+                              ? "bg-white text-neutral-900 shadow-sm"
+                              : "bg-zinc-700 text-white"
+                            : isDay
+                            ? "text-neutral-500 hover:text-neutral-800"
+                            : "text-zinc-400 hover:text-zinc-200",
+                          !installed && !active && "opacity-70"
                         )}
                       >
-                        <Download size={12} />
-                        <span>{t("voice.prompt.downloadOne", { size: currentSizeLabel })}</span>
+                        {t(`voice.languages.${option}Short`)}
                       </button>
+                    );
+                  })}
+                </div>
+              </div>
 
-                      {otherModel?.installed && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onChangeLang(otherLang);
-                            void onStartDictation(otherLang);
-                          }}
-                          className={twMerge(
-                            "h-7 px-2.5 rounded-md border text-xs font-medium outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer",
-                            isDay
-                              ? "bg-white border-gray-300 text-neutral-800 hover:bg-gray-100"
-                              : "bg-zinc-800 border-zinc-700 text-zinc-200 hover:bg-zinc-700"
-                          )}
-                        >
-                          {t("voice.prompt.switchToInstalled", {
-                            lang: t(`voice.languages.${otherLang}`),
-                          })}
-                        </button>
-                      )}
-                    </div>
+              {isTtsInstalled || isTtsActive ? (
+                <button
+                  type="button"
+                  disabled={ttsLoadingModels}
+                  onClick={() => {
+                    if (isTtsActive) {
+                      void onStopTts();
+                    } else {
+                      onOpenChange(false);
+                      void onReadAloud();
+                    }
+                  }}
+                  className={twMerge(
+                    "h-8 w-full rounded-lg border px-3 text-xs font-medium flex items-center justify-center gap-x-2 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
+                    isTtsActive
+                      ? isDay
+                        ? "bg-danger-subtle-light border-danger/50 text-danger-text hover:bg-danger/20"
+                        : "bg-danger/15 border-danger/50 text-danger-hover hover:bg-danger/25"
+                      : isDay
+                      ? "bg-white border-gray-300 text-neutral-800 hover:bg-gray-100"
+                      : "bg-zinc-800 border-zinc-700 text-zinc-100 hover:bg-zinc-700"
                   )}
+                >
+                  {isTtsActive ? <Square size={13} /> : <Volume2 size={14} />}
+                  <span>{isTtsActive ? t("tts.stopVoice") : t("tts.readAloud")}</span>
+                </button>
+              ) : (
+                <div
+                  className={twMerge(
+                    "rounded-lg border p-2.5 flex flex-col gap-y-2",
+                    isDay
+                      ? "bg-gray-50 border-gray-200 text-neutral-700"
+                      : "bg-zinc-800/60 border-zinc-700 text-zinc-200"
+                  )}
+                >
+                  <p className="text-xs leading-relaxed">
+                    {t("tts.models.notInstalledGoToSettings")}
+                  </p>
+
+                  <button
+                    type="button"
+                    disabled={ttsLoadingModels}
+                    onClick={() => {
+                      onOpenChange(false);
+                      onGoToTtsSettings();
+                    }}
+                    className={twMerge(
+                      "h-7 px-2.5 rounded-md text-xs font-medium flex items-center justify-center gap-x-1.5 outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:opacity-40",
+                      isDay
+                        ? "bg-accent-text text-white hover:opacity-90"
+                        : "bg-accent text-ink hover:bg-accent-hover"
+                    )}
+                  >
+                    <Settings size={12} />
+                    <span>{t("tts.models.goToSettings")}</span>
+                  </button>
                 </div>
               )}
             </div>
@@ -419,6 +503,19 @@ export default function EditorToolsPopover({
             </animated.div>
           )
       )}
-    </div>
+      </div>
+
+      {showTtsSection && isTtsActive && !isOpen && (
+        <TtsPlaybackBar
+          isDay={isDay}
+          status={ttsStatus}
+          rate={ttsRate}
+          onPause={onPauseTts}
+          onResume={onResumeTts}
+          onStop={onStopTts}
+          onChangeRate={onChangeTtsRate}
+        />
+      )}
+    </>
   );
 }

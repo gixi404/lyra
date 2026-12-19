@@ -138,11 +138,8 @@ impl VoiceModelsManager {
             .active_downloads
             .lock()
             .map_err(|_| "Error interno al bloquear el gestor de descargas".to_string())?;
-        if map.contains_key(&lang) {
-            return Err(format!(
-                "Ya hay una descarga en curso para el idioma '{}'",
-                lang.as_str()
-            ));
+        if !map.is_empty() {
+            return Err("Ya hay una descarga de dictado en curso".to_string());
         }
         let flag = Arc::new(AtomicBool::new(false));
         map.insert(lang, Arc::clone(&flag));

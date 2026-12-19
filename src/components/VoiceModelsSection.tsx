@@ -62,6 +62,10 @@ export default function VoiceModelsSection({ isDay }: VoiceModelsSectionProps) {
     }
   };
 
+  const isAnyDownloading =
+    Object.keys(downloadProgress).length > 0 || models.some(m => m.downloading);
+  const isAnyBusy = isAnyDownloading || deletingLang !== null || loadingModels;
+
   const actionButtonClass = twMerge(
     "h-[30px] text-xs font-medium rounded-md border px-2.5 flex items-center gap-x-1.5 transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed",
     isDay
@@ -159,7 +163,7 @@ export default function VoiceModelsSection({ isDay }: VoiceModelsSectionProps) {
                   {installed ? (
                     <button
                       type="button"
-                      disabled={isDeleting}
+                      disabled={isAnyBusy}
                       onClick={() => void handleDelete(lang)}
                       className={deleteButtonClass}
                     >
@@ -171,7 +175,7 @@ export default function VoiceModelsSection({ isDay }: VoiceModelsSectionProps) {
                   ) : (
                     <button
                       type="button"
-                      disabled={loadingModels}
+                      disabled={isAnyBusy}
                       onClick={() => void handleDownload(lang)}
                       className={actionButtonClass}
                     >

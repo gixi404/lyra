@@ -1,3 +1,4 @@
+import { animated, useSpring } from "@react-spring/web";
 import InfoTooltip from "../components/InfoTooltip.tsx";
 import { invoke } from "@tauri-apps/api/core";
 import { getVersion } from "@tauri-apps/api/app";
@@ -28,6 +29,7 @@ import DefaultAppModal from "../components/DefaultAppModal.tsx";
 import DriveBackupSection from "../components/DriveBackupSection.tsx";
 import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import VoiceModelsSection from "../components/VoiceModelsSection.tsx";
+import TextToSpeechSection from "../components/TextToSpeechSection.tsx";
 import { DictionaryManager } from "../components/IgnoredWordsModal.tsx";
 import CustomSelect from "../components/CustomSelect.tsx";
 import usePreferences from "../hooks/usePreferences.ts";
@@ -146,13 +148,19 @@ function Preferences(): Component {
       { value: "off", label: t("preferences.spellcheckOptions.off") },
       { value: "es", label: t("preferences.spellcheckOptions.es") },
       { value: "en", label: t("preferences.spellcheckOptions.en") },
-      { value: "es+en", label: "Español + English", selectedLabel: "ES + EN" },
+      { value: "es+en", label: t("preferences.spellcheckOptions.esEn"), selectedLabel: "ES + EN" },
     ],
     languageOptions: readonly { value: AppLanguage; label: string }[] = [
       { value: "es", label: t("languages.es") },
       { value: "en", label: t("languages.en") },
     ],
     shortcutsList = [
+      {
+        keys: "",
+        label: t("preferences.shortcuts.quickNote"),
+        tooltip: t("preferences.shortcuts.quickNoteTooltip"),
+        isQuickNote: true,
+      },
       { keys: "F11", label: t("preferences.shortcuts.fullscreen") },
       { keys: "Ctrl + Z", label: t("preferences.shortcuts.undo") },
       { keys: "Ctrl + Y", label: t("preferences.shortcuts.redo") },
@@ -164,12 +172,7 @@ function Preferences(): Component {
       { keys: "Ctrl + Shift + F", label: t("preferences.shortcuts.globalSearch") },
       { keys: "Enter", label: t("preferences.shortcuts.openSingleMatch") },
       { keys: "Ctrl + M", label: t("preferences.shortcuts.voiceDictation") },
-      {
-        keys: "",
-        label: t("preferences.shortcuts.quickNote"),
-        isQuickNote: true,
-      },
-    ] as readonly { keys: string; label: string; isQuickNote?: boolean }[],
+    ] as readonly { keys: string; label: string; tooltip?: string; isQuickNote?: boolean }[],
     // NOTA: Al agregar funcionalidades en esta lista o en notas de versión, NO usar formato
     // markdown (**negrita**, cursiva, enlaces, etc.). Cada elemento se muestra como texto plano directo.
     defaultChangelog = [
@@ -208,6 +211,9 @@ function Preferences(): Component {
     [togglingAutostart, setTogglingAutostart] = useState<boolean>(false),
     [activeTab, setActiveTab] = useState<PreferencesTab>(() => {
       try {
+        if (window.sessionStorage.getItem("preferences_initial_tab") === "dictation") {
+          return "dictation";
+        }
         if (window.sessionStorage.getItem("scroll_to_novedades") === "true") {
           return "novedades";
         }
@@ -409,12 +415,17 @@ function Preferences(): Component {
 
   useLayoutEffect(() => {
     let shouldOpenNovedades = false;
+    let shouldOpenDictation = false;
     try {
+      shouldOpenDictation = window.sessionStorage.getItem("preferences_initial_tab") === "dictation";
+      window.sessionStorage.removeItem("preferences_initial_tab");
       shouldOpenNovedades = window.sessionStorage.getItem("scroll_to_novedades") === "true";
       window.sessionStorage.removeItem("scroll_to_novedades");
     } catch {}
 
-    if (shouldOpenNovedades) {
+    if (shouldOpenDictation) {
+      setActiveTab("dictation");
+    } else if (shouldOpenNovedades) {
       setActiveTab("novedades");
     }
     window.scrollTo({ top: 0, left: 0, behavior: "instant" });
@@ -598,9 +609,6 @@ function Preferences(): Component {
     ? "bg-white text-gray-900 border-gray-300 hover:bg-gray-50"
     : "bg-[#1A1A1A] text-zinc-100 border-zinc-700 hover:bg-[#303030]";
 
-  const panelHeaderClass = `text-base font-semibold tracking-tight pb-3 border-b ${
-    isDay ? "text-neutral-900 border-neutral-200" : "text-zinc-100 border-zinc-800/80"
-  }`;
   const navItems: readonly {
     id: PreferencesTab;
     label: string;
@@ -612,16 +620,30 @@ function Preferences(): Component {
       : []),
     { id: "editor", label: t("preferences.tabs.editor"), icon: SlidersHorizontal },
     { id: "dictionary", label: t("preferences.tabs.dictionary"), icon: SpellCheck },
-    { id: "dictation", label: "Dictado", icon: Mic },
+    { id: "dictation", label: t("preferences.tabs.voice"), icon: Mic },
     { id: "shortcuts", label: t("preferences.tabs.shortcuts"), icon: Command },
     { id: "novedades", label: t("preferences.tabs.changelog"), icon: Sparkles },
   ];
 
   const contentRef = useRef<HTMLDivElement>(null);
+  const prevTabRef = useRef<PreferencesTab>(activeTab);
+  const [tabStyles, tabApi] = useSpring(() => ({
+    from: { opacity: 1 },
+    to: { opacity: 1 },
+    config: { duration: 200 },
+  }));
 
   useEffect(() => {
     contentRef.current?.scrollTo({ top: 0, left: 0, behavior: "instant" });
-  }, [activeTab]);
+    if (prevTabRef.current !== activeTab) {
+      prevTabRef.current = activeTab;
+      tabApi.start({
+        from: { opacity: 0 },
+        to: { opacity: 1 },
+        config: { duration: 200 },
+      });
+    }
+  }, [activeTab, tabApi]);
 
   return (
     <MainContainer>
@@ -660,14 +682,13 @@ function Preferences(): Component {
           </nav>
 
           {/* Panel derecho de contenido */}
-          <div
+          <animated.div
             ref={contentRef}
+            style={tabStyles}
             className="flex-1 min-w-0 max-w-[560px] h-full overflow-y-auto pb-12 pr-2 flex flex-col gap-y-5"
           >
             {activeTab === "editor" && (
               <>
-                <h2 className={panelHeaderClass}>{t("preferences.tabs.editor")}</h2>
-
                 {/* Fuente */}
             <div className="flex justify-between items-center w-full gap-x-2">
               <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
@@ -833,8 +854,6 @@ function Preferences(): Component {
 
             {activeTab === "general" && (
               <>
-                <h2 className={panelHeaderClass}>{t("preferences.tabs.general")}</h2>
-
                 {/* Actualizaciones */}
                 <div className="flex justify-between items-center w-full gap-x-2">
                   <div className="flex justify-center items-center gap-x-2 sm:gap-x-3">
@@ -972,22 +991,19 @@ function Preferences(): Component {
 
             {activeTab === "dictation" && (
               <>
-                <h2 className={panelHeaderClass}>Dictado</h2>
                 <VoiceModelsSection isDay={isDay} />
+                <TextToSpeechSection isDay={isDay} />
               </>
             )}
 
             {GDRIVE_REMOTE_SYNC_ENABLED && activeTab === "backup" && (
               <>
-                <h2 className={panelHeaderClass}>Copia de seguridad</h2>
                 <DriveBackupSection isDay={isDay} />
               </>
             )}
 
             {activeTab === "dictionary" && (
               <>
-                <h2 className={panelHeaderClass}>{t("preferences.tabs.dictionary")}</h2>
-
                 {/* Corrector ortográfico */}
                 <div className="flex justify-between items-center w-full gap-x-2">
                   <div className="flex items-center gap-x-2 sm:gap-x-3 min-w-0">
@@ -1016,7 +1032,7 @@ function Preferences(): Component {
             {/* Bloque inferior: Novedades y Atajos */}
             {activeTab === "novedades" && (
               <div id="novedades-section" className="w-full flex flex-col gap-y-4">
-                <h2 className={panelHeaderClass}>
+                <p className={twMerge("text-sm font-semibold", isDay ? "text-neutral-900" : "text-zinc-100")}>
                   {t("preferences.changelogTitle")}{" "}
                   <button
                     type="button"
@@ -1031,7 +1047,7 @@ function Preferences(): Component {
                   >
                     {releaseNotes.version}
                   </button>
-                </h2>
+                </p>
                 <ul className={twMerge("flex flex-col gap-y-2 text-xs sm:text-sm pl-4 list-disc", isDay ? "text-neutral-700" : "text-zinc-200")}>
                   {releaseNotes.items.map((item, idx) => (
                     <li key={idx} className="leading-relaxed">
@@ -1044,12 +1060,14 @@ function Preferences(): Component {
 
             {activeTab === "shortcuts" && (
               <div className="w-full flex flex-col gap-y-3">
-                <h2 className={panelHeaderClass}>{t("preferences.shortcutsTitle")}</h2>
                 <div className="flex flex-col gap-y-3 pt-1">
                   {shortcutsList.map(sc => (
                     <div key={sc.label} className="flex flex-col gap-y-1.5">
                       <div className="flex items-center justify-between text-xs sm:text-sm gap-x-4">
-                        <span className={isDay ? "text-neutral-800 font-medium" : "text-zinc-200 font-medium"}>{sc.label}</span>
+                        <div className="flex items-center gap-x-1.5 min-w-0">
+                          <span className={isDay ? "text-neutral-800 font-medium" : "text-zinc-200 font-medium"}>{sc.label}</span>
+                          {sc.tooltip && <InfoTooltip text={sc.tooltip} />}
+                        </div>
                         {sc.isQuickNote ? (
                           <div className="flex items-center gap-2 shrink-0">
                             {quickNoteShortcut !== DEFAULT_QUICK_NOTE_SHORTCUT && !recordingQuickNoteShortcut && (
@@ -1152,7 +1170,7 @@ function Preferences(): Component {
                 </div>
               </div>
             )}
-          </div>
+          </animated.div>
         </div>
       </div>
       <DefaultAppModal

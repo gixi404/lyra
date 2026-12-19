@@ -689,6 +689,17 @@ mod tests {
     }
 
     #[test]
+    fn external_read_sees_latest_saved_content_on_disk() {
+        let dir = fixture();
+        let base = dir.path();
+        let (id, _) = open_note(base, "one.md").unwrap();
+        save_note(base, "one.md", &id, b"actualizado desde Lyra").unwrap();
+        let external_read = fs::read_to_string(base.join("one.md")).unwrap();
+        assert_eq!(external_read, "actualizado desde Lyra");
+        assert!(!journal_path(base).unwrap().exists());
+    }
+
+    #[test]
     fn versioned_save_rejects_external_in_place_change_and_keeps_both_versions() {
         let dir = fixture();
         let base = dir.path();

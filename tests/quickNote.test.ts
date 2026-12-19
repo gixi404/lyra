@@ -89,11 +89,11 @@ test("generateQuickNoteNames produces <3 words> <HH:MM> <DD/MM/AA>.<ext> visible
   assert.ok(fallback.endsWith(".txt"));
 });
 
-test("quick-note window uses 360x156 compact dimensions in main.rs", () => {
+test("quick-note window uses 480x260 compact dimensions in main.rs", () => {
   const mainRsPath = new URL("../src-tauri/src/main.rs", import.meta.url);
   const code = fs.readFileSync(mainRsPath, "utf8");
-  assert.ok(code.includes("const QUICK_NOTE_WINDOW_WIDTH: f64 = 360.0;"));
-  assert.ok(code.includes("const QUICK_NOTE_WINDOW_HEIGHT: f64 = 156.0;"));
+  assert.ok(code.includes("const QUICK_NOTE_WINDOW_WIDTH: f64 = 480.0;"));
+  assert.ok(code.includes("const QUICK_NOTE_WINDOW_HEIGHT: f64 = 260.0;"));
 });
 
 test("Preferences lists Ctrl + Alt + N shortcut with recorder, automatic status retry, and preserves defaultApp marker", () => {

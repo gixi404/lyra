@@ -581,10 +581,13 @@ test("14. Preferencias: Ubicación e integridad del control deslizante de veloci
   assert.ok(code.includes("formatScrollSpeed(currentScrollSpeed)"));
   assert.ok(code.includes("Velocidad de desplazamiento"));
 
-  // 4. Ausencia de contenedores de scroll forzados en Preferencias (restauración del layout original)
+  // 4. Ausencia de contenedores de scroll forzados legacy en Preferencias
   assert.ok(!code.includes("lyra-preferences-container"), "No debe existir id='lyra-preferences-container'");
   assert.ok(!code.includes("lyra-scroll-container"), "Preferencias no debe contener la clase lyra-scroll-container");
-  assert.ok(code.includes("w-full min-h-screen pt-14"), "Preferencias debe mantener su clase original con min-h-screen");
+  assert.ok(
+    code.includes("w-full h-screen overflow-hidden pt-14"),
+    "Preferencias debe usar el layout de altura fija con panel derecho desplazable"
+  );
 });
 
 // ---------------------------------------------------------------------------

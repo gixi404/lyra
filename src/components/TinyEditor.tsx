@@ -11,6 +11,7 @@ import { twMerge } from "tailwind-merge";
 import usePreferences from "../hooks/usePreferences.ts";
 import useFile from "../hooks/useFile.ts";
 import { useSpellcheck } from "../hooks/useSpellcheck.ts";
+import { useTextToSpeech } from "../hooks/useTextToSpeech.ts";
 import { useVoiceDictation } from "../hooks/useVoiceDictation.ts";
 import useStorage from "../hooks/useStorage.ts";
 import SearchReplaceModal, { type SearchState } from "./SearchReplaceModal.tsx";
@@ -22,6 +23,7 @@ import { fileStore } from "../store/fileStore.ts";
 import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import { flushActiveEditors } from "../utils/editorPersistence.ts";
 import { useToastStore } from "../store/toastStore.ts";
+import { configStore } from "../store/configStore.ts";
 import {
   computeDictationRangeReplacement,
   getVoiceErrorI18nKey,
@@ -61,6 +63,12 @@ import {
 import { PAGES } from "../utils/consts.ts";
 import { scrollDebug, snapshotScrollState } from "../utils/scrollDebug.ts";
 import { clearCaretParticles, isTextInsertionChange, prefersReducedMotion, spawnCaretParticles } from "../utils/caretParticles.ts";
+import {
+  computeCaretParticleCoords,
+  createCaretMeasureCache,
+  invalidateCaretMeasureCache,
+  measureCaretIncremental,
+} from "../utils/caretMeasure.ts";
 import MarkdownPreview from "./MarkdownPreview.tsx";
 import { useTranslation } from "../i18n/index.ts";
 import type { Component } from "../utils/types.ts";
@@ -141,35 +149,35 @@ function getParagraphRange(
 
   let sIdx = 0;
   let eIdx = 0;
-  let charCounter = 0;
+  let paraIdx = 0;
+  let lineStart = 0;
 
-  const paras = text.split("\n");
-  const lastParaIdx = paras.length - 1;
-
-  for (let i = 0; i < paras.length; i++) {
-    const isLast = i === lastParaIdx;
-    const paraLen = paras[i].length;
-    const lenWithNewline = isLast ? paraLen : paraLen + 1;
+  while (true) {
+    const nlIdx = text.indexOf("\n", lineStart);
+    const isLast = nlIdx === -1;
+    const lineEnd = isLast ? text.length : nlIdx;
 
     if (
-      selMin >= charCounter &&
-      (isLast ? selMin <= charCounter + paraLen : selMin < charCounter + lenWithNewline)
+      selMin >= lineStart &&
+      (isLast ? selMin <= lineEnd : selMin <= lineEnd)
     ) {
-      sIdx = i;
+      sIdx = paraIdx;
     }
     if (
-      selEndChar >= charCounter &&
-      (isLast ? selEndChar <= charCounter + paraLen : selEndChar < charCounter + lenWithNewline)
+      selEndChar >= lineStart &&
+      (isLast ? selEndChar <= lineEnd : selEndChar <= lineEnd)
     ) {
-      eIdx = i;
+      eIdx = paraIdx;
     }
 
-    charCounter += lenWithNewline;
+    if (isLast) break;
+    lineStart = nlIdx + 1;
+    paraIdx += 1;
   }
 
   return {
-    startIdx: Math.max(0, Math.min(sIdx, lastParaIdx)),
-    endIdx: Math.max(0, Math.min(eIdx, lastParaIdx)),
+    startIdx: Math.max(0, Math.min(sIdx, paraIdx)),
+    endIdx: Math.max(0, Math.min(eIdx, paraIdx)),
   };
 }
 
@@ -189,6 +197,8 @@ function TinyEditor({
   const textareaRef = useRef<HTMLTextAreaElement>(null),
     displayRef = useRef<HTMLDivElement>(null),
     mirrorRef = useRef<HTMLDivElement | null>(null),
+    caretMirrorRef = useRef<HTMLDivElement | null>(null),
+    caretMeasureCacheRef = useRef(createCaretMeasureCache()),
     particlesLayerRef = useRef<HTMLDivElement | null>(null),
     pendingParticlesRef = useRef<boolean>(false),
     savedTextStateRef = useRef<{
@@ -252,8 +262,14 @@ function TinyEditor({
   const { readFile, createFile } = useFile();
   const updateWikiLinkPopoverRef = useRef<(text: string, start: number, end?: number) => void>(() => {});
 
+  const stopTtsRef = useRef<() => Promise<void>>(async () => {});
+  const ttsStatusForEditRef = useRef<string>("idle");
+
   const emitCleanState = useCallback(
     (nextCleanText: string, nextLinks: ActiveWikiLink[]) => {
+      if (ttsStatusForEditRef.current !== "idle") {
+        void stopTtsRef.current();
+      }
       const nextState = { cleanText: nextCleanText, links: nextLinks };
       docStateRef.current = nextState;
       setDocState(nextState);
@@ -278,6 +294,32 @@ function TinyEditor({
     disabled: readOnly || isPreview,
   });
 
+  const {
+    isAvailable: ttsAvailable,
+    models: ttsModels,
+    loadingModels: ttsLoadingModels,
+    selectedVoiceId: ttsSelectedVoiceId,
+    setSelectedVoiceId: setTtsSelectedVoiceId,
+    rate: ttsRate,
+    setRate: setTtsRate,
+    status: ttsStatus,
+    activeRange: ttsActiveRange,
+    speak: speakTts,
+    pause: pauseTts,
+    resume: resumeTts,
+    stop: stopTts,
+  } = useTextToSpeech();
+
+  const ttsStatusRef = useRef(ttsStatus);
+  useEffect(() => {
+    ttsStatusRef.current = ttsStatus;
+    ttsStatusForEditRef.current = ttsStatus;
+  }, [ttsStatus]);
+
+  useEffect(() => {
+    stopTtsRef.current = stopTts;
+  }, [stopTts]);
+
   contentRef.current = docState.cleanText;
 
   const stopSmoothScroll = useCallback(() => {
@@ -289,6 +331,7 @@ function TinyEditor({
 
   useEffect(() => {
     const particlesLayer = particlesLayerRef.current;
+    const caretCache = caretMeasureCacheRef.current;
     return () => {
       if (wordTimerRef.current) {
         clearTimeout(wordTimerRef.current);
@@ -310,6 +353,11 @@ function TinyEditor({
         mirrorRef.current.remove();
         mirrorRef.current = null;
       }
+      if (caretMirrorRef.current) {
+        caretMirrorRef.current.remove();
+        caretMirrorRef.current = null;
+      }
+      invalidateCaretMeasureCache(caretCache);
       pendingParticlesRef.current = false;
       if (caretHideTimerRef.current !== null) {
         clearTimeout(caretHideTimerRef.current);
@@ -329,9 +377,21 @@ function TinyEditor({
     }
   }, [isCaretParticlesEnabled]);
 
-  const paragraphs = useMemo(() => docState.cleanText.split("\n"), [docState.cleanText]);
+  const isSearchActive = searchState !== null && searchState.query.trim().length > 0;
+  const needsDisplayLayer =
+    isParagraphFocus ||
+    isSearchActive ||
+    isSpellcheckActive ||
+    docState.links.length > 0 ||
+    ttsActiveRange !== null;
+
+  const paragraphs = useMemo(
+    () => (needsDisplayLayer ? docState.cleanText.split("\n") : []),
+    [needsDisplayLayer, docState.cleanText]
+  );
 
   const paragraphStartIndices = useMemo(() => {
+    if (!needsDisplayLayer) return [];
     const indices: number[] = [];
     let charCounter = 0;
     for (let i = 0; i < paragraphs.length; i++) {
@@ -339,7 +399,7 @@ function TinyEditor({
       charCounter += paragraphs[i].length + 1;
     }
     return indices;
-  }, [paragraphs]);
+  }, [needsDisplayLayer, paragraphs]);
 
   const wikiLinkDisplaySpans = useMemo(
     () => buildActiveWikiLinkDisplaySpans(docState.links),
@@ -364,13 +424,14 @@ function TinyEditor({
         paraStartChar,
         searchInput,
         isSpellcheckActive ? spellErrors : [],
-        wikiLinkDisplaySpans
+        wikiLinkDisplaySpans,
+        ttsActiveRange
       );
 
       if (!segments) return p;
 
       return segments.map((seg, idx) => {
-        if (!seg.search && !seg.spellError && !seg.wikiLink) {
+        if (!seg.search && !seg.spellError && !seg.wikiLink && !seg.ttsActive) {
           return seg.text;
         }
 
@@ -383,6 +444,13 @@ function TinyEditor({
                 : "bg-accent/25 text-accent rounded-sm"
               : "";
 
+        const ttsClass =
+          seg.ttsActive && !seg.search
+            ? isDay
+              ? "bg-accent-subtle text-text-primary rounded-sm"
+              : "bg-accent/20 rounded-sm"
+            : "";
+
         const spellClass = seg.spellError ? "editor-spell-error" : "";
 
         const wikiClass = seg.wikiLink
@@ -394,23 +462,34 @@ function TinyEditor({
         const wikiAttrs = seg.wikiLink
           ? { "data-wikilink-target": seg.wikiLink.target }
           : {};
+        const ttsAttrs = seg.ttsActive ? { "data-tts-active": "true" } : {};
 
         if (seg.search) {
           return (
-            <mark key={idx} {...wikiAttrs} className={twMerge(searchClass, spellClass, wikiClass, "inline")}>
+            <mark
+              key={idx}
+              {...wikiAttrs}
+              {...ttsAttrs}
+              className={twMerge(searchClass, spellClass, wikiClass, "inline")}
+            >
               {seg.text}
             </mark>
           );
         }
 
         return (
-          <span key={idx} {...wikiAttrs} className={twMerge(spellClass, wikiClass)}>
+          <span
+            key={idx}
+            {...wikiAttrs}
+            {...ttsAttrs}
+            className={twMerge(ttsClass, spellClass, wikiClass)}
+          >
             {seg.text}
           </span>
         );
       });
     },
-    [isDay, searchState, isSpellcheckActive, spellErrors, wikiLinkDisplaySpans]
+    [isDay, searchState, isSpellcheckActive, spellErrors, wikiLinkDisplaySpans, ttsActiveRange]
   );
 
   const updateScrollThumb = useCallback(() => {
@@ -540,23 +619,25 @@ function TinyEditor({
   const updateCaretState = useCallback(() => {
     const textarea = textareaRef.current;
     if (!textarea) return;
-    const nextRange = getParagraphRange(
-      textarea.value,
-      textarea.selectionStart,
-      textarea.selectionEnd
-    );
-    editorDebug.log("STATE", "updateCaretState", {
-      selStart: textarea.selectionStart,
-      selEnd: textarea.selectionEnd,
-      nextRange,
-    });
-    setActiveParaRange((prev) =>
-      prev.startIdx === nextRange.startIdx && prev.endIdx === nextRange.endIdx
-        ? prev
-        : nextRange
-    );
+    if (isParagraphFocus) {
+      const nextRange = getParagraphRange(
+        textarea.value,
+        textarea.selectionStart,
+        textarea.selectionEnd
+      );
+      editorDebug.log("STATE", "updateCaretState", {
+        selStart: textarea.selectionStart,
+        selEnd: textarea.selectionEnd,
+        nextRange,
+      });
+      setActiveParaRange((prev) =>
+        prev.startIdx === nextRange.startIdx && prev.endIdx === nextRange.endIdx
+          ? prev
+          : nextRange
+      );
+    }
     syncScrollPos();
-  }, [syncScrollPos]);
+  }, [isParagraphFocus, syncScrollPos]);
 
   const handleViewModeChange = useCallback(
     (nextMode: "text" | "preview") => {
@@ -642,53 +723,21 @@ function TinyEditor({
         textarea.selectionDirection === "backward"
           ? textarea.selectionStart
           : textarea.selectionEnd;
-      const style = window.getComputedStyle(textarea);
-      const lineHeight =
-        parseFloat(style.lineHeight) ||
-        parseFloat(style.fontSize) * 1.9;
+      const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+      const layoutKey = `${textarea.clientWidth}|${fontSize}|${fontClass}|${textAlign}|${letterSpacing}|${dpr}`;
 
-      let mirror = mirrorRef.current;
-      if (!mirror) {
-        mirror = document.createElement("div");
-        mirror.style.position = "absolute";
-        mirror.style.top = "-9999px";
-        mirror.style.left = "-9999px";
-        mirror.style.visibility = "hidden";
-        mirror.style.pointerEvents = "none";
-        document.body.appendChild(mirror);
-        mirrorRef.current = mirror;
-      }
+      const measurement = measureCaretIncremental(
+        textarea,
+        position,
+        layoutKey,
+        caretMirrorRef,
+        caretMeasureCacheRef.current
+      );
 
-      mirror.style.whiteSpace = "pre-wrap";
-      mirror.style.wordBreak = "break-word";
-      mirror.style.overflowWrap = "break-word";
-      mirror.style.fontVariantLigatures = "none";
-      mirror.style.fontFeatureSettings = '"liga" 0, "clig" 0, "calt" 0';
-      mirror.style.boxSizing = "border-box";
-      // Use clientWidth so the mirror matches the textarea's actual content
-      // area (excluding the scrollbar gutter) and wraps text identically.
-      mirror.style.width = `${textarea.clientWidth}px`;
-      mirror.style.fontFamily = style.fontFamily;
-      mirror.style.fontSize = style.fontSize;
-      mirror.style.lineHeight = style.lineHeight;
-      mirror.style.letterSpacing = style.letterSpacing;
-      mirror.style.textAlign = style.textAlign;
-      mirror.style.paddingLeft = style.paddingLeft;
-      mirror.style.paddingRight = style.paddingRight;
-      mirror.style.paddingTop = style.paddingTop;
-
-      const textBeforeCaret = textarea.value.substring(0, position);
-      mirror.textContent = textBeforeCaret;
-
-      const caretSpan = document.createElement("span");
-      caretSpan.textContent = "|";
-      mirror.appendChild(caretSpan);
-
-      const caretTopInTextarea = caretSpan.offsetTop;
-      const targetCenterY = (textarea.clientHeight - lineHeight) / 2;
+      const targetCenterY = (textarea.clientHeight - measurement.lineHeight) / 2;
       const targetScrollTop = Math.max(
         0,
-        Math.round(caretTopInTextarea - targetCenterY)
+        Math.round(measurement.caretTop - targetCenterY)
       );
 
       if (Math.abs(textarea.scrollTop - targetScrollTop) > 1) {
@@ -703,15 +752,14 @@ function TinyEditor({
         pendingParticlesRef.current = false;
         const layer = particlesLayerRef.current;
         if (layer && !prefersReducedMotion()) {
-          const x = caretSpan.offsetLeft;
-          const y = caretSpan.offsetTop - textarea.scrollTop + lineHeight * 0.45;
+          const { x, y } = computeCaretParticleCoords(measurement, textarea.scrollTop);
           if (y >= 0 && y <= textarea.clientHeight) {
             spawnCaretParticles(layer, x, y, isDay);
           }
         }
       }
     });
-  }, [syncScrollPos, stopSmoothScroll, isDay]);
+  }, [syncScrollPos, stopSmoothScroll, isDay, fontSize, fontClass, textAlign, letterSpacing]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -931,6 +979,7 @@ function TinyEditor({
 
   useEffect(() => {
     if (rawContent === lastEmittedRawRef.current) return;
+    invalidateCaretMeasureCache(caretMeasureCacheRef.current);
     lastEmittedRawRef.current = rawContent;
     const parsed = parseMarkdownWithWikiLinks(rawContent);
     docStateRef.current = parsed;
@@ -1027,6 +1076,7 @@ function TinyEditor({
     lastSnapshotRef.current = targetSnapshot;
     isTypingWordRef.current = false;
 
+    invalidateCaretMeasureCache(caretMeasureCacheRef.current);
     emitCleanState(targetSnapshot.content, targetSnapshot.links);
 
     if (rafIdRef.current !== null) {
@@ -1077,6 +1127,7 @@ function TinyEditor({
     lastSnapshotRef.current = targetSnapshot;
     isTypingWordRef.current = false;
 
+    invalidateCaretMeasureCache(caretMeasureCacheRef.current);
     emitCleanState(targetSnapshot.content, targetSnapshot.links);
 
     if (rafIdRef.current !== null) {
@@ -1149,6 +1200,7 @@ function TinyEditor({
 
   const preserveScrollAfterPaste = useCallback(
     (savedScrollTop: number, savedScrollLeft: number) => {
+      invalidateCaretMeasureCache(caretMeasureCacheRef.current);
       requestAnimationFrame(() => {
         const textarea = textareaRef.current;
         if (!textarea) {
@@ -1227,6 +1279,7 @@ function TinyEditor({
   /** Restaura exactamente el scroll tras una mutación programática (sin recentrar el cursor). */
   const restoreScrollExact = useCallback(
     (savedScrollTop: number, savedScrollLeft: number) => {
+      invalidateCaretMeasureCache(caretMeasureCacheRef.current);
       const restore = (): void => {
         const textarea = textareaRef.current;
         if (!textarea) return;
@@ -1872,6 +1925,7 @@ function TinyEditor({
         lastCharTyped === "\t";
 
       if (isBulkEdit) {
+        invalidateCaretMeasureCache(caretMeasureCacheRef.current);
         if (wordTimerRef.current) {
           clearTimeout(wordTimerRef.current);
           wordTimerRef.current = null;
@@ -1944,9 +1998,6 @@ function TinyEditor({
     },
     [emitCleanState, markTyping, isCaretParticlesEnabled, updateCaretState, updateWikiLinkPopover, keepCaretCentered]
   );
-
-  const isSearchActive = searchState !== null && searchState.query.trim().length > 0;
-  const needsDisplayLayer = isParagraphFocus || isSearchActive || isSpellcheckActive || docState.links.length > 0;
 
   const getWikiLinkFromDisplayPoint = useCallback((clientX: number, clientY: number): string | null => {
     const textarea = textareaRef.current;
@@ -2256,7 +2307,6 @@ function TinyEditor({
     downloadProgress: voiceDownloadProgress,
     startDictation,
     stopDictation,
-    downloadModel: downloadVoiceModel,
   } = useVoiceDictation({
     onPartialText: handleVoicePartialText,
     onFinalText: handleVoiceFinalText,
@@ -2273,6 +2323,16 @@ function TinyEditor({
     await stopDictation();
   }, [stopDictation]);
 
+  const handleStartDictation = useCallback(
+    async (targetLang?: typeof voiceLang) => {
+      if (ttsStatusRef.current !== "idle") {
+        await stopTts();
+      }
+      return startDictation(targetLang);
+    },
+    [startDictation, stopTts]
+  );
+
   const handleToggleDictation = useCallback(async () => {
     if (readOnly || isPreview || loadingVoiceModels || voiceModels.length === 0) {
       return;
@@ -2286,17 +2346,126 @@ function TinyEditor({
       setIsToolsPopoverOpen(true);
       return;
     }
-    await startDictation(voiceLang);
+    await handleStartDictation(voiceLang);
   }, [
     dictationState,
+    handleStartDictation,
     handleStopDictation,
     isPreview,
     loadingVoiceModels,
     readOnly,
-    startDictation,
     voiceLang,
     voiceModels,
   ]);
+
+  const appLanguage = configStore(state => state.language);
+
+  const handleReadAloud = useCallback(async () => {
+    if (!ttsAvailable) return;
+    if (dictationStateRef.current === "listening") {
+      await handleStopDictation();
+    }
+    let textToRead: string;
+    let baseOffset = 0;
+    let trackOffsets = false;
+    const textarea = textareaRef.current;
+    if (!isPreview && textarea) {
+      const start = textarea.selectionStart ?? 0;
+      const end = textarea.selectionEnd ?? start;
+      baseOffset = start;
+      trackOffsets = true;
+      textToRead =
+        end > start ? textarea.value.slice(start, end) : textarea.value.slice(start);
+      if (end > start) {
+        textarea.setSelectionRange(start, start);
+      }
+    } else {
+      textToRead = docStateRef.current.cleanText;
+    }
+    if (!textToRead.trim()) return;
+    await speakTts(textToRead, appLanguage, { baseOffset, trackOffsets });
+  }, [appLanguage, handleStopDictation, isPreview, speakTts, ttsAvailable]);
+
+  const hasInstalledTtsModel = ttsModels.some(m => m.installed);
+  const ttsLang = ttsSelectedVoiceId.startsWith("en-") ? "en" : "es";
+
+  const handleChangeTtsLang = useCallback(
+    async (nextLang: "es" | "en") => {
+      if (ttsStatusRef.current !== "idle") {
+        await stopTts();
+      }
+      const installedMatch = ttsModels.find(
+        m => m.installed && m.id.startsWith(`${nextLang}-`)
+      );
+      setTtsSelectedVoiceId(installedMatch?.id ?? `${nextLang}-male`);
+    },
+    [setTtsSelectedVoiceId, stopTts, ttsModels]
+  );
+
+  const handleGoToTtsSettings = useCallback(() => {
+    try {
+      window.sessionStorage.setItem("preferences_initial_tab", "dictation");
+    } catch {
+      // Ignorar errores de sessionStorage
+    }
+    setIsToolsPopoverOpen(false);
+    goTo(PAGES.preferences);
+  }, [goTo]);
+
+  const handleReadAloudSelection = useCallback(async () => {
+    if (!ttsAvailable || isPreview) return;
+    const textarea = textareaRef.current;
+    if (!textarea) return;
+    const start = textarea.selectionStart ?? 0;
+    const end = textarea.selectionEnd ?? start;
+    if (end <= start) return;
+    const selectedText = textarea.value.slice(start, end);
+    if (!selectedText.trim()) return;
+
+    if (!hasInstalledTtsModel) {
+      setIsToolsPopoverOpen(true);
+      return;
+    }
+
+    textarea.setSelectionRange(start, start);
+
+    if (dictationStateRef.current === "listening") {
+      await handleStopDictation();
+    }
+    await speakTts(selectedText, appLanguage, {
+      baseOffset: start,
+      trackOffsets: true,
+    });
+  }, [
+    appLanguage,
+    handleStopDictation,
+    hasInstalledTtsModel,
+    isPreview,
+    speakTts,
+    ttsAvailable,
+  ]);
+
+  useEffect(() => {
+    if (!ttsActiveRange || isPreview) return;
+    const rafId = requestAnimationFrame(() => {
+      const activeEl = displayRef.current?.querySelector<HTMLElement>(
+        '[data-tts-active="true"]'
+      );
+      const textarea = textareaRef.current;
+      if (!activeEl || !textarea) return;
+
+      const elRect = activeEl.getBoundingClientRect();
+      const areaRect = textarea.getBoundingClientRect();
+      const margin = 64;
+      if (elRect.top < areaRect.top + margin || elRect.bottom > areaRect.bottom - margin) {
+        const offsetInContent = elRect.top - areaRect.top + textarea.scrollTop;
+        const targetTop = Math.max(0, offsetInContent - textarea.clientHeight * 0.35);
+        targetScrollTopRef.current = targetTop;
+        textarea.scrollTo({ top: targetTop, behavior: "smooth" });
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [ttsActiveRange, isPreview]);
 
   const handleRestoreEditorFocus = useCallback(() => {
     if (!isPreview) {
@@ -2315,15 +2484,18 @@ function TinyEditor({
     dictationStateRef.current = dictationState;
   }, [dictationState]);
 
-  // Detener dictado si el usuario cambia de nota, entra en solo lectura o desmonta el editor.
+  // Detener dictado y lectura en voz alta si el usuario cambia de nota, entra en solo lectura o desmonta el editor.
   useEffect(() => {
     return () => {
       dictationAnchorRef.current = null;
       if (dictationStateRef.current === "listening") {
         void stopDictation();
       }
+      if (ttsStatusRef.current !== "idle") {
+        void stopTts();
+      }
     };
-  }, [fileName, readOnly, stopDictation]);
+  }, [fileName, readOnly, stopDictation, stopTts]);
 
   const editorStyles = useMemo(
     () => `
@@ -2412,6 +2584,7 @@ function TinyEditor({
         onClose={() => setIsSearchOpen(false)}
         content={docState.cleanText}
         onContentChange={nextClean => {
+          invalidateCaretMeasureCache(caretMeasureCacheRef.current);
           const prevState = docStateRef.current;
           const nextLinks = adjustWikiLinksForEdit(prevState.cleanText, nextClean, prevState.links);
           emitCleanState(nextClean, nextLinks);
@@ -2438,6 +2611,10 @@ function TinyEditor({
         onCut={handleClipboardCut}
         onCopy={handleClipboardCopy}
         onPaste={handleClipboardPaste}
+        showReadAloud={ttsAvailable}
+        onReadAloud={() => {
+          void handleReadAloudSelection();
+        }}
       />
 
       <WikiLinkPopover
@@ -2499,7 +2676,7 @@ function TinyEditor({
           visibility: needsDisplayLayer ? "visible" : "hidden",
         }}
       >
-        {paragraphs.map((p, i) => {
+        {needsDisplayLayer && paragraphs.map((p, i) => {
           const isActive = isSearchActive
             ? true
             : isParagraphFocus
@@ -2531,7 +2708,7 @@ function TinyEditor({
             </span>
           );
         })}
-        {content.endsWith("\n") && <br aria-hidden="true" />}
+        {needsDisplayLayer && content.endsWith("\n") && <br aria-hidden="true" />}
       </div>
 
       <textarea
@@ -2786,9 +2963,21 @@ function TinyEditor({
         dictationState={dictationState}
         downloadProgress={voiceDownloadProgress}
         onToggleDictation={handleToggleDictation}
-        onStartDictation={startDictation}
+        onStartDictation={handleStartDictation}
         onStopDictation={handleStopDictation}
-        onDownloadModel={downloadVoiceModel}
+        showTtsSection={ttsAvailable}
+        ttsStatus={ttsStatus}
+        ttsRate={ttsRate}
+        ttsLang={ttsLang}
+        onChangeTtsLang={handleChangeTtsLang}
+        ttsModels={ttsModels}
+        ttsLoadingModels={ttsLoadingModels}
+        onReadAloud={handleReadAloud}
+        onPauseTts={pauseTts}
+        onResumeTts={resumeTts}
+        onStopTts={stopTts}
+        onChangeTtsRate={setTtsRate}
+        onGoToTtsSettings={handleGoToTtsSettings}
       />
     </div>
   );
