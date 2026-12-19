@@ -199,7 +199,7 @@ async function scenario(name, spec, source, target, options = {}) {
         await execute(`document.querySelector(${JSON.stringify(`${selector} [aria-haspopup="menu"]`)}).click();`);
         let clicked = false;
         for (let i = 0; i < 30 && !clicked; i++) {
-          clicked = await execute(`const item = [...document.querySelectorAll('[role="menuitem"]')].find(button => button.textContent.trim() === "Recuperar");
+          clicked = await execute(`const item = [...document.querySelectorAll('[role="menu"]:not([aria-hidden="true"]) [role="menuitem"]')].find(button => button.textContent.trim() === "Recuperar");
             if (!item) return false; item.click(); return true;`);
           if (!clicked) await sleep(40);
         }
@@ -219,7 +219,12 @@ async function scenario(name, spec, source, target, options = {}) {
         }
         assert.deepEqual(destinations, ["Nueva carpeta", ...expectedOptions], `${name}: the picker lists valid destinations`);
         await execute(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));`);
-        await sleep(200);
+        for (let i = 0; i < 40; i++) {
+          const remaining = await execute(`return document.querySelectorAll(${JSON.stringify(dialogSelector)}).length;`);
+          if (remaining === 0) break;
+          await sleep(40);
+        }
+        await sleep(80);
       }
       assert.deepEqual((await snapshot()).disk, before.disk, `${name}: opening and cancelling recovery does not modify files`);
       console.log(`PASS ${name}`);
