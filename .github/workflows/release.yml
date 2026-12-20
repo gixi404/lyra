@@ -104,6 +104,7 @@ jobs:
             libssl-dev \
             libsoup-3.0-dev \
             libjavascriptcoregtk-4.1-dev \
+            xvfb \
             curl \
             wget \
             file
@@ -117,8 +118,8 @@ jobs:
         run: |
           $compatHeader = (Join-Path $env:RUNNER_TEMP 'msvc_espeak_compat.h') -replace '\\', '/'
           @'
-          #if defined(_MSC_VER) && !defined(__clang__) && !defined(__has_include_next)
-          #define __has_include_next(x) 0
+          #if defined(_MSC_VER) && !defined(__clang__)
+          #define __has_include_next(header) 0
           #endif
           '@ | Set-Content -Path $compatHeader -Encoding ASCII
           "CFLAGS=/FI$compatHeader" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8

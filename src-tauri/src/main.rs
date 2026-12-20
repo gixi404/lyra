@@ -371,13 +371,21 @@ mod tests {
         fs::write(dir.join("visible.md"), "ok").unwrap();
         fs::write(dir.join("locked/inside.md"), "hidden by permissions").unwrap();
         let bad_name = std::ffi::OsStr::from_bytes(b"bad-\xff-name.md");
-        fs::write(dir.join(bad_name), "non utf8").unwrap();
+        // macOS (APFS/HFS+) rejects non-UTF-8 file names with EILSEQ, so only
+        // assert the non-UTF-8 listing warning on filesystems that allow them.
+        let non_utf8_created = match fs::write(dir.join(bad_name), "non utf8") {
+            Ok(()) => true,
+            Err(err) if err.raw_os_error() == Some(libc::EILSEQ) => false,
+            Err(err) => panic!("failed to create non-UTF-8 note fixture: {err}"),
+        };
         fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o000)).unwrap();
         let listed = list_note_files_with_stats_at(&dir).unwrap();
         // Restore permissions first so cleanup always succeeds.
         fs::set_permissions(dir.join("locked"), fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(listed.files, vec!["visible.md".to_string()]);
-        assert!(listed.warnings.iter().any(|w| w.contains("non-UTF-8")), "{:?}", listed.warnings);
+        if non_utf8_created {
+            assert!(listed.warnings.iter().any(|w| w.contains("non-UTF-8")), "{:?}", listed.warnings);
+        }
         let running_as_root = unsafe { libc::geteuid() } == 0;
         if !running_as_root {
             assert!(listed.warnings.iter().any(|w| w.contains("Cannot read directory")), "{:?}", listed.warnings);

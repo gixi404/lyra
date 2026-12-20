@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 
 // 1. Verificación estática del código fuente de TinyEditor.tsx
 test("EDITOR-001: TinyEditor.tsx no inyecta \\u200B en párrafos no vacíos con espacios finales", () => {
@@ -226,7 +226,24 @@ function runChromeLayoutTest(binary: string, fixtureUrl: string, profile: string
   return JSON.parse(match[1]);
 }
 
-function runWebKit2LayoutTest(fixtureUrl: string): LayoutResults {
+interface WebKit2Runner {
+  command: string;
+  argsBeforeFixture: string[];
+}
+
+function resolveWebKit2Runner(): WebKit2Runner | null {
+  if (!isWebKit2Available()) return null;
+  if (process.platform !== "linux" || process.env.DISPLAY || process.env.WAYLAND_DISPLAY) {
+    return { command: "python3", argsBeforeFixture: ["-"] };
+  }
+  const xvfb = spawnSync("xvfb-run", ["--help"], { stdio: "ignore" });
+  if (!xvfb.error) {
+    return { command: "xvfb-run", argsBeforeFixture: ["-a", "python3", "-"] };
+  }
+  return null;
+}
+
+function runWebKit2LayoutTest(fixtureUrl: string, runner: WebKit2Runner): LayoutResults {
   const pyScript = `
 import gi
 gi.require_version('WebKit2', '4.1')
@@ -254,7 +271,7 @@ view.connect('load-changed', on_load_changed)
 view.load_uri(sys.argv[1])
 loop.run()
 `;
-  const out = execFileSync("python3", ["-", fixtureUrl], { input: pyScript, encoding: "utf-8", timeout: 45000 });
+  const out = execFileSync(runner.command, [...runner.argsBeforeFixture, fixtureUrl], { input: pyScript, encoding: "utf-8", timeout: 45000 });
   const lines = out.trim().split("\n");
   const jsonLine = lines.find((l) => l.startsWith("{")) || "{}";
   return JSON.parse(jsonLine);
@@ -262,9 +279,9 @@ loop.run()
 
 test("EDITOR-001: Validación de geometría y regresión en motores de renderizado reales", () => {
   const chromium = findChromium();
-  const webkit2 = isWebKit2Available();
+  const webkit2 = resolveWebKit2Runner();
   if (!chromium && !webkit2) {
-    console.warn("ADVERTENCIA: Ni Chromium ni WebKitGTK 4.1 están disponibles en el entorno. Se omite la validación visual en vivo.");
+    console.warn("ADVERTENCIA: Ni Chromium ni WebKitGTK 4.1 están disponibles (o no hay display/xvfb-run para WebKitGTK). Se omite la validación visual en vivo.");
     return;
   }
 
@@ -304,7 +321,7 @@ test("EDITOR-001: Validación de geometría y regresión en motores de renderiza
     }
 
     if (webkit2) {
-      const res = runWebKit2LayoutTest(fixtureUrl);
+      const res = runWebKit2LayoutTest(fixtureUrl, webkit2);
       assert.ok(!res.error, `Error en ejecución de WebKitGTK: ${res.error}`);
 
       // 1. Demostración de que la implementación anterior con \\u200B fallaba en WebKitGTK
