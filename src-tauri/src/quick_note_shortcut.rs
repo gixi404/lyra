@@ -565,7 +565,7 @@ fn ensure_portal_desktop_file_at(
     Ok(Some(user_desktop))
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn format_portal_desktop_entry(_identifier: &str, exe_path: &Path) -> String {
     let exec_line = format_quick_note_exec(exe_path);
     format!(
@@ -573,7 +573,7 @@ fn format_portal_desktop_entry(_identifier: &str, exe_path: &Path) -> String {
     )
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn format_quick_note_exec(exe_path: &Path) -> String {
     let normalized = exe_path.to_string_lossy();
     if normalized.chars().any(|c| c.is_whitespace() || c == '"' || c == '\'') {

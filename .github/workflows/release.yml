@@ -52,7 +52,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - platform: 'ubuntu-22.04'
+          - platform: 'ubuntu-24.04'
             args: ''
           - platform: 'windows-latest'
             args: ''
@@ -90,7 +90,7 @@ jobs:
           workspaces: src-tauri
 
       - name: Install Linux system dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -110,6 +110,18 @@ jobs:
 
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile --frozen-lockfile
+
+      - name: Workaround MSVC 2026 C7780 for espeak-rs-sys
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          $compatHeader = (Join-Path $env:RUNNER_TEMP 'msvc_espeak_compat.h') -replace '\\', '/'
+          @'
+          #if defined(_MSC_VER) && !defined(__clang__) && !defined(__has_include_next)
+          #define __has_include_next(x) 0
+          #endif
+          '@ | Set-Content -Path $compatHeader -Encoding ASCII
+          "CFLAGS=/FI$compatHeader" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Code Quality & Static Analysis Gate
         run: pnpm check
@@ -140,14 +152,14 @@ jobs:
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          NO_STRIP: ${{ matrix.platform == 'ubuntu-22.04' && '1' || '0' }}
+          NO_STRIP: ${{ matrix.platform == 'ubuntu-24.04' && '1' || '0' }}
           RUST_MIN_STACK: 67108864
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
         run: pnpm run tauri build ${{ matrix.args }}
 
       - name: Verify libvosk.so in Linux bundles
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         shell: bash
         run: |
           set -euo pipefail
@@ -194,7 +206,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          NO_STRIP: ${{ matrix.platform == 'ubuntu-22.04' && '1' || '0' }}
+          NO_STRIP: ${{ matrix.platform == 'ubuntu-24.04' && '1' || '0' }}
           RUST_MIN_STACK: 67108864
           GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
           GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}

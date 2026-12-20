@@ -2034,26 +2034,25 @@ fn main() {
                 return;
             }
             if window.label() == "main" {
-                match event {
-                    tauri::WindowEvent::CloseRequested { api, .. } => {
-                        #[cfg(lyra_voice)]
-                        if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
-                            let _ = voice_state.stop_dictation();
-                        }
-                        if should_hide_main_on_close(is_app_exit_allowed_with(&ALLOW_APP_EXIT)) {
-                            api.prevent_close();
-                            let _ = window.hide();
-                        }
+                #[cfg(lyra_voice)]
+                if matches!(
+                    event,
+                    tauri::WindowEvent::CloseRequested { .. } | tauri::WindowEvent::Destroyed
+                ) {
+                    if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
+                        let _ = voice_state.stop_dictation();
                     }
-                    tauri::WindowEvent::Destroyed => {
-                        #[cfg(lyra_voice)]
-                        if let Some(voice_state) = window.app_handle().try_state::<voice::VoiceState>() {
-                            let _ = voice_state.stop_dictation();
-                        }
-                        if is_app_exit_allowed_with(&ALLOW_APP_EXIT) {
-                            quick_note_shortcut::unregister_quick_note_shortcuts(window.app_handle());
-                            window.app_handle().exit(0);
-                        }
+                }
+                match event {
+                    tauri::WindowEvent::CloseRequested { api, .. }
+                        if should_hide_main_on_close(is_app_exit_allowed_with(&ALLOW_APP_EXIT)) =>
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                    tauri::WindowEvent::Destroyed if is_app_exit_allowed_with(&ALLOW_APP_EXIT) => {
+                        quick_note_shortcut::unregister_quick_note_shortcuts(window.app_handle());
+                        window.app_handle().exit(0);
                     }
                     _ => {}
                 }
