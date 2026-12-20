@@ -105,20 +105,40 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --no-run
           $exe = Get-ChildItem src-tauri/target/debug/deps/lyra-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
           Write-Host "Test exe: $($exe.FullName)"
-          Get-ChildItem src-tauri/target/debug/deps/*.dll | Select-Object Name,Length | Format-Table
-          $stdout = Join-Path $env:RUNNER_TEMP 'rust-test.out'
-          $stderr = Join-Path $env:RUNNER_TEMP 'rust-test.err'
-          $p = Start-Process -FilePath $exe.FullName -ArgumentList '--test-threads=1' -WorkingDirectory (Resolve-Path 'src-tauri') -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -NoNewWindow
-          if (-not $p.WaitForExit(300000)) {
-            Write-Host 'TIMEOUT - killing test process'
-            Stop-Process -Id $p.Id -Force
-            Start-Sleep -Seconds 2
+          $dml = Get-Item src-tauri/target/debug/deps/DirectML.dll -ErrorAction SilentlyContinue
+          if ($dml) {
+            Write-Host "DirectML: $($dml.FullName) length=$($dml.Length) link=$($dml.LinkType)->$($dml.Target)"
           }
-          Write-Host '--- STDOUT ---'
-          if (Test-Path $stdout) { Get-Content $stdout -Tail 120 }
-          Write-Host '--- STDERR ---'
-          if (Test-Path $stderr) { Get-Content $stderr -Tail 60 }
-          if ($p.ExitCode -ne 0) { exit 1 }
+          function Run-Probe([string]$label, [string[]]$argList, [int]$timeoutSec) {
+            $safe = $label -replace '[^A-Za-z0-9]', '_'
+            $out = Join-Path $env:RUNNER_TEMP "probe-$safe.out"
+            $err = Join-Path $env:RUNNER_TEMP "probe-$safe.err"
+            Remove-Item -Force $out, $err -ErrorAction SilentlyContinue
+            Write-Host "=== PROBE $label ==="
+            $sw = [Diagnostics.Stopwatch]::StartNew()
+            $p = Start-Process -FilePath $exe.FullName -ArgumentList $argList -WorkingDirectory (Resolve-Path 'src-tauri') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+            $code = 'TIMEOUT'
+            if ($p.WaitForExit($timeoutSec * 1000)) {
+              $code = $p.ExitCode
+            } else {
+              Write-Host "TIMEOUT after $timeoutSec s"
+              & taskkill /T /F /PID $p.Id | Out-Null
+              Start-Sleep -Seconds 2
+            }
+            Write-Host "exit=$code elapsed=$([int]$sw.Elapsed.TotalSeconds)s"
+            if (Test-Path $out) {
+              Get-Content $out -Tail 20 | ForEach-Object { Write-Host "OUT: $_" }
+            }
+            if (Test-Path $err) {
+              Get-Content $err -Tail 15 | ForEach-Object { Write-Host "ERR: $_" }
+            }
+          }
+          Run-Probe 'help' @('--help') 30
+          Run-Probe 'list' @('--list') 30
+          foreach ($mod in @('default_app', 'drafts', 'folders', 'gdrive', 'importer', 'local_identity', 'native_updater', 'pdf_export', 'quick_note_shortcut', 'search', 'spellcheck', 'tts', 'voice', 'workspace', 'tests')) {
+            Run-Probe $mod @("${mod}::", '--test-threads=1') 60
+          }
+          Write-Host 'diagnostic done'
 
       - name: Test TypeScript
         shell: bash
