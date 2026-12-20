@@ -333,11 +333,11 @@ async fn print_webview_to_pdf(window: &WebviewWindow, output_path: &Path) -> Res
 #[cfg(target_os = "macos")]
 async fn print_webview_to_pdf(window: &WebviewWindow, output_path: &Path) -> Result<(), String> {
     use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
+    use objc2::runtime::{AnyObject, ProtocolObject};
     use objc2_app_kit::{
-        NSPrintInfo, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
+        NSPrintInfo, NSPrintJobDisposition, NSPrintJobSavingURL, NSPrintOperation, NSPrintSaveJob,
     };
-    use objc2_foundation::{NSSize, NSString, NSURL};
+    use objc2_foundation::{NSCopying, NSSize, NSString, NSURL};
     use objc2_web_kit::WKWebView;
 
     let path_str = output_path
@@ -362,14 +362,14 @@ async fn print_webview_to_pdf(window: &WebviewWindow, output_path: &Path) -> Res
                     let dict = print_info.dictionary();
                     let ns_path = NSString::from_str(&path_str);
                     let file_url = NSURL::fileURLWithPath(&ns_path);
-                    dict.setObject_forKey(
-                        &*(NSPrintSaveJob as *const AnyObject),
-                        &*(objc2_app_kit::NSPrintJobDisposition as *const objc2_foundation::ProtocolObject<dyn objc2_foundation::NSCopying>),
-                    );
-                    dict.setObject_forKey(
-                        &*file_url as &AnyObject,
-                        &*(NSPrintJobSavingURL as *const objc2_foundation::ProtocolObject<dyn objc2_foundation::NSCopying>),
-                    );
+                    let save_job_obj: &AnyObject = NSPrintSaveJob.as_ref();
+                    let job_disposition_key: &ProtocolObject<dyn NSCopying> =
+                        ProtocolObject::from_ref(NSPrintJobDisposition);
+                    dict.setObject_forKey(save_job_obj, job_disposition_key);
+                    let file_url_obj: &AnyObject = file_url.as_ref();
+                    let saving_url_key: &ProtocolObject<dyn NSCopying> =
+                        ProtocolObject::from_ref(NSPrintJobSavingURL);
+                    dict.setObject_forKey(file_url_obj, saving_url_key);
 
                     // A4 in points (595.28 x 841.89) with 0 margins so CSS @page controls layout
                     print_info.setPaperSize(NSSize::new(595.28, 841.89));
