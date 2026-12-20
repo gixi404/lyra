@@ -71,17 +71,25 @@ jobs:
       - name: Install JavaScript dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Workaround MSVC 2026 C7780 for espeak-rs-sys
+      - name: Patch espeak-ng compat headers for MSVC 2026 (C7780/C1017)
         if: matrix.platform == 'windows-latest'
         shell: pwsh
         run: |
-          $compatHeader = (Join-Path $env:RUNNER_TEMP 'msvc_espeak_compat.h') -replace '\\', '/'
-          @'
-          #if defined(_MSC_VER) && !defined(__clang__)
-          #define __has_include_next(header) 0
-          #endif
-          '@ | Set-Content -Path $compatHeader -Encoding ASCII
-          "CFLAGS=/FI$compatHeader" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          cargo fetch --manifest-path src-tauri/Cargo.toml --locked
+          $headers = Get-ChildItem -Path "$env:USERPROFILE\.cargo\registry\src" -Recurse -File -Include unistd.h,endian.h,getopt.h |
+            Where-Object { $_.DirectoryName -like '*\espeak-rs-sys-*\espeak-ng\src\include\compat' }
+          if (-not $headers) { throw 'espeak-rs-sys compat headers not found' }
+          foreach ($header in $headers) {
+            $name = $header.BaseName
+            $content = Get-Content -Path $header.FullName -Raw
+            if ($content -notmatch '#ifndef __has_include_next') {
+              $anchor = "#if __has_include_next(<$name.h>)"
+              if (-not $content.Contains($anchor)) { throw "$($header.FullName): anchor '$anchor' not found" }
+              $guard = "#ifndef __has_include_next // MSVC has no __has_include_next`n#define __has_include_next(header) 0`n#endif`n`n$anchor"
+              $content = $content.Replace($anchor, $guard)
+              Set-Content -Path $header.FullName -Value $content -NoNewline -Encoding ASCII
+            }
+          }
 
       - name: Code Quality & Static Analysis Gate
         run: pnpm check
