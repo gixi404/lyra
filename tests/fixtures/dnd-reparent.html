@@ -107,8 +107,16 @@
           if (command === "local_move_status") return "notMoved";
           if (command === "plugin:fs|write_text_file") {
             if (window.fixtureDelaySaveMs) await new Promise(resolve => setTimeout(resolve, window.fixtureDelaySaveMs));
-            sessionStorage.setItem(preferencesKey, new TextDecoder().decode(args));
-            window.fixtureOrderSaveDone = true;
+            const payload = new TextDecoder().decode(args);
+            try {
+              const parsed = JSON.parse(payload);
+              if (parsed && typeof parsed === "object" && (parsed.initialized === true || "fileOrder" in parsed || "folderOrder" in parsed)) {
+                sessionStorage.setItem(preferencesKey, payload);
+                window.fixtureOrderSaveDone = true;
+              }
+            } catch {
+              // Ignore non-JSON writes.
+            }
           }
           return undefined;
         },

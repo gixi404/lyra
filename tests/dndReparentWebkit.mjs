@@ -417,8 +417,11 @@ async function scenario(name, spec, source, target, options = {}) {
       return;
     }
     if (options.scrollStart !== undefined) {
-      await execute(`document.querySelector("[data-explorer-scroll]").scrollTop = ${options.scrollStart}`);
-      await sleep(50);
+      await execute(`document.querySelector("[data-explorer-scroll]").scrollTo({ top: ${options.scrollStart}, behavior: "instant" });`);
+      for (let i = 0; i < 20; i++) {
+        if (await execute(`return Math.abs(document.querySelector("[data-explorer-scroll]").scrollTop - ${options.scrollStart}) <= 1;`)) break;
+        await sleep(25);
+      }
     }
     const sourceId = await execute(`return [...document.querySelectorAll(${JSON.stringify(`[data-explorer-row-kind=${sourceKind}]`)})]
       .find(node => node.getAttribute("data-explorer-path") === ${JSON.stringify(source)})?.getAttribute("data-explorer-row-id")`);
@@ -814,8 +817,13 @@ async function scenario(name, spec, source, target, options = {}) {
       assert.equal(after.rootExpanded, String(options.rootExpanded), `${name}: the virtual root keeps its expansion state`);
     }
     if (selectedOrder) {
-      const persisted = await execute(`const preferences = JSON.parse(sessionStorage.getItem(${JSON.stringify(`fixturePreferences:${spec.id}`)}));
-        return JSON.parse(preferences?.fileOrder ?? "{}")[${JSON.stringify(directory(options.destination))}]`);
+      let persisted = null;
+      for (let i = 0; i < 40; i++) {
+        persisted = await execute(`const preferences = JSON.parse(sessionStorage.getItem(${JSON.stringify(`fixturePreferences:${spec.id}`)}));
+          return JSON.parse(preferences?.fileOrder ?? "{}")[${JSON.stringify(directory(options.destination))}] ?? null;`);
+        if (persisted !== null) break;
+        await sleep(50);
+      }
       assert.deepEqual({ rendered: destinationOrder(after.rows.filter(row => after.files.includes(row))), persisted }, {
         rendered: selectedOrder, persisted: selectedOrder,
       }, `${name}: confirmed visual slot must match persistence and reconciliation`);

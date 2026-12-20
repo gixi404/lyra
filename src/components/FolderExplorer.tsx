@@ -787,7 +787,9 @@ export default function FolderExplorer({ folders, files, renderFile, showRoot = 
     let frame = 0;
     const restore = () => {
       const validPosition = Math.min(position, Math.max(0, container.scrollHeight - container.clientHeight));
-      if (container.scrollTop !== validPosition) container.scrollTop = validPosition;
+      if (container.scrollTop !== validPosition) {
+        container.scrollTo({ top: validPosition, behavior: "instant" });
+      }
     };
     const watch = () => {
       restore();
