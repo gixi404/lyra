@@ -95,7 +95,30 @@ jobs:
         run: pnpm check
 
       - name: Test Rust
+        if: matrix.platform != 'windows-latest'
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Test Rust (Windows diagnostic)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --no-run
+          $exe = Get-ChildItem src-tauri/target/debug/deps/lyra-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
+          Write-Host "Test exe: $($exe.FullName)"
+          Get-ChildItem src-tauri/target/debug/deps/*.dll | Select-Object Name,Length | Format-Table
+          $stdout = Join-Path $env:RUNNER_TEMP 'rust-test.out'
+          $stderr = Join-Path $env:RUNNER_TEMP 'rust-test.err'
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList '--test-threads=1' -WorkingDirectory (Resolve-Path 'src-tauri') -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -NoNewWindow
+          if (-not $p.WaitForExit(300000)) {
+            Write-Host 'TIMEOUT - killing test process'
+            Stop-Process -Id $p.Id -Force
+            Start-Sleep -Seconds 2
+          }
+          Write-Host '--- STDOUT ---'
+          if (Test-Path $stdout) { Get-Content $stdout -Tail 120 }
+          Write-Host '--- STDERR ---'
+          if (Test-Path $stderr) { Get-Content $stderr -Tail 60 }
+          if ($p.ExitCode -ne 0) { exit 1 }
 
       - name: Test TypeScript
         shell: bash
