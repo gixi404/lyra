@@ -95,7 +95,32 @@ jobs:
         run: pnpm check
 
       - name: Test Rust
+        if: matrix.platform != 'windows-latest'
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      - name: Test Rust (Windows probe)
+        if: matrix.platform == 'windows-latest'
+        shell: pwsh
+        run: |
+          cargo test --manifest-path src-tauri/Cargo.toml --no-run
+          Write-Host "=== Searching for ucrtd/msvcprtd/vcruntimed in target/debug ==="
+          Get-ChildItem -Path src-tauri/target/debug -Recurse -Include *.lib,*.rlib -ErrorAction SilentlyContinue |
+            ForEach-Object {
+              if (Select-String -Path $_.FullName -Pattern 'ucrtd|msvcprtd|vcruntimed|ucrtbased' -SimpleMatch:$false -Quiet) {
+                Write-Host "DEBUG CRT REF: $($_.FullName)"
+              }
+            }
+          $ortDir = Join-Path $env:LOCALAPPDATA 'ort.pyke.io'
+          if (Test-Path $ortDir) {
+            Get-ChildItem -Path $ortDir -Recurse -Include *.lib -ErrorAction SilentlyContinue |
+              ForEach-Object {
+                if (Select-String -Path $_.FullName -Pattern 'ucrtd|msvcprtd|vcruntimed|ucrtbased' -SimpleMatch:$false -Quiet) {
+                  Write-Host "ORT DEBUG CRT REF: $($_.FullName)"
+                }
+              }
+          }
+          Write-Host "=== Trying cargo test --release ==="
+          cargo test --manifest-path src-tauri/Cargo.toml --release
 
       - name: Test TypeScript
         shell: bash
