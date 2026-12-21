@@ -48,9 +48,10 @@ fn main() {
         panic!("no se pudo preparar libvosk: {err}");
     }
 
+    let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
     tauri_build::try_build(
         tauri_build::Attributes::new().windows_attributes(
-            tauri_build::WindowsAttributes::new().static_vc_runtime(true),
+            tauri_build::WindowsAttributes::new().static_vc_runtime(is_release),
         ),
     )
     .expect("failed to run tauri-build");
