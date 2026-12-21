@@ -105,40 +105,33 @@ jobs:
           cargo test --manifest-path src-tauri/Cargo.toml --no-run
           $exe = Get-ChildItem src-tauri/target/debug/deps/lyra-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
           Write-Host "Test exe: $($exe.FullName)"
-          $dml = Get-Item src-tauri/target/debug/deps/DirectML.dll -ErrorAction SilentlyContinue
-          if ($dml) {
-            Write-Host "DirectML: $($dml.FullName) length=$($dml.Length) link=$($dml.LinkType)->$($dml.Target)"
+          $out = Join-Path $env:RUNNER_TEMP 'probe-help.out'
+          $err = Join-Path $env:RUNNER_TEMP 'probe-help.err'
+          Remove-Item -Force $out, $err -ErrorAction SilentlyContinue
+          $p = Start-Process -FilePath $exe.FullName -ArgumentList @('--help') -WorkingDirectory (Resolve-Path 'src-tauri') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
+          if ($p.WaitForExit(10000)) {
+            Write-Host "help exited with $($p.ExitCode)"
+            if (Test-Path $out) { Get-Content $out }
+            if (Test-Path $err) { Get-Content $err }
+            exit $p.ExitCode
           }
-          function Run-Probe([string]$label, [string[]]$argList, [int]$timeoutSec) {
-            $safe = $label -replace '[^A-Za-z0-9]', '_'
-            $out = Join-Path $env:RUNNER_TEMP "probe-$safe.out"
-            $err = Join-Path $env:RUNNER_TEMP "probe-$safe.err"
-            Remove-Item -Force $out, $err -ErrorAction SilentlyContinue
-            Write-Host "=== PROBE $label ==="
-            $sw = [Diagnostics.Stopwatch]::StartNew()
-            $p = Start-Process -FilePath $exe.FullName -ArgumentList $argList -WorkingDirectory (Resolve-Path 'src-tauri') -RedirectStandardOutput $out -RedirectStandardError $err -PassThru -NoNewWindow
-            $code = 'TIMEOUT'
-            if ($p.WaitForExit($timeoutSec * 1000)) {
-              $code = $p.ExitCode
-            } else {
-              Write-Host "TIMEOUT after $timeoutSec s"
-              & taskkill /T /F /PID $p.Id | Out-Null
-              Start-Sleep -Seconds 2
-            }
-            Write-Host "exit=$code elapsed=$([int]$sw.Elapsed.TotalSeconds)s"
-            if (Test-Path $out) {
-              Get-Content $out -Tail 20 | ForEach-Object { Write-Host "OUT: $_" }
-            }
-            if (Test-Path $err) {
-              Get-Content $err -Tail 15 | ForEach-Object { Write-Host "ERR: $_" }
-            }
+          Write-Host "TIMEOUT after 10s, PID=$($p.Id)"
+          Write-Host "=== Loaded modules (tasklist /m) ==="
+          & tasklist /m /fi "PID eq $($p.Id)"
+          Write-Host "=== WerFault processes ==="
+          Get-Process -Name WerFault* -ErrorAction SilentlyContinue | Format-List Id, ProcessName, MainWindowTitle
+          $cdb = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits\10\Debuggers\x64\cdb.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $cdb) {
+            $cdb = Get-ChildItem -Path 'C:\Program Files (x86)\Windows Kits' -Recurse -Filter 'cdb.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -like '*\x64\*' } | Select-Object -First 1
           }
-          Run-Probe 'help' @('--help') 30
-          Run-Probe 'list' @('--list') 30
-          foreach ($mod in @('default_app', 'drafts', 'folders', 'gdrive', 'importer', 'local_identity', 'native_updater', 'pdf_export', 'quick_note_shortcut', 'search', 'spellcheck', 'tts', 'voice', 'workspace', 'tests')) {
-            Run-Probe $mod @("${mod}::", '--test-threads=1') 60
+          if ($cdb) {
+            Write-Host "=== CDB stack traces ($($cdb.FullName)) ==="
+            & $cdb.FullName -p $p.Id -c "~* k; q"
+          } else {
+            Write-Host "cdb.exe not found"
           }
-          Write-Host 'diagnostic done'
+          & taskkill /T /F /PID $p.Id | Out-Null
+          exit 1
 
       - name: Test TypeScript
         shell: bash
