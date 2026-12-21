@@ -110,7 +110,7 @@ jobs:
             file
 
       - name: Install JavaScript dependencies
-        run: pnpm install --frozen-lockfile --frozen-lockfile
+        run: pnpm install --frozen-lockfile
 
       - name: Patch espeak-ng compat headers for MSVC 2026 (C7780/C1017)
         if: matrix.platform == 'windows-latest'
