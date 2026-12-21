@@ -95,23 +95,7 @@ jobs:
         run: pnpm check
 
       - name: Test Rust
-        if: matrix.platform != 'windows-latest'
         run: cargo test --manifest-path src-tauri/Cargo.toml
-
-      - name: Test Rust (Windows probe)
-        if: matrix.platform == 'windows-latest'
-        shell: pwsh
-        timeout-minutes: 8
-        run: |
-          cargo test --manifest-path src-tauri/Cargo.toml --no-run
-          $exe = Get-ChildItem src-tauri/target/debug/deps/lyra-*.exe | Sort-Object LastWriteTime | Select-Object -Last 1
-          $p = Start-Process -FilePath $exe.FullName -ArgumentList @('--test-threads=1', '--nocapture') -WorkingDirectory (Resolve-Path 'src-tauri') -NoNewWindow -PassThru
-          if (-not $p.WaitForExit(180000)) {
-            Write-Host "TIMEOUT after 180s"
-            & taskkill /T /F /PID $p.Id | Out-Null
-            exit 1
-          }
-          exit $p.ExitCode
 
       - name: Test TypeScript
         shell: bash

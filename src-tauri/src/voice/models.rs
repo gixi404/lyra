@@ -901,7 +901,7 @@ mod tests {
             phases.push(p.phase);
         })
         .await;
-        let _ = handle.join();
+        drop(handle);
         assert!(res.unwrap_err().contains("máximo permitido"));
         assert_eq!(phases.last().map(String::as_str), Some("error"));
         assert!(!is_model_installed(&model_dir(tmp.path(), VoiceLang::Es)));
@@ -926,7 +926,7 @@ mod tests {
             downloaded_max = downloaded_max.max(p.downloaded);
         })
         .await;
-        let _ = handle.join();
+        drop(handle);
         assert!(res.unwrap_err().contains("superó el máximo"));
         assert!(downloaded_max <= MIN_DOWNLOAD_CAP_BYTES, "no se debe escribir más del tope");
         let leftovers: Vec<_> = fs::read_dir(models_root_dir(tmp.path()))
