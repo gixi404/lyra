@@ -35,6 +35,7 @@ import { notification } from "../utils/helpers.ts";
 import { consumeCreatedNoteIntent, getCreatedNoteIntent } from "../utils/createdNoteIntent.ts";
 import { archiveMetadataForReplacement, hasMetadataBinding, refreshMetadataIdentities } from "../utils/metadataIdentity.ts";
 import { initStartupPreferences } from "../utils/persistentPreferences.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import { t } from "../i18n/index.ts";
 
 function List(): Component {
@@ -525,11 +526,24 @@ function List(): Component {
       if (disposed) fn();
       else unlistenQuickNote = fn;
     });
+    let unlistenWorkspaceFs: (() => void) | undefined;
+    void listen<{ paths: string[]; fullRescan: boolean; workspaceEpoch: number }>(
+      "lyra://workspace-fs-changed",
+      event => {
+        if (event.payload.workspaceEpoch === getActiveWorkspaceEpoch()) {
+          void refresh(true);
+        }
+      }
+    ).then(fn => {
+      if (disposed) fn();
+      else unlistenWorkspaceFs = fn;
+    });
     return () => {
       disposed = true;
       window.removeEventListener("focus", onFocusRefresh);
       window.clearInterval(timer);
       if (unlistenQuickNote) unlistenQuickNote();
+      if (unlistenWorkspaceFs) unlistenWorkspaceFs();
     };
   }, [getFilesWithStats, setFilesWithStats, setFolders, setFolderListingWarnings, setArchivedFolders]);
 

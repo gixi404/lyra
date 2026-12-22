@@ -7,8 +7,8 @@ import { isWelcomeFileName } from "../utils/welcome.ts";
 import { getCompatibleStorageKeys, getDate, navigation, notification } from "../utils/helpers.ts";
 import type { Component, File } from "../utils/types.ts";
 import { useSyncStore, registerPreSyncHandler, type SyncResultPayload } from "../store/syncStore.ts";
+import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 import { listen } from "@tauri-apps/api/event";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import {
   EditorSyncCoordinator,
   normalizeText,
@@ -61,7 +61,6 @@ interface DraftPayload {
 }
 
 function scheduleCloudSync(onSyncStart?: () => void): void {
-  if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
   const syncState = useSyncStore.getState();
   if (!syncState.isConnected || !syncState.autoBackupEnabled) return;
   syncState.scheduleAutoBackup(onSyncStart);
@@ -180,6 +179,10 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       saveFileContent: async (name, newContent) => {
         await saveFileContent(name, newContent);
       },
+      createConflictFile: async (name, newContent) => {
+        await createFile(name, newContent);
+      },
+      checkFileExists: fileExists,
       readFileContent: readFile,
       writeDraft,
       clearDraft,
@@ -189,7 +192,14 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         clearDetachedSaveFailure(name);
         markDraftSaved(name, current, savedRevision);
       },
-      onSaveError: (name, _content, error) => reportSaveFailure(name, error),
+      onSaveError: (name, _content, error) => {
+        const msg = String(error);
+        if (msg.includes("changed externally") || msg.includes("replaced externally")) {
+          void coordinatorRef.current?.handleExternalFileChange();
+          return;
+        }
+        reportSaveFailure(name, error);
+      },
       onContentReloaded: (newContent) => {
         if (mountedRef.current) setContent(normalizeToLF(newContent).text);
       },
@@ -204,6 +214,12 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
           undefined,
           8000
         );
+      },
+      onExternalDeleted: (_fileName, wasDirty) => {
+        if (!wasDirty) {
+          fileStore.getState().editedFile();
+          goTo(PAGES.list);
+        }
       },
       onRemoteDeleted: (fileName, wasDirty) => {
         if (!wasDirty) {
@@ -227,6 +243,10 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       saveFileContent: async (name, newContent) => {
         await saveFileContent(name, newContent);
       },
+      createConflictFile: async (name, newContent) => {
+        await createFile(name, newContent);
+      },
+      checkFileExists: fileExists,
       readFileContent: readFile,
       writeDraft,
       clearDraft,
@@ -236,7 +256,14 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         clearDetachedSaveFailure(name);
         markDraftSaved(name, current, savedRevision);
       },
-      onSaveError: (name, _content, error) => reportSaveFailure(name, error),
+      onSaveError: (name, _content, error) => {
+        const msg = String(error);
+        if (msg.includes("changed externally") || msg.includes("replaced externally")) {
+          void coordinatorRef.current?.handleExternalFileChange();
+          return;
+        }
+        reportSaveFailure(name, error);
+      },
       onContentReloaded: (newContent) => {
         if (mountedRef.current) setContent(normalizeToLF(newContent).text);
       },
@@ -252,6 +279,12 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
           8000
         );
       },
+      onExternalDeleted: (_fileName, wasDirty) => {
+        if (!wasDirty) {
+          fileStore.getState().editedFile();
+          goTo(PAGES.list);
+        }
+      },
       onRemoteDeleted: (fileName, wasDirty) => {
         if (!wasDirty) {
           notification("info", t("editor.deletedInDrive", { name: displayNoteLabel(fileName) }));
@@ -264,7 +297,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         }
       },
     });
-  }, [selectedFile.name, saveFileContent, readFile, goTo, scheduleDebouncedCloudSync]);
+  }, [selectedFile.name, saveFileContent, createFile, fileExists, readFile, goTo, scheduleDebouncedCloudSync]);
 
   useEffect(() => {
     const unregister = registerPreSyncHandler(async () => {
@@ -344,7 +377,6 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       if (coordinator) {
         void coordinator.handleUnmount().then(savedSuccessfully => {
           if (!savedSuccessfully) markDetachedSaveFailure(coordinator.getFileName());
-          if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
           const syncState = useSyncStore.getState();
           if (syncState.isConnected && hadUnsyncedChanges && savedSuccessfully) {
             coordinator.markSyncInFlight();
@@ -487,11 +519,11 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
     };
   }, [selectedFile.name, selectedFile.content, createFile, getFileMtime, readFile, fileExists]);
 
-  // GD-007: Prevención de carreras entre autosave, desmontaje y sincronización remota
+  // GD-007 + Watcher local: Prevención de carreras entre autosave, desmontaje, sincronización remota y cambios externos en disco
   useEffect(() => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     let unlistenFinished: (() => void) | null = null;
     let unlistenError: (() => void) | null = null;
+    let unlistenFs: (() => void) | null = null;
     let isMounted = true;
 
     void listen<SyncResultPayload>("gdrive:sync_finished", async event => {
@@ -516,13 +548,42 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       }
     });
 
+    void listen<{ paths: string[]; fullRescan: boolean; workspaceEpoch: number }>(
+      "lyra://workspace-fs-changed",
+      event => {
+        if (!isMounted || !coordinatorRef.current) return;
+        if (event.payload.workspaceEpoch !== getActiveWorkspaceEpoch()) return;
+        const current = coordinatorRef.current.getFileName();
+        if (!current) return;
+        if (event.payload.fullRescan || event.payload.paths.includes(current)) {
+          void coordinatorRef.current.handleExternalFileChange();
+        }
+      }
+    ).then(unlistenFn => {
+      if (isMounted) {
+        unlistenFs = unlistenFn;
+      } else {
+        unlistenFn();
+      }
+    });
+
+    const onFocus = () => {
+      if (!isMounted || !coordinatorRef.current) return;
+      void coordinatorRef.current.handleExternalFileChange();
+    };
+    window.addEventListener("focus", onFocus);
+
     return () => {
       isMounted = false;
+      window.removeEventListener("focus", onFocus);
       if (unlistenFinished) {
         unlistenFinished();
       }
       if (unlistenError) {
         unlistenError();
+      }
+      if (unlistenFs) {
+        unlistenFs();
       }
     };
   }, []);

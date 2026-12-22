@@ -1112,23 +1112,48 @@ impl DriveClient {
              and appProperties has {{ key='{APP_PROP_ACCT}' and value='{account_key}' }}"
         );
         let encoded_query = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
-        let url = format!(
-            "{}/drive/v3/files?q={encoded_query}&spaces=drive&pageSize=100&fields=files({FULL_ITEM_FIELDS})",
-            self.base_url
-        );
-        let res = self
-            .execute_with_auth(token, |tok| self.client.get(&url).bearer_auth(tok).send())
-            .await?;
-        if !res.status().is_success() {
-            let status = res.status();
-            let err = res.text().await.unwrap_or_default();
-            return Err(format!("Error buscando carpeta raíz verificada en Drive (HTTP {status}): {err}"));
+        let mut all_roots = Vec::new();
+        let mut page_token: Option<String> = None;
+        let mut seen_tokens: HashSet<String> = HashSet::new();
+        const MAX_PAGES: usize = 200;
+
+        loop {
+            let mut url = format!(
+                "{}/drive/v3/files?q={encoded_query}&spaces=drive&pageSize=100&fields=nextPageToken,files({FULL_ITEM_FIELDS})",
+                self.base_url
+            );
+            if let Some(ref pt) = page_token {
+                let encoded_pt = url::form_urlencoded::byte_serialize(pt.as_bytes()).collect::<String>();
+                url.push_str(&format!("&pageToken={encoded_pt}"));
+            }
+            let res = self
+                .execute_with_auth(token, |tok| self.client.get(&url).bearer_auth(tok).send())
+                .await?;
+            if !res.status().is_success() {
+                let status = res.status();
+                let err = res.text().await.unwrap_or_default();
+                return Err(format!("Error buscando carpeta raíz verificada en Drive (HTTP {status}): {err}"));
+            }
+            let data: FileListResponse = res
+                .json()
+                .await
+                .map_err(|e| format!("Error decodificando raíces verificadas: {e}"))?;
+            all_roots.extend(data.files);
+
+            match data.next_page_token {
+                Some(next) if !next.trim().is_empty() => {
+                    if !seen_tokens.insert(next.clone()) {
+                        return Err(format!("Bucle infinito detectado paginando raíces de Drive: '{next}'"));
+                    }
+                    if seen_tokens.len() >= MAX_PAGES {
+                        return Err(format!("Límite de páginas ({MAX_PAGES}) excedido listando raíces de Drive"));
+                    }
+                    page_token = Some(next);
+                }
+                _ => break,
+            }
         }
-        let data: FileListResponse = res
-            .json()
-            .await
-            .map_err(|e| format!("Error decodificando raíces verificadas: {e}"))?;
-        Ok(data.files)
+        Ok(all_roots)
     }
 
     /// Crea una carpeta en Drive utilizando un ID preasignado obligatorio.

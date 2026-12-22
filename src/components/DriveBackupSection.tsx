@@ -2,7 +2,6 @@ import { useState } from "react";
 import { twMerge } from "tailwind-merge";
 import { AlertTriangle, CheckCircle2, LogOut } from "lucide-react";
 import { useSyncStore } from "../store/syncStore.ts";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import InfoTooltip from "./InfoTooltip.tsx";
 import Modal from "./Modal.tsx";
 
@@ -21,10 +20,6 @@ export default function DriveBackupSection({ isDay }: DriveBackupSectionProps) {
   const logoutV3 = useSyncStore(state => state.logoutV3);
 
   const [showDisconnectModal, setShowDisconnectModal] = useState(false);
-
-  if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-    return null;
-  }
 
   const labelClass = isDay ? "text-neutral-900" : "text-white";
   const mutedClass = isDay ? "text-neutral-600" : "text-zinc-400";

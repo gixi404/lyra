@@ -1007,14 +1007,12 @@ pub async fn acquire_workspace_read(
     Ok(guard)
 }
 
-/// Adquiere `L1 (read)` para operaciones mutadoras. Cuando la sincronización remota está
-/// habilitada, exige `expected_epoch = Some(epoch)` obligatoriamente; cuando está deshabilitada,
-/// permite `None` para conservar 100% intacto el comportamiento local heredado.
+/// Adquiere `L1 (read)` para operaciones mutadoras exigiendo `expected_epoch = Some(epoch)`.
 pub async fn acquire_workspace_mutation(
     app: &tauri::AppHandle,
     expected_epoch: Option<u64>,
 ) -> Result<tokio::sync::RwLockReadGuard<'static, WorkspaceState>, String> {
-    if crate::gdrive::REMOTE_SYNC_ENABLED && expected_epoch.is_none() {
+    if expected_epoch.is_none() {
         return Err("WORKSPACE_EPOCH_REQUIRED".to_string());
     }
     acquire_workspace_read(app, expected_epoch).await

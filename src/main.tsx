@@ -15,7 +15,6 @@ import { router } from "./router.tsx";
 import { initExternalFileListener } from "./utils/fileImporter.ts";
 import { logger } from "./utils/logger.ts";
 import { reconcilePendingDeletedCleanup } from "./utils/deletedPathCleanup.ts";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "./utils/gdriveRemote.ts";
 import { hydrateSortOptionFromStorage } from "./store/searchStore.ts";
 import { PAGES } from "./utils/consts.ts";
 import { listen } from "@tauri-apps/api/event";
@@ -77,7 +76,7 @@ createRoot(root).render(
     </Suspense>
     {!isQuickNoteWindow ? <Toast /> : null}
     {!isQuickNoteWindow ? <GlobalSearchModal /> : null}
-    {!isQuickNoteWindow && GDRIVE_REMOTE_SYNC_ENABLED ? <DriveConnectionModal /> : null}
+    {!isQuickNoteWindow ? <DriveConnectionModal /> : null}
   </StrictMode>
 );
 
@@ -100,7 +99,7 @@ if (!isQuickNoteWindow) {
     }, 2500);
   }
 
-  // Inicializar estado local y, solo si está habilitado, Google Drive remoto.
+  // Inicializar estado local y Google Drive remoto.
   void (async () => {
     try {
       await initStartupPreferences();
@@ -109,18 +108,16 @@ if (!isQuickNoteWindow) {
       // sin borrar prefs de elementos nuevos que reutilicen rutas antiguas.
       await reconcilePendingDeletedCleanup();
       await initializeArchiveState();
-      if (GDRIVE_REMOTE_SYNC_ENABLED) {
-        await useSyncStore.getState().fetchStatus();
-        const syncState = useSyncStore.getState();
-        if (
-          syncState.isConnected &&
-          typeof navigator !== "undefined" &&
-          navigator.onLine
-        ) {
-          setTimeout(() => {
-            void useSyncStore.getState().syncNow(true);
-          }, 1500);
-        }
+      await useSyncStore.getState().fetchStatus();
+      const syncState = useSyncStore.getState();
+      if (
+        syncState.isConnected &&
+        typeof navigator !== "undefined" &&
+        navigator.onLine
+      ) {
+        setTimeout(() => {
+          void useSyncStore.getState().syncNow(true);
+        }, 1500);
       }
     } catch (error) {
       logger.error("Could not initialize archive state", error);
@@ -130,7 +127,6 @@ if (!isQuickNoteWindow) {
   if (typeof window !== "undefined") {
     window.addEventListener("online", () => {
       void checkAndApplyUpdate(false);
-      if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
       const syncState = useSyncStore.getState();
       if (syncState.isConnected) {
         void syncState.syncNow(true, true);
@@ -144,7 +140,6 @@ if (!isQuickNoteWindow) {
 
   void listen("lyra://quick-note-created", () => {
     scheduleSavePersistentPreferences();
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const syncState = useSyncStore.getState();
     if (syncState.isConnected) {
       void syncState.syncNow(true, true);

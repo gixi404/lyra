@@ -8,6 +8,7 @@ use tauri::Manager;
 
 mod default_app;
 mod drafts;
+mod external_links;
 mod folders;
 mod gdrive;
 mod importer;
@@ -20,6 +21,7 @@ mod spellcheck;
 mod tts;
 #[cfg(lyra_voice)]
 mod voice;
+mod watcher;
 mod workspace;
 
 #[derive(Default, Clone)]
@@ -36,6 +38,14 @@ fn get_pending_open_files(state: tauri::State<'_, PendingOpenFiles>) -> Vec<Stri
 // Instrumentación temporal de scroll eliminada: sin comandos IPC ni escritura en /tmp.
 
 
+fn resolve_lyra_root(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    let documents = app
+        .path()
+        .document_dir()
+        .map_err(|e| format!("Could not resolve Documents: {e}"))?;
+    Ok(documents.join("lyra"))
+}
+
 #[tauri::command]
 async fn import_external_files(
     app: tauri::AppHandle,
@@ -45,10 +55,9 @@ async fn import_external_files(
     let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
     let _tree_guard = workspace::tree_mutation_gate().read().await;
     let lyra_dir = ws.workspace_dir.clone();
-    let account = if gdrive::REMOTE_SYNC_ENABLED { gdrive::auth::verify_current_account(&app).ok() } else { None };
-    let account_key = account.as_ref().map(|a| a.account_key.as_str());
+    let lyra_root = resolve_lyra_root(&app)?;
 
-    Ok(importer::import_paths(&lyra_dir, &paths, account_key).await)
+    Ok(importer::import_paths_with_root(&lyra_root, &lyra_dir, &paths).await)
 }
 
 #[tauri::command]
@@ -218,8 +227,17 @@ async fn list_note_files_with_stats(app: tauri::AppHandle) -> Result<NoteListing
         local_identity::recover_save(&dir)?;
         folders::recover_move_at(&dir)?;
     }
-    tokio::task::spawn_blocking(move || list_note_files_with_stats_at(&dir)).await
-        .map_err(|e| format!("Could not finish note listing: {e}"))?
+    let mut listing = tokio::task::spawn_blocking(move || list_note_files_with_stats_at(&dir)).await
+        .map_err(|e| format!("Could not finish note listing: {e}"))??;
+    if let Ok(lyra_root) = resolve_lyra_root(&app) {
+        if let Ok(ext_links) = external_links::list_external_links(&lyra_root) {
+            for (ref_name, _entry, mtime, birthtime) in ext_links {
+                listing.stats.insert(ref_name.clone(), NoteStats { mtime, birthtime });
+                listing.files.push(ref_name);
+            }
+        }
+    }
+    Ok(listing)
 }
 
 fn is_path_allowed(target: &std::path::Path, allowed_base: &std::path::Path) -> bool {
@@ -1530,6 +1548,7 @@ async fn create_note_in_dir(
     folders::ensure_active_parent_at(lyra_dir, file_name)?;
     gdrive::sync::ensure_safe_parent_hierarchy(lyra_dir, file_name)?;
     gdrive::sync::get_file_lock_coordinator().with_file_lock(file_name, || {
+        watcher::suppress_self_write(file_name, content.as_bytes());
         gdrive::provenance::create_local_note(lyra_dir, file_name, content.as_bytes(), account_key)
     })
 }
@@ -1544,7 +1563,7 @@ async fn create_note(
     let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
     let _tree_guard = workspace::tree_mutation_gate().read().await;
     let lyra_dir = ws.workspace_dir.clone();
-    let account = if gdrive::REMOTE_SYNC_ENABLED { gdrive::auth::verify_current_account(&app).ok() } else { None };
+    let account = gdrive::auth::verify_current_account(&app).ok();
     create_note_in_dir(
         &lyra_dir,
         &file_name,
@@ -1576,6 +1595,7 @@ async fn create_internal_welcome(
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     gdrive::sync::get_file_lock_coordinator().with_file_lock(NAME, || {
         if target.exists() { return Ok(false); }
+        watcher::suppress_self_write(NAME, content.as_bytes());
         gdrive::provenance::create_local_note(&lyra_dir, NAME, content.as_bytes(), None)?;
         gdrive::provenance::mark_internal_welcome(&lyra_dir, NAME, content.as_bytes())?;
         Ok(true)
@@ -1602,6 +1622,22 @@ async fn save_note_atomic(
     expected_workspace_epoch: Option<u64>,
 ) -> Result<SaveNoteResult, String> {
     let ws = workspace::acquire_workspace_mutation(&app, expected_workspace_epoch).await?;
+    if external_links::is_external_ref(&file_name) {
+        let lyra_root = resolve_lyra_root(&app)?;
+        let mtime = gdrive::sync::get_file_lock_coordinator().with_file_lock(&file_name, || {
+            external_links::save_external_note_versioned(
+                &lyra_root,
+                &file_name,
+                &expected_identity,
+                &expected_physical_hash,
+                content.as_bytes(),
+            )
+        })?;
+        return Ok(SaveNoteResult {
+            mtime,
+            physical_hash: local_identity::content_sha256(content.as_bytes()),
+        });
+    }
     let lyra_dir = ws.workspace_dir.clone();
     // Coordinación exclusiva por archivo para mitigar condiciones de carrera TOCTOU
     // con descargas o reemplazos concurrentes del motor de Google Drive.
@@ -1609,6 +1645,7 @@ async fn save_note_atomic(
     gdrive::recover_local_delete_at(&lyra_dir)?;
     let mtime = gdrive::sync::get_file_lock_coordinator().with_file_lock(&file_name, || {
         local_identity::verify_note(&lyra_dir, &file_name, &expected_identity)?;
+        watcher::suppress_self_write(&file_name, content.as_bytes());
         let mtime = local_identity::save_note_versioned(&lyra_dir, &file_name, &expected_identity, &expected_physical_hash, content.as_bytes())?;
 
         if let Err(_e) = gdrive::provenance::record_local_write(&lyra_dir, &file_name, None, false) {
@@ -1632,6 +1669,19 @@ struct OpenedNote { identity: String, content: String, physical_hash: String, fi
 #[tauri::command]
 async fn open_note_identity(app: tauri::AppHandle, file_name: String) -> Result<OpenedNote, String> {
     let ws = workspace::acquire_workspace_read(&app, None).await?;
+    if external_links::is_external_ref(&file_name) {
+        let lyra_root = resolve_lyra_root(&app)?;
+        let (identity, content, physical_hash) =
+            external_links::open_external_note(&lyra_root, &file_name)?;
+        return Ok(OpenedNote {
+            identity,
+            content,
+            physical_hash,
+            first_seen: false,
+            path_reused: false,
+            save_unavailable: None,
+        });
+    }
     let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
     gdrive::recover_local_delete_at(&lyra_dir)?;
@@ -1696,6 +1746,46 @@ async fn pending_save_conflicts(app: tauri::AppHandle) -> Result<Vec<String>, St
     local_identity::pending_save_conflicts(&lyra_dir)
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ExternalNoteStatResult {
+    size: u64,
+    mtime: u128,
+    birthtime: u128,
+    canonical_path: String,
+}
+
+#[tauri::command]
+async fn unlink_external_note(app: tauri::AppHandle, file_name: String) -> Result<bool, String> {
+    let _ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_root = resolve_lyra_root(&app)?;
+    external_links::unlink_external_note(&lyra_root, &file_name)
+}
+
+#[tauri::command]
+async fn external_note_exists(app: tauri::AppHandle, file_name: String) -> Result<bool, String> {
+    let _ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_root = resolve_lyra_root(&app)?;
+    external_links::external_note_exists(&lyra_root, &file_name)
+}
+
+#[tauri::command]
+async fn stat_external_note(
+    app: tauri::AppHandle,
+    file_name: String,
+) -> Result<ExternalNoteStatResult, String> {
+    let _ws = workspace::acquire_workspace_read(&app, None).await?;
+    let lyra_root = resolve_lyra_root(&app)?;
+    let (size, mtime, birthtime, canonical_path) =
+        external_links::stat_external_note(&lyra_root, &file_name)?;
+    Ok(ExternalNoteStatResult {
+        size,
+        mtime,
+        birthtime,
+        canonical_path,
+    })
+}
+
 #[tauri::command]
 async fn remap_note_identity(
     app: tauri::AppHandle,
@@ -1707,6 +1797,8 @@ async fn remap_note_identity(
     let _tree_guard = workspace::tree_mutation_gate().read().await;
     let lyra_dir = ws.workspace_dir.clone();
     let _guard = gdrive::sync::MANIFEST_LOCK.lock().await;
+    watcher::suppress_self_path(&old_name);
+    watcher::suppress_self_path(&new_name);
     local_identity::remap_notes(&lyra_dir, &[(old_name, new_name)])
 }
 
@@ -1912,7 +2004,7 @@ fn main() {
                 let lyra_root = doc_dir.join("lyra");
                 match workspace::initialize_workspaces_at(&lyra_root) {
                     Ok(mut init) => {
-                        if gdrive::REMOTE_SYNC_ENABLED && init.registry.active_workspace_id == "local" {
+                        if init.registry.active_workspace_id == "local" {
                             if let Ok(account) = gdrive::auth::verify_current_account(app.handle()) {
                                 let account_ws_id = workspace::account_workspace_id_from_sub(&account.sub);
                                 if init.registry.workspaces.contains_key(&account_ws_id) {
@@ -1955,6 +2047,8 @@ fn main() {
                     }
                 }
             }
+
+            watcher::start_workspace_watcher(app.handle().clone());
 
             let cleanup_handle = app.handle().clone();
             std::thread::spawn(move || {
@@ -2108,6 +2202,9 @@ fn main() {
             tts::models::tts_delete_model,
             save_note_atomic,
             open_note_identity,
+            unlink_external_note,
+            external_note_exists,
+            stat_external_note,
             metadata_identity,
             pending_save_conflicts,
             remap_note_identity,

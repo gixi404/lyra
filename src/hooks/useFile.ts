@@ -15,7 +15,7 @@ import {
   resolveDisplayFileName,
 } from "../utils/helpers.ts";
 import { handleWelcomeFileDeleted, isWelcomeFileName } from "../utils/welcome.ts";
-import { ensureNoteExtension, hasSupportedNoteExtension } from "../utils/noteName.ts";
+import { ensureNoteExtension, hasSupportedNoteExtension, isExternalNoteRef } from "../utils/noteName.ts";
 import {
   DirEntry,
   exists,
@@ -142,9 +142,15 @@ function useFile(): Files {
 
   async function deleteFile(name: string): Promise<void> {
     if (!name) throw new Error("File name is required");
-    // Eliminación autoritativa e íntegra vía gdrive_delete_file (registra tombstone antes del borrado físico).
-    // No se utiliza fallback que omita el tombstone, garantizando que no haya desincronizaciones ni resurrecciones.
-    await invoke("gdrive_delete_file", { fileName: name, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
+    if (isExternalNoteRef(name)) {
+      // Para archivos externos vinculados, solo se elimina la referencia en Lyra.
+      // Nunca se borra ni se mueve a la papelera el archivo físico original.
+      await invoke("unlink_external_note", { fileName: name });
+    } else {
+      // Eliminación autoritativa e íntegra vía gdrive_delete_file (registra tombstone antes del borrado físico).
+      // No se utiliza fallback que omita el tombstone, garantizando que no haya desincronizaciones ni resurrecciones.
+      await invoke("gdrive_delete_file", { fileName: name, expectedWorkspaceEpoch: getActiveWorkspaceEpoch() });
+    }
     if (isWelcomeFileName(name)) {
       handleWelcomeFileDeleted(name);
       await savePersistentPreferencesNow();
@@ -263,6 +269,10 @@ function useFile(): Files {
   }, [getFilePath]);
 
   const fileExists = useCallback(async (name: string): Promise<boolean> => {
+    const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+    if (isExternalNoteRef(name) && isTauri) {
+      return invoke<boolean>("external_note_exists", { fileName: name });
+    }
     const { pathFile } = await getFilePath(name);
     const file: boolean = await exists(pathFile, BASE_DIRECTORY);
     return file;
@@ -290,6 +300,7 @@ function useFile(): Files {
         expectedPhysicalHash,
         expectedWorkspaceEpoch,
       });
+      logger.info(`[LYRA_TRACE] frontend=writeFile cmd=save_note_atomic type=${isExternalNoteRef(name) ? "external" : "internal"} ref=${name} identity=${expectedIdentity}`);
       confirmNotePhysicalHash(name, expectedIdentity, saved.physicalHash);
       return;
     }
@@ -321,6 +332,7 @@ function useFile(): Files {
     if (isTauri) {
       const openedEpoch = getActiveWorkspaceEpoch();
       const opened = await invoke<{ identity: string; content: string; physicalHash: string; firstSeen: boolean; pathReused: boolean; saveUnavailable?: string }>("open_note_identity", { fileName: name });
+      logger.info(`[LYRA_TRACE] frontend=readFile cmd=open_note_identity type=${isExternalNoteRef(name) ? "external" : "internal"} ref=${name} identity=${opened.identity}`);
       // Si la ruta fue reutilizada por otro elemento, los metadatos visuales previos no son confiables.
       if (opened.pathReused) {
         try { clearVisibleName(name, "file"); } catch { /* metadatos corruptos: no bloquear lectura */ }
@@ -398,14 +410,24 @@ function useFile(): Files {
   }
 
   const getFileStats = useCallback(async (fileName: string): Promise<FileStats> => {
-    const { pathFile } = await getFilePath(fileName);
     const content = await readFile(fileName);
     let fileStat: { size?: number; birthtime?: Date | number | null; mtime?: Date | number | null } = {};
+    const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
 
-    try {
-      fileStat = await stat(pathFile, BASE_DIRECTORY);
-    } catch (err) {
-      logger.warn("Could not get fs.stat, using content fallback:", err);
+    if (isExternalNoteRef(fileName) && isTauri) {
+      try {
+        const extStat = await invoke<{ size: number; mtime: number; birthtime: number }>("stat_external_note", { fileName });
+        fileStat = { size: extStat.size, mtime: extStat.mtime, birthtime: extStat.birthtime };
+      } catch (err) {
+        logger.warn("Could not stat external note, using content fallback:", err);
+      }
+    } else {
+      const { pathFile } = await getFilePath(fileName);
+      try {
+        fileStat = await stat(pathFile, BASE_DIRECTORY);
+      } catch (err) {
+        logger.warn("Could not get fs.stat, using content fallback:", err);
+      }
     }
 
     const wordCount = content.trim() ? content.trim().split(/\s+/).length : 0;
@@ -452,6 +474,11 @@ function useFile(): Files {
 
   const getFileMtime = useCallback(async (fileName: string): Promise<number | null> => {
     try {
+      const isTauri = typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__ || window.__TAURI__);
+      if (isExternalNoteRef(fileName) && isTauri) {
+        const extStat = await invoke<{ mtime: number }>("stat_external_note", { fileName });
+        return typeof extStat.mtime === "number" ? extStat.mtime : null;
+      }
       const { pathFile } = await getFilePath(fileName);
       const fileStat = await stat(pathFile, BASE_DIRECTORY);
       if (fileStat.mtime) {

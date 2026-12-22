@@ -1370,6 +1370,13 @@ pub async fn import_remote_merge_non_destructive(
             continue;
         }
         let target_dir = ws_dir.join(&f.rel_path);
+        let remote_parent_drive_id = f
+            .meta
+            .parents
+            .as_ref()
+            .and_then(|p| p.first())
+            .cloned()
+            .unwrap_or_else(|| manifest.drive_root_folder_id.clone());
         if !target_dir.exists() {
             fs::create_dir_all(&target_dir)
                 .map_err(|e| format!("No se pudo importar carpeta '{}': {e}", f.rel_path))?;
@@ -1379,15 +1386,30 @@ pub async fn import_remote_merge_non_destructive(
             manifest.folders.entry(f.lyra_id.clone()).or_insert_with(|| FolderManifestEntry {
                 lyra_id: f.lyra_id.clone(),
                 drive_id: f.meta.id.clone(),
-                parent_drive_id: f
-                    .meta
-                    .parents
-                    .as_ref()
-                    .and_then(|p| p.first())
-                    .cloned()
-                    .unwrap_or_else(|| manifest.drive_root_folder_id.clone()),
+                parent_drive_id: remote_parent_drive_id,
                 rel_path: f.rel_path.clone(),
             });
+        } else if target_dir.is_dir() {
+            let local_fid = local_scan
+                .folders
+                .get(&f.rel_path)
+                .and_then(|lf| lf.folder_id.clone());
+            let local_claimed_remotely = local_fid
+                .as_ref()
+                .is_some_and(|id| id != &f.lyra_id && (manifest.folders.contains_key(id) || remote_scan.folders_by_id.contains_key(id)));
+            if !local_claimed_remotely {
+                if local_fid.as_deref() != Some(f.lyra_id.as_str()) {
+                    let marker_path = target_dir.join(".lyra_folder_id.json");
+                    let marker_bytes = serde_json::json!({ "version": 1, "id": f.lyra_id }).to_string();
+                    write_file_atomic_durable(&marker_path, marker_bytes.as_bytes())?;
+                }
+                manifest.folders.entry(f.lyra_id.clone()).or_insert_with(|| FolderManifestEntry {
+                    lyra_id: f.lyra_id.clone(),
+                    drive_id: f.meta.id.clone(),
+                    parent_drive_id: remote_parent_drive_id,
+                    rel_path: f.rel_path.clone(),
+                });
+            }
         }
     }
 
@@ -1459,12 +1481,54 @@ pub async fn import_remote_merge_non_destructive(
             );
             report.downloaded.push(entry.rel_path.clone());
         } else {
-            let local_sha = if let Some(local_note) = local_scan.notes.get(&entry.rel_path) {
-                local_note.sha256.clone()
-            } else {
-                super::scanner::stream_file_hashes(&target_path)?.0
-            };
-            if local_sha != remote_sha && !drive_conflict_copy_with_sha_exists(ws_dir, &entry.rel_path, &remote_sha) {
+            let (local_sha, local_size, local_mtime, local_note_id) =
+                if let Some(local_note) = local_scan.notes.get(&entry.rel_path) {
+                    (
+                        local_note.sha256.clone(),
+                        local_note.size,
+                        local_note.mtime_ms,
+                        local_note.note_id.clone(),
+                    )
+                } else {
+                    let (sha, _, size, mtime) = super::scanner::stream_file_hashes(&target_path)?;
+                    let nid = crate::local_identity::registered_note_id(ws_dir, &entry.rel_path)
+                        .ok()
+                        .flatten();
+                    (sha, size, mtime, nid)
+                };
+            if local_sha == remote_sha {
+                let local_claimed_remotely = local_note_id
+                    .as_ref()
+                    .is_some_and(|id| id != lyra_id && (manifest.files.contains_key(id) || remote_scan.notes_by_id.contains_key(id)));
+                if !local_claimed_remotely {
+                    if let Some(ref old_id) = local_note_id {
+                        if old_id != lyra_id {
+                            let _ = crate::local_identity::retire_deleted_note_if_id(ws_dir, &entry.rel_path, old_id);
+                        }
+                    }
+                    if local_note_id.as_deref() != Some(lyra_id.as_str()) {
+                        crate::local_identity::register_restored_note_id(ws_dir, &entry.rel_path, lyra_id)?;
+                    }
+                    manifest.files.entry(lyra_id.clone()).or_insert_with(|| FileManifestEntry {
+                        lyra_id: lyra_id.clone(),
+                        drive_id: entry.meta.id.clone(),
+                        parent_drive_id: entry
+                            .meta
+                            .parents
+                            .as_ref()
+                            .and_then(|p| p.first())
+                            .cloned()
+                            .unwrap_or_default(),
+                        rel_path: entry.rel_path.clone(),
+                        synced_sha256: remote_sha,
+                        synced_md5: remote_md5,
+                        synced_local_size: local_size,
+                        synced_local_mtime: local_mtime,
+                        synced_remote_mtime: entry.meta.modified_time.clone().unwrap_or_default(),
+                        sync_state: SyncItemState::Synced,
+                    });
+                }
+            } else if !drive_conflict_copy_with_sha_exists(ws_dir, &entry.rel_path, &remote_sha) {
                 let conflict_rel = unique_drive_conflict_rel_path(ws_dir, &entry.rel_path);
                 let conflict_path = ensure_safe_parent_hierarchy(ws_dir, &conflict_rel)?;
                 write_file_atomic_durable(&conflict_path, &bytes)?;

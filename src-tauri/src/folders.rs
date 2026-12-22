@@ -1126,11 +1126,7 @@ pub async fn delete_archived_folder_permanently(
     let base = ws.workspace_dir.clone();
     let _guard = crate::gdrive::sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = crate::gdrive::archive::ARCHIVE_LOCK.lock().await;
-    let account = if crate::gdrive::REMOTE_SYNC_ENABLED {
-        crate::gdrive::auth::verify_current_account(&app).ok()
-    } else {
-        None
-    };
+    let account = crate::gdrive::auth::verify_current_account(&app).ok();
     delete_archived_folder_permanently_at_with_account(
         &base,
         &relative_path,

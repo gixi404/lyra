@@ -17,7 +17,6 @@ import { acceptsSyncCompletion, isVisibleSyncReason, shouldAcceptSyncStart, shou
 import { useToastStore } from "./toastStore.ts";
 import { noteLabel } from "../utils/noteName.ts";
 import { logger } from "../utils/logger.ts";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import { getActiveWorkspaceEpoch, runWorkspaceTransition } from "./workspaceStore.ts";
 import { t } from "../i18n/index.ts";
 import {
@@ -288,7 +287,7 @@ function dismissSyncToast(): void {
 }
 
 function initSyncListeners(): Promise<void> {
-  if (!GDRIVE_REMOTE_SYNC_ENABLED || listenersInitialized || typeof window === "undefined") return Promise.resolve();
+  if (listenersInitialized || typeof window === "undefined") return Promise.resolve();
   if (listenersPromise) return listenersPromise;
   listenersPromise = registerSyncListeners().finally(() => { listenersPromise = null; });
   return listenersPromise;
@@ -476,7 +475,7 @@ export async function initCloseFlushListener(): Promise<() => void> {
 const isQuickNoteRoute =
   typeof window !== "undefined" && window.location?.pathname === "/quick-note";
 
-if (typeof window !== "undefined" && !isQuickNoteRoute && GDRIVE_REMOTE_SYNC_ENABLED) {
+if (typeof window !== "undefined" && !isQuickNoteRoute) {
   void initSyncListeners().catch(error => logger.warn("Google Drive listeners unavailable", error));
   void initCloseFlushListener().catch(error => logger.warn("Google Drive close flush listener unavailable", error));
   window.addEventListener("online", () => {
@@ -530,29 +529,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   dirty: readPendingBackupMarker(),
 
   fetchStatus: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      set({
-        isConnected: false,
-        isSyncing: false,
-        userEmail: null,
-        userName: null,
-        userPhoto: null,
-        lastSyncTimestamp: null,
-        lastError: null,
-        isInitialized: true,
-        backendVersion: null,
-        backendBuildTimestamp: null,
-        pendingAuthorization: null,
-        isAuthorizingPending: false,
-        pendingAuthorizationError: null,
-        managementNotes: null,
-        managementAccountLabel: null,
-        hasManageableNotes: false,
-        pendingAccountTransition: false,
-        pendingPreferencesDecision: null,
-      });
-      return;
-    }
     const generation = connectionGeneration;
     try {
       await initSyncListeners();
@@ -605,9 +581,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   login: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      return;
-    }
     const loginRequestId = `login-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
     activeLoginRequestId = loginRequestId;
     visibleSyncRequests.add(loginRequestId);
@@ -657,9 +630,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   cancelLogin: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      return;
-    }
     try {
       await invoke("gdrive_cancel_login");
       if (activeLoginRequestId) visibleSyncRequests.delete(activeLoginRequestId);
@@ -675,28 +645,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   logout: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      connectionGeneration += 1;
-      dismissedPendingRequestIds.clear();
-      set({
-        isConnected: false,
-        isSyncing: false,
-        userEmail: null,
-        userName: null,
-        userPhoto: null,
-        lastSyncTimestamp: null,
-        lastError: null,
-        pendingAuthorization: null,
-        isAuthorizingPending: false,
-        pendingAuthorizationError: null,
-        managementNotes: null,
-        managementAccountLabel: null,
-        hasManageableNotes: false,
-        pendingAccountTransition: false,
-        pendingPreferencesDecision: null,
-      });
-      return true;
-    }
     logoutInProgress = true;
     visibleSyncRequests.clear();
     activeLoginRequestId = null;
@@ -754,9 +702,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   syncNow: async (silent = false, force = false, reason = "background") => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      return;
-    }
     const state = get();
     const reqId = `req-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
     const isManual = !silent;
@@ -967,7 +912,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   checkManageableNotes: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED || !get().isConnected) {
+    if (!get().isConnected) {
       set({ hasManageableNotes: false });
       return false;
     }
@@ -985,7 +930,7 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   refreshPendingAuthorization: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED || !get().isConnected) {
+    if (!get().isConnected) {
       set({ pendingAuthorization: null });
       return;
     }
@@ -1007,7 +952,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   authorizePending: async (selectedIds: string[]) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const { pendingAuthorization, isAuthorizingPending } = get();
     if (!pendingAuthorization || isAuthorizingPending) return;
     const label = accountLabel(pendingAuthorization);
@@ -1035,10 +979,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   manageLocalNotes: async (reopenDeclined = true) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      set({ managementNotes: null, managementAccountLabel: null, pendingAuthorization: null });
-      return;
-    }
     const generation = connectionGeneration;
     try {
       const view = await invoke<LocalNoteManagement>("gdrive_manage_local_notes", { reopenDeclined });
@@ -1052,11 +992,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   dismissPending: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      set({ pendingAuthorization: null, pendingAuthorizationError: null, managementNotes: null,
-        managementAccountLabel: null, isAuthorizingPending: false });
-      return;
-    }
     const { pendingAuthorization, isAuthorizingPending } = get();
     if (isAuthorizingPending) return;
     if (pendingAuthorization) {
@@ -1078,7 +1013,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   scheduleAutoBackup: (onSyncStart?: () => void) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     if (!get().isConnected || !get().autoBackupEnabled) return;
     dirtyRevision += 1;
     writePendingBackupMarker(true);
@@ -1094,7 +1028,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
 
     const triggerBackup = () => {
       get().cancelAutoBackup();
-      if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
       const current = get();
       if (!current.isConnected || !current.autoBackupEnabled || !current.dirty) return;
       if (typeof navigator !== "undefined" && !navigator.onLine) return;
@@ -1124,7 +1057,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   flushBackupOnClose: async (signal?: AbortSignal) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const current = get();
     if (!current.isConnected || !current.dirty) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
@@ -1138,7 +1070,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   resumePendingBackupIfOnline: () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const current = get();
     if (!current.isConnected || !current.dirty) return;
     if (typeof navigator !== "undefined" && !navigator.onLine) return;
@@ -1147,7 +1078,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   resolvePreferencesDecision: async (choice: "apply_remote" | "keep_local") => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     const remoteJson = get().pendingPreferencesDecision;
     set({ pendingPreferencesDecision: null });
     if (choice === "apply_remote" && remoteJson) {
@@ -1167,7 +1097,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   loginComplete: async (copyLocalToAccount = true) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     get().cancelAutoBackup();
     await runWorkspaceTransition(expectedEpoch =>
       invoke("gdrive_login_complete", {
@@ -1185,9 +1114,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   logoutV3: async (copyToLocal: boolean) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) {
-      return get().logout();
-    }
     get().cancelAutoBackup();
     await runWorkspaceTransition(expectedEpoch =>
       invoke("gdrive_logout_v3", {
@@ -1225,7 +1151,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
     resolution: ConflictResolutionAction,
     expectedLocalSha256: string,
   ) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     await invoke("gdrive_resolve_conflict", {
       conflictId,
       resolution,
@@ -1245,7 +1170,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   refreshNotifications: async () => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     try {
       const list = await invoke<PersistentSyncNotification[]>("gdrive_get_notifications");
       set({ persistentNotifications: list });
@@ -1255,7 +1179,6 @@ export const useSyncStore = create<SyncStoreState>((set, get) => ({
   },
 
   acknowledgeNotification: async (notificationId: string) => {
-    if (!GDRIVE_REMOTE_SYNC_ENABLED) return;
     await invoke("gdrive_acknowledge_notification", {
       notificationId,
       expectedWorkspaceEpoch: getActiveWorkspaceEpoch(),

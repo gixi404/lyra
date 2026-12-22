@@ -132,6 +132,7 @@ export async function readImportedNoteContent(fileName: string): Promise<Importe
   try {
     const openedEpoch = getActiveWorkspaceEpoch();
     const opened = await invoke<{ identity: string; content: string; physicalHash: string; firstSeen: boolean; pathReused: boolean }>("open_note_identity", { fileName });
+    logger.info(`[LYRA_TRACE] frontend=readImportedNoteContent type=${fileName.startsWith("lyra-ext://") ? "external" : "internal"} ref=${fileName} identity=${opened.identity}`);
     // Reutilización de ruta física: metadatos de nombre visible previos no son confiables.
     if (opened.pathReused) {
       try { clearVisibleName(fileName, "file"); } catch { /* metadatos corruptos: no bloquear lectura */ }

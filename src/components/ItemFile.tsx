@@ -1,4 +1,5 @@
 import { memo, useMemo } from "react";
+import { ExternalLink } from "lucide-react";
 import MenuFile from "./MenuFile.tsx";
 import MenuPaperFile from "./MenuPaperFile.tsx";
 import useFile from "../hooks/useFile.ts";
@@ -11,7 +12,7 @@ import type { Component, File } from "../utils/types.ts";
 import { getScrollPos, setListScroll } from "../utils/listScroll.ts";
 import { displayNoteLabel, displayNoteName } from "../utils/visibleNames.ts";
 import { t } from "../i18n/index.ts";
-import { getFileDirectory } from "../utils/noteName.ts";
+import { getFileDirectory, isExternalNoteRef } from "../utils/noteName.ts";
 import { getFolderDividerColor, resolveDividerColor } from "../utils/folderAppearance.ts";
 import { searchStore } from "../store/searchStore.ts";
 import { getHighlightSegments, hasNormalizedMatch } from "../utils/searchHighlight.ts";
@@ -34,6 +35,7 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
     [prefTick, fileName, isDay]
   );
 
+  const isExternal = isExternalNoteRef(fileName);
   const visibleName = displayNoteName(fileName);
   const shouldHighlightVisible = search.trim().length > 0 && hasNormalizedMatch(visibleName, search);
   const labelSegments = shouldHighlightVisible
@@ -83,9 +85,10 @@ function ItemFile({ fileName, isExiting = false, folderDepth = 0, onDragStart, o
     >
       <span
         data-explorer-name
-        className="text-sm sm:text-[15px] truncate pr-4 text-left font-normal flex items-center min-w-0"
+        className="text-sm sm:text-[15px] truncate pr-4 text-left font-normal flex items-center gap-1.5 min-w-0"
         title={visibleName}
       >
+        {isExternal && <ExternalLink size={13} className="shrink-0 opacity-60" aria-hidden="true" />}
         <span className="truncate">
           {labelSegments.map((segment, index) =>
             segment.highlight ? (

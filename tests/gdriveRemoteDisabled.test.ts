@@ -1,9 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-test("Google Drive remote sync is enabled centrally and the store starts disconnected", async () => {
-  const { GDRIVE_REMOTE_SYNC_ENABLED } = await import("../src/utils/gdriveRemote.ts");
-  assert.equal(GDRIVE_REMOTE_SYNC_ENABLED, true, "flag frontend debe estar habilitado");
+test("Google Drive sync store initializes permanently enabled and disconnected", async () => {
 
   // Entorno mínimo para importar el store sin Tauri real.
   const g = globalThis as unknown as { window?: unknown; document?: unknown };

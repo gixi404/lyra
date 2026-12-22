@@ -1,11 +1,13 @@
 import { getUpdateInstallInProgress } from "./editorPersistence.ts";
 import { flushDraftAsync } from "./draftStore.ts";
 import { normalizeToLF } from "./eol.ts";
+import { getFileBaseName, isExternalNoteRef } from "./noteName.ts";
 
 export interface EditorSyncCoordinatorOptions {
   fileName: string;
   initialContent: string;
   saveFileContent: (name: string, content: string) => Promise<void>;
+  createConflictFile?: (name: string, content: string) => Promise<void>;
   readFileContent: (name: string) => Promise<string>;
   writeDraft?: (name: string, content: string) => void;
   clearDraft?: (name: string) => void;
@@ -19,6 +21,7 @@ export interface EditorSyncCoordinatorOptions {
   onContentReloaded?: (newContent: string) => void;
   onConflictCreated?: (conflictFileName: string, userEdits: string) => void;
   onRemoteDeleted?: (fileName: string, wasDirty: boolean) => void;
+  onExternalDeleted?: (fileName: string, wasDirty: boolean) => void;
   scheduleCloudSync?: () => void;
   autosaveDebounceMs?: number;
   draftDebounceMs?: number;
@@ -47,21 +50,24 @@ export async function resolveUniqueConflictFileName(
   checkExists: (name: string) => Promise<boolean>,
   dateTag?: string
 ): Promise<string> {
+  const conflictTarget = isExternalNoteRef(originalFileName)
+    ? getFileBaseName(originalFileName)
+    : originalFileName;
   const fixedTag = dateTag ?? new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const baseName = generateConflictFileName(originalFileName, fixedTag);
+  const baseName = generateConflictFileName(conflictTarget, fixedTag);
   if (!(await checkExists(baseName))) {
     return baseName;
   }
 
   let counter = 1;
   while (counter < 1000) {
-    const candidateName = generateConflictFileName(originalFileName, fixedTag, counter);
+    const candidateName = generateConflictFileName(conflictTarget, fixedTag, counter);
     if (!(await checkExists(candidateName))) {
       return candidateName;
     }
     counter++;
   }
-  return generateConflictFileName(originalFileName, fixedTag, counter);
+  return generateConflictFileName(conflictTarget, fixedTag, counter);
 }
 
 export class EditorSyncCoordinator {
@@ -85,6 +91,8 @@ export class EditorSyncCoordinator {
 
   private autosaveTimer: ReturnType<typeof setTimeout> | null = null;
   private draftTimer: ReturnType<typeof setTimeout> | null = null;
+  private externalCheckInFlight = false;
+  private externalCheckPending = false;
 
   private options: EditorSyncCoordinatorOptions;
 
@@ -404,7 +412,8 @@ export class EditorSyncCoordinator {
         const dirtySnapshot = this.latestContent;
         const snapshotRevision = this.editRevision;
 
-        await this.options.saveFileContent(conflictName, dirtySnapshot);
+        const writeConflict = this.options.createConflictFile ?? this.options.saveFileContent;
+        await writeConflict(conflictName, dirtySnapshot);
         if (this.options.onConflictCreated) {
           this.options.onConflictCreated(conflictName, dirtySnapshot);
         }
@@ -431,6 +440,111 @@ export class EditorSyncCoordinator {
           this.options.onContentReloaded(freshLogicalContent);
         }
       }
+    }
+  }
+
+  public async handleExternalFileChange(): Promise<void> {
+    const currentFile = this.fileName;
+    if (!currentFile) return;
+
+    if (this.externalCheckInFlight) {
+      this.externalCheckPending = true;
+      return;
+    }
+
+    this.externalCheckInFlight = true;
+    try {
+      do {
+        this.externalCheckPending = false;
+        await this.saveQueue;
+        if (this.fileName !== currentFile) return;
+
+        if (this.options.checkFileExists) {
+          let exists = true;
+          try {
+            exists = await this.options.checkFileExists(currentFile);
+          } catch {
+            exists = true;
+          }
+          if (!exists) {
+            if (this.options.onExternalDeleted) {
+              this.options.onExternalDeleted(currentFile, this.isDirty);
+            }
+            return;
+          }
+        }
+
+        let freshContent: string;
+        try {
+          freshContent = await this.options.readFileContent(currentFile);
+        } catch {
+          return;
+        }
+        if (this.fileName !== currentFile) return;
+
+        const freshLogicalContent = normalizeToLF(freshContent).text;
+        if (freshLogicalContent === this.latestPersistedContent) {
+          continue;
+        }
+
+        if (!this.isDirty) {
+          this.setCleanContent(freshLogicalContent, currentFile);
+          this.options.clearDraft?.(currentFile);
+          this.options.onContentReloaded?.(freshLogicalContent);
+          continue;
+        }
+
+        if (normalizeText(freshLogicalContent) === normalizeText(this.latestContent)) {
+          if (this.autosaveTimer) {
+            clearTimeout(this.autosaveTimer);
+            this.autosaveTimer = null;
+          }
+          if (this.draftTimer) {
+            clearTimeout(this.draftTimer);
+            this.draftTimer = null;
+          }
+          this.setCleanContent(freshLogicalContent, currentFile);
+          this.options.clearDraft?.(currentFile);
+          continue;
+        }
+
+        if (this.autosaveTimer) {
+          clearTimeout(this.autosaveTimer);
+          this.autosaveTimer = null;
+        }
+        if (this.draftTimer) {
+          clearTimeout(this.draftTimer);
+          this.draftTimer = null;
+        }
+
+        const checkExists =
+          this.options.checkFileExists ??
+          (async (name: string) => {
+            try {
+              const res = await this.options.readFileContent(name);
+              return typeof res === "string";
+            } catch {
+              return false;
+            }
+          });
+        const conflictName = await resolveUniqueConflictFileName(currentFile, checkExists);
+        const dirtySnapshot = this.latestContent;
+        const snapshotRevision = this.editRevision;
+        const writeConflict = this.options.createConflictFile ?? this.options.saveFileContent;
+
+        await writeConflict(conflictName, dirtySnapshot);
+        this.options.onConflictCreated?.(conflictName, dirtySnapshot);
+
+        if (this.editRevision !== snapshotRevision || this.fileName !== currentFile) {
+          return;
+        }
+
+        this.setCleanContent(freshLogicalContent, currentFile);
+        this.options.clearDraft?.(currentFile);
+        this.options.onContentReloaded?.(freshLogicalContent);
+      } while (this.externalCheckPending);
+    } finally {
+      this.externalCheckInFlight = false;
     }
   }
 

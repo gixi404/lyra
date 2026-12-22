@@ -19,12 +19,7 @@ use tauri::{Emitter, Manager};
 use types::{SyncResult, SyncStatus, UserProfile};
 use provenance::{PendingAuthorizationView, LocalNoteManagementView};
 
-// Control centralizado de sincronización remota con Google Drive.
-// Debe permanecer desactivado en esta versión: no se elimina la implementación,
-// solo se impide cualquier operación remota (auth, red, sync, eventos) desde
-// frontend y backend, incluso con credenciales o estados previos persistidos.
-pub const REMOTE_SYNC_ENABLED: bool = true;
-
+/// Motor de sincronización remota Google Drive v3.7 (siempre habilitado).
 const LOCAL_DELETE_JOURNAL: &str = ".lyra_local_delete.json";
 #[cfg(test)]
 thread_local! { static LOCAL_DELETE_FAULT: std::cell::RefCell<Option<&'static str>> = const { std::cell::RefCell::new(None) }; }
@@ -332,9 +327,6 @@ pub fn get_backend_build_info() -> serde_json::Value {
 
 #[tauri::command]
 pub async fn gdrive_login(_app: tauri::AppHandle, _client_request_id: Option<String>) -> Result<UserProfile, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Err("Google Drive está deshabilitado en esta versión".to_string());
-    }
     let lyra_dir = resolve_lyra_dir(&_app)?;
     let profile = auth::start_oauth_flow(&_app).await?;
 
@@ -355,25 +347,6 @@ pub async fn gdrive_login(_app: tauri::AppHandle, _client_request_id: Option<Str
 
 #[tauri::command]
 pub async fn gdrive_logout(_app: tauri::AppHandle) -> Result<bool, String> {
-    // Sincronización remota deshabilitada: no revocar ni contactar Google; solo limpieza local segura.
-    if !REMOTE_SYNC_ENABLED {
-        let _ = {
-            let _guard = sync::MANIFEST_LOCK.lock().await;
-            let (state, _readable) = auth::take_auth_state_for_logout(&_app)?;
-            if let Some(ref state) = state {
-                let account_key = auth::get_account_key(&state.user);
-                if let Ok(doc_dir) = _app.path().document_dir() {
-                    let lyra_dir = doc_dir.join("lyra");
-                    if sync::ensure_safe_base_dir(&lyra_dir).is_ok() {
-                        let _ = provenance::end_account_session(&lyra_dir, &account_key);
-                    }
-                }
-            }
-            Ok::<(), String>(())
-        };
-        return Ok(true);
-    }
-
     // Invalidate credentials and the account epoch while serialized with manifest work.
     let (state, readable) = {
         let _guard = sync::MANIFEST_LOCK.lock().await;
@@ -397,40 +370,17 @@ pub async fn gdrive_logout(_app: tauri::AppHandle) -> Result<bool, String> {
 /// Las operaciones ya registradas en el WAL se retoman en el siguiente arranque; no se pierde estado.
 #[tauri::command]
 pub async fn gdrive_cancel_sync() -> Result<(), String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(());
-    }
     let _ = crate::workspace::cancel_active_cycle();
     Ok(())
 }
 
 #[tauri::command]
 pub async fn gdrive_cancel_login() -> Result<(), String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(());
-    }
     auth::cancel_oauth_flow()
 }
 
 #[tauri::command]
 pub async fn gdrive_get_status(_app: tauri::AppHandle) -> Result<SyncStatus, String> {
-    if !REMOTE_SYNC_ENABLED {
-        // Estado inerte: sin conexión remota, sin sincronización y sin lectura de credenciales
-        // que pueda implicar operaciones de red o reactivar flujos experimentales.
-        return Ok(SyncStatus {
-            is_connected: false,
-            is_syncing: false,
-            user_email: None,
-            user_name: None,
-            user_photo: None,
-            last_sync_timestamp: None,
-            last_error: None,
-            auto_sync_enabled: false,
-            backend_version: Some(BACKEND_VERSION.to_string()),
-            backend_build_timestamp: Some(BACKEND_BUILD_TIMESTAMP.to_string()),
-        });
-    }
-
     let auth_state = auth::load_auth_state(&_app)?;
     let is_connected = auth_state.is_some();
     let user_email = auth_state.as_ref().map(|s| s.user.email.clone());
@@ -464,12 +414,6 @@ pub async fn gdrive_get_status(_app: tauri::AppHandle) -> Result<SyncStatus, Str
 
 #[tauri::command]
 pub async fn gdrive_sync_now(_app: tauri::AppHandle, _reason: Option<String>, _request_id: Option<String>) -> Result<SyncResult, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(SyncResult {
-            sync_id: "disabled".to_string(),
-            ..Default::default()
-        });
-    }
     let reason = match _reason.as_deref() {
         Some("authorization") => SyncReason::Authorization,
         Some("snapshot_restore") => SyncReason::SnapshotRestore,
@@ -717,13 +661,6 @@ async fn run_v3_sync_cycle_with_mode(
     sync_id: &str,
     reason: SyncReason,
 ) -> Result<SyncResult, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(SyncResult {
-            sync_id: "disabled".to_string(),
-            ..Default::default()
-        });
-    }
-
     let (ws_dir, start_epoch) = {
         let ws = crate::workspace::acquire_workspace_read(app, None).await?;
         (ws.workspace_dir.clone(), ws.epoch)
@@ -883,15 +820,6 @@ pub async fn gdrive_delete_file(
     let local_file_path = sync::resolve_safe_path(&lyra_dir, &file_name)
         .map_err(|e| format!("Nombre de archivo inválido o peligroso: {e}"))?;
 
-    if !REMOTE_SYNC_ENABLED {
-        // Sincronización remota deshabilitada: solo borrado local y retiro de identidad/procedencia.
-        // No se crean tombstones ni se realizan operaciones remotas, incluso con estado persistido.
-        let _guard = sync::MANIFEST_LOCK.lock().await;
-        return delete_local_note_at(&lyra_dir, &file_name, &local_file_path, |path| {
-            trash::delete(path).map_err(|error| std::io::Error::other(error.to_string()))
-        });
-    }
-
     // Modelo de copia de seguridad: el borrado local se ejecuta de forma durable
     // sin publicar tombstones remotos; la siguiente copia refleja el estado actual.
     let _guard = sync::MANIFEST_LOCK.lock().await;
@@ -939,9 +867,6 @@ where
 
 #[tauri::command]
 pub async fn gdrive_set_auto_sync(_app: tauri::AppHandle, _enabled: bool) -> Result<(), String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(());
-    }
     auth::set_auto_sync_enabled(&_app, _enabled)
 }
 
@@ -977,9 +902,6 @@ fn resolve_sync_manifest_path(app: &tauri::AppHandle) -> Result<std::path::PathB
 pub async fn gdrive_get_pending_authorizations(
     _app: tauri::AppHandle,
 ) -> Result<Option<PendingAuthorizationView>, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(None);
-    }
     let account = match auth::verify_current_account(&_app) {
         Ok(account) => account,
         Err(_) => return Ok(None),
@@ -998,9 +920,6 @@ pub async fn gdrive_authorize_pending(
     _request_id: String,
     _selected_ids: Vec<String>,
 ) -> Result<usize, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(0);
-    }
     let lyra_dir = resolve_lyra_dir(&_app)?;
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let account = auth::verify_current_account(&_app)?;
@@ -1009,14 +928,6 @@ pub async fn gdrive_authorize_pending(
 
 #[tauri::command]
 pub async fn gdrive_manage_local_notes(_app: tauri::AppHandle, _reopen_declined: bool) -> Result<LocalNoteManagementView, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(LocalNoteManagementView {
-            account_key: String::new(),
-            account_email: None,
-            notes: Vec::new(),
-            request: None,
-        });
-    }
     let lyra_dir = resolve_lyra_dir(&_app)?;
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let account = auth::verify_current_account(&_app)?;
@@ -1040,9 +951,6 @@ pub async fn gdrive_decline_pending(
     _app: tauri::AppHandle,
     _request_id: String,
 ) -> Result<(), String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Ok(());
-    }
     let lyra_dir = resolve_lyra_dir(&_app)?;
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let account = auth::verify_current_account(&_app)?;
@@ -1093,7 +1001,7 @@ pub async fn archive_initialize(
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = archive::ARCHIVE_LOCK.lock().await;
     archive::initialize_legacy(&lyra_dir, &archived_names)?;
-    let account = if REMOTE_SYNC_ENABLED { auth::verify_current_account(&app).ok() } else { None };
+    let account = auth::verify_current_account(&app).ok();
     archive::projection(&lyra_dir, account.as_ref().map(|a| a.account_key.as_str()))
 }
 
@@ -1108,9 +1016,9 @@ pub async fn archive_set(
     let lyra_dir = ws.workspace_dir.clone();
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = archive::ARCHIVE_LOCK.lock().await;
-    let account = if REMOTE_SYNC_ENABLED { auth::verify_current_account(&app).ok() } else { None };
+    let account = auth::verify_current_account(&app).ok();
     archive::set_archived(&lyra_dir, &file_name, archived, account.as_ref().map(|a| a.account_key.as_str()))?;
-    if REMOTE_SYNC_ENABLED && IS_SYNCING.load(Ordering::SeqCst) {
+    if IS_SYNCING.load(Ordering::SeqCst) {
         SYNC_QUEUED.store(true, Ordering::SeqCst);
     }
     archive::projection(&lyra_dir, account.as_ref().map(|a| a.account_key.as_str()))
@@ -1122,7 +1030,7 @@ pub async fn archive_get_projection(app: tauri::AppHandle) -> Result<archive::Ar
     let lyra_dir = ws.workspace_dir.clone();
     let _guard = sync::MANIFEST_LOCK.lock().await;
     let _archive_guard = archive::ARCHIVE_LOCK.lock().await;
-    let account = if REMOTE_SYNC_ENABLED { auth::verify_current_account(&app).ok() } else { None };
+    let account = auth::verify_current_account(&app).ok();
     archive::projection(&lyra_dir, account.as_ref().map(|a| a.account_key.as_str()))
 }
 
@@ -1224,9 +1132,6 @@ pub async fn gdrive_login_complete(
     copy_local_to_account: bool,
     expected_workspace_epoch: u64,
 ) -> Result<ActiveWorkspacePayload, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Err("Google Drive está deshabilitado en esta versión".to_string());
-    }
     let account = auth::verify_current_account(&app)?;
     let doc_dir = app
         .path()
@@ -1256,9 +1161,6 @@ pub async fn gdrive_logout_v3(
     copy_to_local: bool,
     expected_workspace_epoch: u64,
 ) -> Result<ActiveWorkspacePayload, String> {
-    if !REMOTE_SYNC_ENABLED {
-        return Err("Google Drive está deshabilitado en esta versión".to_string());
-    }
     let (state, _readable) = {
         let _guard = sync::MANIFEST_LOCK.lock().await;
         auth::take_auth_state_for_logout(&app)?
@@ -1517,13 +1419,6 @@ mod disabled_release_tests {
     impl Drop for TestDir { fn drop(&mut self) { let _ = fs::remove_dir_all(&self.0); } }
 
     #[test]
-    #[ignore = "Kill-switch habilitado temporalmente para pruebas reales de Fase 6"]
-    #[allow(clippy::assertions_on_constants)]
-    fn remote_sync_kill_switch_is_disabled_in_backend() {
-        assert!(!REMOTE_SYNC_ENABLED, "el backend debe mantener el kill-switch remoto deshabilitado");
-    }
-
-    #[test]
     fn disabled_status_is_inert_without_connection_or_sync() {
         let status = SyncStatus {
             is_connected: false,
@@ -1542,19 +1437,6 @@ mod disabled_release_tests {
         assert!(!status.auto_sync_enabled);
         assert!(status.user_email.is_none());
         assert!(status.last_error.is_none());
-    }
-
-    #[test]
-    #[ignore = "Kill-switch habilitado temporalmente para pruebas reales de Fase 6"]
-    fn archive_set_cannot_queue_remote_sync_when_disabled() {
-        IS_SYNCING.store(true, Ordering::SeqCst);
-        SYNC_QUEUED.store(false, Ordering::SeqCst);
-        if REMOTE_SYNC_ENABLED && IS_SYNCING.load(Ordering::SeqCst) {
-            SYNC_QUEUED.store(true, Ordering::SeqCst);
-        }
-        assert!(!SYNC_QUEUED.load(Ordering::SeqCst), "no debe encolar sync remoto con kill-switch deshabilitado");
-        IS_SYNCING.store(false, Ordering::SeqCst);
-        SYNC_QUEUED.store(false, Ordering::SeqCst);
     }
 
     #[tokio::test]
@@ -1734,16 +1616,6 @@ mod disabled_release_tests {
         assert!(delete_local_note_at(&dir.0, name, &path, |p| fs::remove_file(p)).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"external");
         assert!(!local_delete_journal_path(&dir.0).exists());
-    }
-
-    #[test]
-    #[ignore = "Kill-switch habilitado temporalmente para pruebas reales de Fase 6"]
-    #[allow(clippy::assertions_on_constants)]
-    fn no_pending_authorization_or_auth_dialog_state_when_disabled() {
-        // Con kill-switch deshabilitado no se exponen solicitudes/eventos de autorización.
-        assert!(!REMOTE_SYNC_ENABLED);
-        let pending: Option<provenance::PendingAuthorizationView> = None;
-        assert!(pending.is_none());
     }
 
     pub(super) static PHASE4_GLOBAL_CYCLE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());

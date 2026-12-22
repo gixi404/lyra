@@ -475,19 +475,112 @@ pub(crate) fn save_note_versioned(base: &Path, name: &str, expected_id: &str, ex
     Ok(modified)
 }
 
+fn anchor_linked_elsewhere_in_workspace(
+    base: &Path,
+    anchor_file: &File,
+    anchor_pid: &str,
+    exclude_path: &Path,
+) -> Result<bool, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if anchor_file.metadata().map_err(|e| e.to_string())?.nlink() <= 1 {
+            return Ok(false);
+        }
+    }
+    let exclude_canon = fs::canonicalize(exclude_path).ok();
+    let mut stack = vec![base.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let entries = match fs::read_dir(&dir) {
+            Ok(entries) => entries,
+            Err(_) => continue,
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let entry_path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&entry_path) else { continue };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                stack.push(entry_path);
+            } else if meta.is_file() {
+                if let Some(ref ex) = exclude_canon {
+                    if fs::canonicalize(&entry_path).ok().as_ref() == Some(ex) {
+                        continue;
+                    }
+                }
+                if let Ok(pid) = physical_id_at_path(&entry_path) {
+                    if pid == anchor_pid {
+                        return Ok(true);
+                    }
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn has_pending_save_journal_for(base: &Path, name: &str) -> Result<bool, String> {
+    Ok(read_journal(base)?.is_some_and(|journal| journal.name == name))
+}
+
 pub(crate) fn open_note(base: &Path, name: &str) -> Result<(String, String), String> {
     let path = crate::gdrive::sync::resolve_safe_path(base, name)?;
     let mut registry = read_registry(base)?;
-    if let Some(note) = registry.notes.get(name) {
-        let anchor = metadata_dir(base)?.join(&note.anchor);
+    if let Some(note) = registry.notes.get(name).cloned() {
+        let dir = metadata_dir(base)?;
+        let anchor = dir.join(&note.anchor);
         let mut file = open_regular(&path)?;
-        if physical_id(&file)? != physical_id(&open_regular(&anchor)?)? {
-            return Err("Note identity changed externally; pending edits must be recovered manually".into());
+        let anchor_file = open_regular(&anchor)?;
+        let file_pid = physical_id(&file)?;
+        let anchor_pid = physical_id(&anchor_file)?;
+        if file_pid != anchor_pid {
+            if has_pending_save_journal_for(base, name)?
+                || save_conflict_for_note(base, name)?
+                || anchor_linked_elsewhere_in_workspace(base, &anchor_file, &anchor_pid, &path)?
+            {
+                return Err("Note identity changed externally; pending edits must be recovered manually".into());
+            }
+            // External editor performed an atomic write (temp + rename): the old inode
+            // is no longer at any other workspace path, so relink the existing logical
+            // identity to the new inode at `path`.
+            drop(anchor_file);
+            let canonical_anchor_name = format!("{}.anchor", note.id);
+            let canonical_anchor = dir.join(&canonical_anchor_name);
+            if anchor.exists() {
+                fs::remove_file(&anchor).map_err(|e| format!("Cannot update note anchor: {e}"))?;
+            }
+            if canonical_anchor != anchor && canonical_anchor.exists() {
+                fs::remove_file(&canonical_anchor).map_err(|e| format!("Cannot update canonical note anchor: {e}"))?;
+            }
+            fs::hard_link(&path, &canonical_anchor)
+                .map_err(|e| format!("Cannot relink note identity on this volume: {e}"))?;
+            if physical_id(&file)? != physical_id(&open_regular(&canonical_anchor)?)?
+                || !same_physical(&path, &canonical_anchor)?
+            {
+                return Err("Note path changed while opening; retry after resolving the external change".into());
+            }
+            if note.anchor != canonical_anchor_name {
+                let mut updated_note = note.clone();
+                updated_note.anchor = canonical_anchor_name;
+                registry.notes.insert(name.to_string(), updated_note);
+                write_registry(base, &registry)?;
+            }
+            let mut content = String::new();
+            file.read_to_string(&mut content).map_err(|e| format!("Cannot read note: {e}"))?;
+            if !same_physical(&path, &canonical_anchor)? {
+                return Err("Note path changed while opening; retry after resolving the external change".into());
+            }
+            return Ok((note.id, content));
         }
         let mut content = String::new();
         file.read_to_string(&mut content).map_err(|e| format!("Cannot read note: {e}"))?;
         if !same_physical(&path, &anchor)? { return Err("Note path changed while opening; retry after resolving the external change".into()); }
-        return Ok((note.id.clone(), content));
+        return Ok((note.id, content));
     }
     let mut file = open_regular(&path)?;
     let id = physical_id(&file)?;
@@ -937,5 +1030,60 @@ mod tests {
         fs::rename(base.join("Cuaderno.json"), base.join("Cuaderno.txt")).unwrap();
         let (id_back, _) = open_note(base, "Cuaderno.txt").unwrap();
         assert_eq!(id_back, id_txt);
+    }
+
+    #[test]
+    fn external_atomic_temp_rename_preserves_identity_and_allows_lyra_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path();
+        let note_path = base.join("externo.txt");
+
+        // 1. Created externally
+        fs::write(&note_path, "v1 externa").unwrap();
+        let (id1, content1) = open_note(base, "externo.txt").unwrap();
+        assert_eq!(content1, "v1 externa");
+
+        // 2. External editor performs atomic write (temp + rename -> new inode)
+        let ext_tmp = base.join(".externo.txt.swp");
+        fs::write(&ext_tmp, "v2 atomica externa").unwrap();
+        fs::rename(&ext_tmp, &note_path).unwrap();
+
+        // 3. Reopening in Lyra relinks the same logical identity and reads v2
+        let (id2, content2) = open_note(base, "externo.txt").unwrap();
+        assert_eq!(id2, id1);
+        assert_eq!(content2, "v2 atomica externa");
+
+        // 4. Lyra edits and saves -> physical file reflects Lyra's edit
+        save_note_versioned(
+            base,
+            "externo.txt",
+            &id2,
+            &content_sha256(content2.as_bytes()),
+            b"v3 desde lyra",
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), "v3 desde lyra");
+
+        // 5. Alternating rapid external atomic writes
+        for i in 4..=8 {
+            let tmp = base.join(format!(".ext_{i}.tmp"));
+            let body = format!("v{i} rapida");
+            fs::write(&tmp, &body).unwrap();
+            fs::rename(&tmp, &note_path).unwrap();
+        }
+        let (id3, content3) = open_note(base, "externo.txt").unwrap();
+        assert_eq!(id3, id1);
+        assert_eq!(content3, "v8 rapida");
+
+        // 6. Lyra saves again cleanly
+        save_note_versioned(
+            base,
+            "externo.txt",
+            &id3,
+            &content_sha256(content3.as_bytes()),
+            b"v9 final lyra",
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&note_path).unwrap(), "v9 final lyra");
     }
 }

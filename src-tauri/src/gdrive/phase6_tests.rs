@@ -1569,3 +1569,299 @@ async fn phase6_e2e_connect_backup_restart_preserves_workspace_listing_and_note_
     assert_eq!(reopened_id, note_id);
     assert_eq!(reopened_content, "# Milton\nRestaurado desde Drive");
 }
+
+#[tokio::test]
+async fn phase6_no_duplicates_across_consecutive_cycles_and_restarts() {
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path();
+    write_local_note(ws, "Proyectos/plan.md", b"# Plan\nEstable");
+
+    let mock = spawn_mock_drive();
+    let client = DriveClient::new_with_base_url(mock.base_url.clone()).unwrap();
+    let (cancel, _cancel_guard) = CycleCancellation::register_new();
+
+    // Ciclo 1: respaldo inicial
+    let mut m1 = load_manifest_v3(ws, "dev1", "sub_dup", "u@example.com").unwrap();
+    let mut tc1 = super::tombstones::TombstonesCache::default();
+    let root_id = resolve_verified_root_folder(&client, "tok", ws, &mut m1, "acct_dup", &cancel)
+        .await
+        .unwrap();
+    m1.drive_root_folder_id = root_id.clone();
+    let r1 = scan_remote_complete(&client, "tok", &root_id, "acct_dup").await.unwrap();
+    let l1 = super::scanner::scan_local_with_fast_filter(ws, Some(&m1.files)).unwrap();
+    let rep1 = run_backup_pass(&client, "tok", ws, "acct_dup", &mut m1, &mut tc1, &l1, &r1, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(rep1.folders_created, vec!["Proyectos".to_string()]);
+    assert_eq!(rep1.uploaded, vec!["Proyectos/plan.md".to_string()]);
+
+    // Ciclos 2 y 3 tras simular reinicio de Lyra (recargar manifiesto desde disco) sin cambios locales
+    for _ in 0..2 {
+        let mut m_restarted = load_manifest_v3(ws, "dev1", "sub_dup", "u@example.com").unwrap();
+        let mut tc_restarted = super::tombstones::TombstonesCache::default();
+        let root_re = resolve_verified_root_folder(
+            &client,
+            "tok",
+            ws,
+            &mut m_restarted,
+            "acct_dup",
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert_eq!(root_re, root_id);
+        let r_re = scan_remote_complete(&client, "tok", &root_re, "acct_dup").await.unwrap();
+        let l_re = super::scanner::scan_local_with_fast_filter(ws, Some(&m_restarted.files)).unwrap();
+        let rep_re = run_backup_pass(
+            &client,
+            "tok",
+            ws,
+            "acct_dup",
+            &mut m_restarted,
+            &mut tc_restarted,
+            &l_re,
+            &r_re,
+            &cancel,
+        )
+        .await
+        .unwrap();
+        assert!(rep_re.folders_created.is_empty());
+        assert!(rep_re.uploaded.is_empty());
+        assert!(rep_re.updated.is_empty());
+        assert!(rep_re.moved_or_renamed.is_empty());
+    }
+
+    let st = mock.state.lock().unwrap();
+    let active_folders = st
+        .items
+        .values()
+        .filter(|i| !i.trashed && i.mime_type == "application/vnd.google-apps.folder" && i.name == "Proyectos")
+        .count();
+    let active_notes = st
+        .items
+        .values()
+        .filter(|i| !i.trashed && i.name == "plan.md")
+        .count();
+    assert_eq!(active_folders, 1);
+    assert_eq!(active_notes, 1);
+}
+
+#[tokio::test]
+async fn phase6_initial_merge_and_backup_adopt_existing_remote_folder_and_note_without_duplicates() {
+    let mock = spawn_mock_drive();
+    let remote_fid = format!("{:032x}", 0xAAAAu128);
+    let remote_nid = format!("{:032x}", 0xBBBBu128);
+    let note_bytes = b"# Nota compartida\nContenido identico".to_vec();
+
+    // Pre-poblar Drive como si otro dispositivo ya hubiera respaldado legacy/nota.md
+    {
+        let mut st = mock.state.lock().unwrap();
+        let mut root_props = HashMap::new();
+        root_props.insert(APP_PROP_OWNER.into(), super::types::APP_PROP_OWNER_VALUE.into());
+        root_props.insert(APP_PROP_KIND.into(), "root".into());
+        root_props.insert(APP_PROP_ID.into(), "root_lyra_id".into());
+        root_props.insert(APP_PROP_ACCT.into(), "acct_merge".into());
+        root_props.insert(APP_PROP_PROTO.into(), "3".into());
+        st.items.insert(
+            "d_root".into(),
+            MockDriveItem {
+                id: "d_root".into(),
+                name: "lyra".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                parents: vec![],
+                trashed: false,
+                app_properties: root_props,
+                content: vec![],
+                revision: 1,
+            },
+        );
+
+        let mut f_props = HashMap::new();
+        f_props.insert(APP_PROP_OWNER.into(), super::types::APP_PROP_OWNER_VALUE.into());
+        f_props.insert(APP_PROP_KIND.into(), "folder".into());
+        f_props.insert(APP_PROP_ID.into(), remote_fid.clone());
+        f_props.insert(APP_PROP_ACCT.into(), "acct_merge".into());
+        f_props.insert(APP_PROP_PROTO.into(), "3".into());
+        st.items.insert(
+            "d_legacy".into(),
+            MockDriveItem {
+                id: "d_legacy".into(),
+                name: "legacy".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                parents: vec!["d_root".into()],
+                trashed: false,
+                app_properties: f_props,
+                content: vec![],
+                revision: 1,
+            },
+        );
+
+        let mut n_props = HashMap::new();
+        n_props.insert(APP_PROP_OWNER.into(), super::types::APP_PROP_OWNER_VALUE.into());
+        n_props.insert(APP_PROP_KIND.into(), "note".into());
+        n_props.insert(APP_PROP_ID.into(), remote_nid.clone());
+        n_props.insert(APP_PROP_ACCT.into(), "acct_merge".into());
+        n_props.insert(APP_PROP_PROTO.into(), "3".into());
+        st.items.insert(
+            "d_note".into(),
+            MockDriveItem {
+                id: "d_note".into(),
+                name: "nota.md".into(),
+                mime_type: "text/markdown".into(),
+                parents: vec!["d_legacy".into()],
+                trashed: false,
+                app_properties: n_props,
+                content: note_bytes.clone(),
+                revision: 1,
+            },
+        );
+    }
+
+    let client = DriveClient::new_with_base_url(mock.base_url.clone()).unwrap();
+    let (cancel, _cancel_guard) = CycleCancellation::register_new();
+
+    // Workspace local tras copy_workspace_contents_isolated_at: mismas rutas, pero IDs locales distintos
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path();
+    write_local_note(ws, "legacy/nota.md", &note_bytes);
+
+    let mut manifest = load_manifest_v3(ws, "dev1", "sub_merge", "u@example.com").unwrap();
+    let mut tc = super::tombstones::TombstonesCache::default();
+    let root_id = resolve_verified_root_folder(&client, "tok", ws, &mut manifest, "acct_merge", &cancel)
+        .await
+        .unwrap();
+    manifest.drive_root_folder_id = root_id.clone();
+    let remote_scan = scan_remote_complete(&client, "tok", &root_id, "acct_merge").await.unwrap();
+
+    // 1. InitialMergeBackup debe adoptar carpeta y nota existentes sin duplicar
+    let merge = super::restore::import_remote_merge_non_destructive(
+        &client,
+        "tok",
+        ws,
+        &mut manifest,
+        &remote_scan,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(merge.downloaded.is_empty());
+    assert!(manifest.folders.contains_key(&remote_fid));
+    assert!(manifest.files.contains_key(&remote_nid));
+
+    // 2. SnapshotUseLocal / Backup siguiente no debe crear duplicados
+    let local_scan = super::scanner::scan_local_with_fast_filter(ws, Some(&manifest.files)).unwrap();
+    let rep = run_backup_pass(
+        &client,
+        "tok",
+        ws,
+        "acct_merge",
+        &mut manifest,
+        &mut tc,
+        &local_scan,
+        &remote_scan,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert!(rep.folders_created.is_empty());
+    assert!(rep.uploaded.is_empty());
+
+    // 3. Una nota nueva dentro de legacy/ debe subirse dentro de d_legacy y no a d_root
+    write_local_note(ws, "legacy/nueva.md", b"nueva");
+    let remote_scan2 = scan_remote_complete(&client, "tok", &root_id, "acct_merge").await.unwrap();
+    let local_scan2 = super::scanner::scan_local_with_fast_filter(ws, Some(&manifest.files)).unwrap();
+    let rep2 = run_backup_pass(
+        &client,
+        "tok",
+        ws,
+        "acct_merge",
+        &mut manifest,
+        &mut tc,
+        &local_scan2,
+        &remote_scan2,
+        &cancel,
+    )
+    .await
+    .unwrap();
+    assert_eq!(rep2.uploaded, vec!["legacy/nueva.md".to_string()]);
+
+    let st = mock.state.lock().unwrap();
+    let legacy_folders: Vec<_> = st
+        .items
+        .values()
+        .filter(|i| !i.trashed && i.mime_type == "application/vnd.google-apps.folder" && i.name == "legacy")
+        .collect();
+    assert_eq!(legacy_folders.len(), 1);
+    let nota_copies: Vec<_> = st
+        .items
+        .values()
+        .filter(|i| !i.trashed && i.name == "nota.md")
+        .collect();
+    assert_eq!(nota_copies.len(), 1);
+    let nueva_item = st
+        .items
+        .values()
+        .find(|i| !i.trashed && i.name == "nueva.md")
+        .expect("nueva.md debe existir en Drive");
+    assert_eq!(nueva_item.parents, vec!["d_legacy".to_string()]);
+}
+
+#[tokio::test]
+async fn phase6_wal_create_folder_409_conflict_adopts_without_duplicate() {
+    let mock = spawn_mock_drive();
+    let fid = format!("{:032x}", 0xCCCCu128);
+    {
+        let mut st = mock.state.lock().unwrap();
+        let mut props = HashMap::new();
+        props.insert(APP_PROP_OWNER.into(), super::types::APP_PROP_OWNER_VALUE.into());
+        props.insert(APP_PROP_KIND.into(), "folder".into());
+        props.insert(APP_PROP_ID.into(), fid.clone());
+        props.insert(APP_PROP_ACCT.into(), "acct_wal".into());
+        props.insert(APP_PROP_PROTO.into(), "3".into());
+        st.items.insert(
+            "pre_folder_1".into(),
+            MockDriveItem {
+                id: "pre_folder_1".into(),
+                name: "CarpetaWAL".into(),
+                mime_type: "application/vnd.google-apps.folder".into(),
+                parents: vec!["d_root".into()],
+                trashed: false,
+                app_properties: props,
+                content: vec![],
+                revision: 1,
+            },
+        );
+    }
+
+    let client = DriveClient::new_with_base_url(mock.base_url.clone()).unwrap();
+    let (cancel, _cancel_guard) = CycleCancellation::register_new();
+
+    let dir = TempDir::new().unwrap();
+    let ws = dir.path();
+    let mut manifest = load_manifest_v3(ws, "dev1", "sub_wal", "u@example.com").unwrap();
+    let mut tc = super::tombstones::TombstonesCache::default();
+
+    let journal = OpsJournal {
+        version: 1,
+        cycle_id: "c_wal".into(),
+        pending_ops: vec![JournalOp {
+            op_id: "op_cf".into(),
+            lyra_id: fid.clone(),
+            action: JournalAction::CreateFolder {
+                allocated_drive_id: "pre_folder_1".into(),
+                parent_drive_id: "d_root".into(),
+                name: "CarpetaWAL".into(),
+                rel_path: "CarpetaWAL".into(),
+            },
+            started_at: 1000,
+        }],
+    };
+    save_ops_journal(ws, &journal).unwrap();
+
+    recover_pending_wal(&client, "tok", ws, "acct_wal", &mut manifest, &mut tc, &cancel)
+        .await
+        .unwrap();
+
+    assert_eq!(manifest.folders.get(&fid).map(|f| f.drive_id.as_str()), Some("pre_folder_1"));
+    assert!(load_ops_journal(ws).unwrap().pending_ops.is_empty());
+}

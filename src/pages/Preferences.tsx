@@ -27,7 +27,6 @@ import { twMerge } from "tailwind-merge";
 import MainContainer from "../components/MainContainer.tsx";
 import DefaultAppModal from "../components/DefaultAppModal.tsx";
 import DriveBackupSection from "../components/DriveBackupSection.tsx";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import VoiceModelsSection from "../components/VoiceModelsSection.tsx";
 import TextToSpeechSection from "../components/TextToSpeechSection.tsx";
 import { DictionaryManager } from "../components/IgnoredWordsModal.tsx";
@@ -615,9 +614,7 @@ function Preferences(): Component {
     icon: (props: { size?: number; className?: string }) => Component;
   }[] = [
     { id: "general", label: t("preferences.tabs.general"), icon: AppWindow },
-    ...(GDRIVE_REMOTE_SYNC_ENABLED
-      ? [{ id: "backup" as const, label: "Respaldo", icon: Cloud }]
-      : []),
+    { id: "backup", label: "Respaldo", icon: Cloud },
     { id: "editor", label: t("preferences.tabs.editor"), icon: SlidersHorizontal },
     { id: "dictionary", label: t("preferences.tabs.dictionary"), icon: SpellCheck },
     { id: "dictation", label: t("preferences.tabs.voice"), icon: Mic },
@@ -996,7 +993,7 @@ function Preferences(): Component {
               </>
             )}
 
-            {GDRIVE_REMOTE_SYNC_ENABLED && activeTab === "backup" && (
+            {activeTab === "backup" && (
               <>
                 <DriveBackupSection isDay={isDay} />
               </>

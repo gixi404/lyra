@@ -48,7 +48,14 @@ export function ensureNoteExtension(fileName: string, currentName?: string): str
   return `${fileName}.txt`;
 }
 
+export const EXTERNAL_LINK_PREFIX = "lyra-ext://";
+
+export function isExternalNoteRef(filePath: string): boolean {
+  return filePath.startsWith(EXTERNAL_LINK_PREFIX);
+}
+
 export function getFileDirectory(filePath: string): string {
+  if (isExternalNoteRef(filePath)) return "";
   const normalized = filePath.replace(/\\/g, "/");
   const lastSlash = normalized.lastIndexOf("/");
   return lastSlash !== -1 ? normalized.slice(0, lastSlash) : "";

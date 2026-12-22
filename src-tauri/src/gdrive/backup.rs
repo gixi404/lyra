@@ -926,7 +926,7 @@ pub async fn recover_pending_wal(
                     }
                     RemoteItemStatus::NotFound => {
                         let props = build_app_properties(account_key, ResourceKind::Folder, &op.lyra_id, &[]);
-                        if let CreateOrConflict::Created(meta) = run_cancellable(
+                        let meta = match run_cancellable(
                             cancel,
                             client.create_folder_with_id(
                                 token,
@@ -938,17 +938,35 @@ pub async fn recover_pending_wal(
                         )
                         .await?
                         {
-                            manifest.folders.insert(
-                                op.lyra_id.clone(),
-                                FolderManifestEntry {
-                                    lyra_id: op.lyra_id.clone(),
-                                    drive_id: meta.id,
-                                    parent_drive_id,
-                                    rel_path,
-                                },
-                            );
-                            save_manifest_v3(ws_dir, manifest)?;
-                        }
+                            CreateOrConflict::Created(m) => m,
+                            CreateOrConflict::ConflictAlreadyExists => {
+                                match run_cancellable(
+                                    cancel,
+                                    client.get_item_status_granular(token, &allocated_drive_id),
+                                )
+                                .await?
+                                {
+                                    RemoteItemStatus::Active(m) => m,
+                                    other => {
+                                        manifest.last_status = BackupHealthStatus::NeedsAttention;
+                                        save_manifest_v3(ws_dir, manifest)?;
+                                        return Err(format!(
+                                            "CreateFolder 409 ambiguo para '{allocated_drive_id}': {other:?}"
+                                        ));
+                                    }
+                                }
+                            }
+                        };
+                        manifest.folders.insert(
+                            op.lyra_id.clone(),
+                            FolderManifestEntry {
+                                lyra_id: op.lyra_id.clone(),
+                                drive_id: meta.id,
+                                parent_drive_id,
+                                rel_path,
+                            },
+                        );
+                        save_manifest_v3(ws_dir, manifest)?;
                     }
                     other => {
                         manifest.last_status = BackupHealthStatus::NeedsAttention;
@@ -1142,17 +1160,120 @@ pub async fn run_backup_pass(
 
     let root_drive_id = manifest.drive_root_folder_id.clone();
 
-    // 1. Crear carpetas nuevas locales en orden topológico (padre antes que hijo)
+    // 1. Reconciliar, adoptar y crear carpetas locales en orden topológico (padre antes que hijo)
     let mut folder_paths: Vec<String> = local_scan.folders.keys().cloned().collect();
     folder_paths.sort_by_key(|p| (p.matches('/').count(), p.clone()));
 
+    let mut effective_folder_ids: HashMap<String, String> = HashMap::new();
+    for (rel, entry) in &local_scan.folders {
+        if let Some(ref fid) = entry.folder_id {
+            effective_folder_ids.insert(rel.clone(), fid.clone());
+        }
+    }
+
     let mut folders_to_create: Vec<(String, String)> = Vec::new();
     for rel in &folder_paths {
-        let Some(entry) = local_scan.folders.get(rel) else { continue };
-        let Some(ref fid) = entry.folder_id else { continue };
-        if !manifest.folders.contains_key(fid) && !remote_scan.folders_by_id.contains_key(fid) {
-            folders_to_create.push((rel.clone(), fid.clone()));
+        let Some(fid) = effective_folder_ids.get(rel).cloned() else {
+            continue;
+        };
+        if let Some(existing_entry) = manifest.folders.get(&fid).cloned() {
+            let parent_rel = Path::new(rel)
+                .parent()
+                .and_then(|p| p.to_str())
+                .unwrap_or("");
+            let target_parent_drive_id = if parent_rel.is_empty() {
+                root_drive_id.clone()
+            } else if let Some(pfid) = effective_folder_ids.get(parent_rel) {
+                manifest
+                    .folders
+                    .get(pfid)
+                    .map(|m| m.drive_id.clone())
+                    .unwrap_or_else(|| root_drive_id.clone())
+            } else {
+                root_drive_id.clone()
+            };
+            if (existing_entry.rel_path != *rel || existing_entry.parent_drive_id != target_parent_drive_id)
+                && remote_scan.folders_by_id.contains_key(&fid)
+            {
+                let new_name = Path::new(rel)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(rel);
+                let add_p = (existing_entry.parent_drive_id != target_parent_drive_id)
+                    .then_some(target_parent_drive_id.as_str());
+                let rem_p = (existing_entry.parent_drive_id != target_parent_drive_id)
+                    .then_some(existing_entry.parent_drive_id.as_str());
+                let _ = run_cancellable(
+                    cancel,
+                    client.move_or_rename_item(
+                        token,
+                        &existing_entry.drive_id,
+                        Some(new_name),
+                        add_p,
+                        rem_p,
+                    ),
+                )
+                .await?;
+                if let Some(m) = manifest.folders.get_mut(&fid) {
+                    m.rel_path = rel.clone();
+                    m.parent_drive_id = target_parent_drive_id;
+                }
+                save_manifest_v3(ws_dir, manifest)?;
+                report.moved_or_renamed.push(rel.clone());
+            }
+            continue;
         }
+
+        if let Some(remote_folder) = remote_scan.folders_by_id.get(&fid) {
+            let parent_drive_id = remote_folder
+                .meta
+                .parents
+                .as_ref()
+                .and_then(|p| p.first())
+                .cloned()
+                .unwrap_or_else(|| root_drive_id.clone());
+            manifest.folders.insert(
+                fid.clone(),
+                FolderManifestEntry {
+                    lyra_id: fid.clone(),
+                    drive_id: remote_folder.meta.id.clone(),
+                    parent_drive_id,
+                    rel_path: rel.clone(),
+                },
+            );
+            continue;
+        }
+
+        // Si ya existe en Drive una carpeta no reclamada en la misma ruta exacta, adoptarla en lugar de duplicar.
+        if let Some(remote_match) = remote_scan.folders_by_id.values().find(|rf| {
+            rf.rel_path == *rel
+                && !manifest.folders.contains_key(&rf.lyra_id)
+                && !effective_folder_ids.values().any(|lfid| lfid == &rf.lyra_id)
+        }) {
+            let marker_path = ws_dir.join(rel).join(".lyra_folder_id.json");
+            let marker_bytes = serde_json::json!({ "version": 1, "id": remote_match.lyra_id }).to_string();
+            crate::workspace::write_file_atomic_durable(&marker_path, marker_bytes.as_bytes())?;
+            let parent_drive_id = remote_match
+                .meta
+                .parents
+                .as_ref()
+                .and_then(|p| p.first())
+                .cloned()
+                .unwrap_or_else(|| root_drive_id.clone());
+            manifest.folders.insert(
+                remote_match.lyra_id.clone(),
+                FolderManifestEntry {
+                    lyra_id: remote_match.lyra_id.clone(),
+                    drive_id: remote_match.meta.id.clone(),
+                    parent_drive_id,
+                    rel_path: rel.clone(),
+                },
+            );
+            effective_folder_ids.insert(rel.clone(), remote_match.lyra_id.clone());
+            continue;
+        }
+
+        folders_to_create.push((rel.clone(), fid));
     }
 
     if !folders_to_create.is_empty() {
@@ -1171,9 +1292,7 @@ pub async fn run_backup_pass(
                     .unwrap_or("");
                 let parent_drive_id = if parent_rel.is_empty() {
                     root_drive_id.clone()
-                } else if let Some(parent_fid) =
-                    local_scan.folders.get(parent_rel).and_then(|f| f.folder_id.as_ref())
-                {
+                } else if let Some(parent_fid) = effective_folder_ids.get(parent_rel) {
                     manifest
                         .folders
                         .get(parent_fid)
@@ -1217,9 +1336,7 @@ pub async fn run_backup_pass(
                         .unwrap_or("");
                     let resolved_parent_id = if parent_rel.is_empty() {
                         root_drive_id.clone()
-                    } else if let Some(pfid) =
-                        local_scan.folders.get(parent_rel).and_then(|f| f.folder_id.as_ref())
-                    {
+                    } else if let Some(pfid) = effective_folder_ids.get(parent_rel) {
                         manifest
                             .folders
                             .get(pfid)
@@ -1299,11 +1416,7 @@ pub async fn run_backup_pass(
             .unwrap_or("");
         let target_parent_drive_id = if parent_rel.is_empty() {
             root_drive_id.clone()
-        } else if let Some(pfid) = local_scan
-            .folders
-            .get(parent_rel)
-            .and_then(|f| f.folder_id.as_ref())
-        {
+        } else if let Some(pfid) = effective_folder_ids.get(parent_rel) {
             manifest
                 .folders
                 .get(pfid)
@@ -1556,7 +1669,81 @@ pub async fn run_backup_pass(
                     }
                 }
             }
-        } else if !remote_scan.notes_by_id.contains_key(note_id) {
+        } else if let Some(entries) = remote_scan.notes_by_id.get(note_id) {
+            if entries.len() > 1 {
+                report.suspended_items.push(rel_path.clone());
+                continue;
+            }
+            if let Some(remote_entry) = entries.first() {
+                if remote_entry.meta.md5_checksum.as_deref() == Some(note.md5.as_str()) {
+                    let remote_parent = remote_entry
+                        .meta
+                        .parents
+                        .as_ref()
+                        .and_then(|p| p.first())
+                        .cloned()
+                        .unwrap_or_else(|| target_parent_drive_id.clone());
+                    manifest.files.insert(
+                        note_id.clone(),
+                        FileManifestEntry {
+                            lyra_id: note_id.clone(),
+                            drive_id: remote_entry.meta.id.clone(),
+                            parent_drive_id: remote_parent,
+                            rel_path: remote_entry.rel_path.clone(),
+                            synced_sha256: note.sha256.clone(),
+                            synced_md5: note.md5.clone(),
+                            synced_local_size: note.size,
+                            synced_local_mtime: note.mtime_ms,
+                            synced_remote_mtime: remote_entry.meta.modified_time.clone().unwrap_or_default(),
+                            sync_state: SyncItemState::Synced,
+                        },
+                    );
+                }
+            }
+        } else if let Some(remote_match) = remote_scan.notes_by_id.values().find_map(|entries| {
+            if entries.len() != 1 {
+                return None;
+            }
+            let e = &entries[0];
+            if e.rel_path == *rel_path
+                && e.meta.md5_checksum.as_deref() == Some(note.md5.as_str())
+                && !manifest.files.contains_key(&e.lyra_id)
+                && !local_scan.notes.values().any(|ln| ln.note_id.as_deref() == Some(e.lyra_id.as_str()))
+            {
+                Some(e)
+            } else {
+                None
+            }
+        }) {
+            if let Ok(Some(old_id)) = crate::local_identity::registered_note_id(ws_dir, rel_path) {
+                if old_id != remote_match.lyra_id {
+                    let _ = crate::local_identity::retire_deleted_note_if_id(ws_dir, rel_path, &old_id);
+                }
+            }
+            crate::local_identity::register_restored_note_id(ws_dir, rel_path, &remote_match.lyra_id)?;
+            let remote_parent = remote_match
+                .meta
+                .parents
+                .as_ref()
+                .and_then(|p| p.first())
+                .cloned()
+                .unwrap_or_else(|| target_parent_drive_id.clone());
+            manifest.files.insert(
+                remote_match.lyra_id.clone(),
+                FileManifestEntry {
+                    lyra_id: remote_match.lyra_id.clone(),
+                    drive_id: remote_match.meta.id.clone(),
+                    parent_drive_id: remote_parent,
+                    rel_path: rel_path.clone(),
+                    synced_sha256: note.sha256.clone(),
+                    synced_md5: note.md5.clone(),
+                    synced_local_size: note.size,
+                    synced_local_mtime: note.mtime_ms,
+                    synced_remote_mtime: remote_match.meta.modified_time.clone().unwrap_or_default(),
+                    sync_state: SyncItemState::Synced,
+                },
+            );
+        } else {
             new_notes.push((
                 rel_path.clone(),
                 note_id.clone(),

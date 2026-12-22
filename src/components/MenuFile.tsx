@@ -6,7 +6,6 @@ import useFile from "../hooks/useFile.ts";
 import usePreferences from "../hooks/usePreferences.ts";
 import { setArchiveState } from "../utils/archiveState.ts";
 import { useSyncStore } from "../store/syncStore.ts";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import { fileStore } from "../store/fileStore.ts";
 import { useTranslation } from "../i18n/index.ts";
 import { notification } from "../utils/helpers.ts";
@@ -19,7 +18,7 @@ import ContextMenu, { MenuItem, MenuSeparator } from "./ContextMenu.tsx";
 import { logger } from "../utils/logger.ts";
 import { displayNoteLabel, displayNoteName, editableNoteBaseName, exportPdfBaseName } from "../utils/visibleNames.ts";
 import { resolveRenamedNotePhysicalPath, validateVisibleEntryName } from "../utils/visibleNameOps.ts";
-import { getFileBaseName, isMarkdownFile } from "../utils/noteName.ts";
+import { getFileBaseName, isExternalNoteRef, isMarkdownFile } from "../utils/noteName.ts";
 import { exportMarkdownToPdf } from "../utils/markdownPdf.ts";
 
 function MenuFile({ fileName }: Props): Component {
@@ -28,7 +27,7 @@ function MenuFile({ fileName }: Props): Component {
       useShallow(state => ({ files: state.files, editedFile: state.editedFile }))
     ),
     files: string[] = filesArr,
-    { renameFile, readFile } = useFile(),
+    { renameFile, readFile, deleteFile } = useFile(),
     { myFontValue, myFontSize, mySpacing } = usePreferences(),
     [isInfoOpen, setIsInfoOpen] = useState<boolean>(false),
     [isMoveOpen, setIsMoveOpen] = useState<boolean>(false),
@@ -162,6 +161,27 @@ function MenuFile({ fileName }: Props): Component {
       .catch(() => notification("error", t("explorer.cannotRenameFile", { name: displayNoteLabel(fileName) })));
   }
 
+  const isExternal = isExternalNoteRef(fileName);
+  const externalArchiveOverride: { label?: string } = isExternal ? { label: "Quitar de Lyra" } : {};
+
+  async function handleUnlinkConfirm(): Promise<void> {
+    if (archivingRef.current) return;
+    archivingRef.current = true;
+    setIsArchiving(true);
+    try {
+      await deleteFile(fileName);
+      if (mountedRef.current) setIsTrashOpen(false);
+      editedFile();
+    } catch (err) {
+      logger.error("Error unlinking external note:", err);
+      if (mountedRef.current) setIsTrashOpen(false);
+      notification("error", String(err));
+    } finally {
+      archivingRef.current = false;
+      if (mountedRef.current) setIsArchiving(false);
+    }
+  }
+
   async function handleTrashConfirm(): Promise<void> {
     if (archivingRef.current) return;
     archivingRef.current = true;
@@ -176,7 +196,7 @@ function MenuFile({ fileName }: Props): Component {
         return;
       }
       if (mountedRef.current) setIsTrashOpen(false);
-      if (GDRIVE_REMOTE_SYNC_ENABLED && useSyncStore.getState().isConnected && navigator.onLine) {
+      if (useSyncStore.getState().isConnected && navigator.onLine) {
         void useSyncStore.getState().syncNow(true, true);
       }
 
@@ -203,21 +223,25 @@ function MenuFile({ fileName }: Props): Component {
           onSelect={() => setIsInfoOpen(true)}
         />
 
-        <MenuSeparator />
+        {!isExternal && (
+          <>
+            <MenuSeparator />
 
-        <MenuItem
-          icon={EditIcon}
-          label={t("common.rename")}
-          onSelect={() => setIsEditOpen(true)}
-        />
+            <MenuItem
+              icon={EditIcon}
+              label={t("common.rename")}
+              onSelect={() => setIsEditOpen(true)}
+            />
 
-        <MenuSeparator />
+            <MenuSeparator />
 
-        <MenuItem
-          icon={MoveIcon}
-          label={t("common.moveTo")}
-          onSelect={() => setIsMoveOpen(true)}
-        />
+            <MenuItem
+              icon={MoveIcon}
+              label={t("common.moveTo")}
+              onSelect={() => setIsMoveOpen(true)}
+            />
+          </>
+        )}
 
         <MenuSeparator />
 
@@ -232,6 +256,7 @@ function MenuFile({ fileName }: Props): Component {
         <MenuItem
           icon={TrashIcon}
           label={t("common.archive")}
+          {...externalArchiveOverride}
           tone="danger"
           onSelect={() => setIsTrashOpen(true)}
         />
@@ -263,8 +288,8 @@ function MenuFile({ fileName }: Props): Component {
       <Modal
         isOpen={isTrashOpen}
         onClose={() => { if (!isArchiving) setIsTrashOpen(false); }}
-        onConfirm={handleTrashConfirm}
-        title={t("explorer.archiveFileQuestion")}
+        onConfirm={isExternal ? handleUnlinkConfirm : handleTrashConfirm}
+        title={isExternal ? "¿Quitar este archivo externo de Lyra? El archivo original en disco no se eliminará." : t("explorer.archiveFileQuestion")}
         description={`"${displayNoteName(fileName)}"`}
         confirmText={t("common.confirm")}
         cancelText={t("common.cancel")}

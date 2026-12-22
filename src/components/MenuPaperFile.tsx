@@ -8,7 +8,6 @@ import { navigation, notification } from "../utils/helpers.ts";
 import { isWelcomeFileName, setWelcomeManuallyRestored } from "../utils/welcome.ts";
 import { setArchiveState, refreshArchiveState } from "../utils/archiveState.ts";
 import { useSyncStore } from "../store/syncStore.ts";
-import { GDRIVE_REMOTE_SYNC_ENABLED } from "../utils/gdriveRemote.ts";
 import type { Component } from "../utils/types.ts";
 import { useShallow } from "zustand/react/shallow";
 import Modal from "./Modal.tsx";
@@ -59,7 +58,7 @@ function MenuPaperFile({ fileName }: Props): Component {
         throw new Error("The note remains archived after a concurrent change");
       }
       if (mountedRef.current) setIsRestoreOpen(false);
-      if (GDRIVE_REMOTE_SYNC_ENABLED && useSyncStore.getState().isConnected && navigator.onLine) {
+      if (useSyncStore.getState().isConnected && navigator.onLine) {
         void useSyncStore.getState().syncNow(true, true);
       }
 
