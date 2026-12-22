@@ -57,7 +57,7 @@ jobs:
           - platform: 'windows-latest'
             args: ''
           - platform: 'macos-latest'
-            args: '--target universal-apple-darwin'
+            args: ''
 
     runs-on: ${{ matrix.platform }}
     env:
@@ -82,7 +82,6 @@ jobs:
         uses: dtolnay/rust-toolchain@1.95.0
         with:
           components: clippy
-          targets: ${{ matrix.platform == 'macos-latest' && 'x86_64-apple-darwin,aarch64-apple-darwin' || '' }}
 
       - name: Rust cache
         uses: Swatinem/rust-cache@v2
@@ -227,7 +226,7 @@ jobs:
 
             ### Instaladores por plataforma:
             - **Windows**: `.msi` (instalador Windows) / `.exe`
-            - **macOS**: `.dmg` (Universal Apple Silicon + Intel) / `.app`
+            - **macOS**: `.dmg` (Apple Silicon) / `.app`
             - **Linux**: `.AppImage`, `.deb`, `.rpm`
           releaseDraft: true
           prerelease: false
