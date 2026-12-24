@@ -19,7 +19,7 @@ export interface EditorSyncCoordinatorOptions {
   ) => void;
   onSaveError?: (fileName: string, content: string, error: unknown) => void;
   onContentReloaded?: (newContent: string) => void;
-  onConflictCreated?: (conflictFileName: string, userEdits: string) => void;
+  onConflictCreated?: (conflictFileName: string, userEdits: string, source?: "drive" | "external") => void;
   onRemoteDeleted?: (fileName: string, wasDirty: boolean) => void;
   onExternalDeleted?: (fileName: string, wasDirty: boolean) => void;
   scheduleCloudSync?: () => void;
@@ -415,7 +415,7 @@ export class EditorSyncCoordinator {
         const writeConflict = this.options.createConflictFile ?? this.options.saveFileContent;
         await writeConflict(conflictName, dirtySnapshot);
         if (this.options.onConflictCreated) {
-          this.options.onConflictCreated(conflictName, dirtySnapshot);
+          this.options.onConflictCreated(conflictName, dirtySnapshot, "drive");
         }
         if (this.editRevision !== snapshotRevision) {
           return;
@@ -533,7 +533,7 @@ export class EditorSyncCoordinator {
         const writeConflict = this.options.createConflictFile ?? this.options.saveFileContent;
 
         await writeConflict(conflictName, dirtySnapshot);
-        this.options.onConflictCreated?.(conflictName, dirtySnapshot);
+        this.options.onConflictCreated?.(conflictName, dirtySnapshot, "external");
 
         if (this.editRevision !== snapshotRevision || this.fileName !== currentFile) {
           return;

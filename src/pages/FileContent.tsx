@@ -41,7 +41,7 @@ import {
   subscribeUpdateInstall,
 } from "../utils/editorPersistence.ts";
 import { logger } from "../utils/logger.ts";
-import { canAttachDraft, getOpenedNoteIdentity, takeDraftIdentityConflict } from "../utils/noteIdentity.ts";
+import { canAttachDraft, getOpenedNoteIdentity, getOpenedNotePhysicalHash, takeDraftIdentityConflict } from "../utils/noteIdentity.ts";
 import {
   getNoteEOL,
   normalizeToLF,
@@ -57,6 +57,7 @@ interface DraftPayload {
   content: string;
   updatedAt: number;
   logicalIdentity?: string;
+  baseHash?: string;
   eolMetadata?: EOLMetadata;
 }
 
@@ -142,20 +143,14 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
   const updateInstallInProgress = useSyncExternalStore(subscribeUpdateInstall, getUpdateInstallInProgress);
   const { goTo } = navigation(),
     { saveFileContent, getFileMtime, readFile, fileExists, createFile } = useFile(),
-    diskContent = selectedFile.content ?? "",
-    initialDraft = readDraft(selectedFile.name),
-    hasRealDraft = Boolean(
-      initialDraft &&
-      normalizeText(initialDraft.content) !== normalizeText(diskContent)
-    ),
-    rawInitial = hasRealDraft && initialDraft ? initialDraft.content : diskContent,
+    initialDiskContentRef = useRef<string>(selectedFile.content ?? ""),
+    diskContent = initialDiskContentRef.current,
     isWelcomeLegacy =
       isWelcomeFileName(selectedFile.name) &&
-      rawInitial.includes("<p>"),
-    initialStartingContent = isWelcomeLegacy ? INTRO_ES : rawInitial,
-    logicalStartingContent = normalizeToLF(initialStartingContent).text,
-    logicalDiskContent = normalizeToLF(diskContent).text,
-    [content, setContent] = useState<string>(logicalStartingContent),
+      diskContent.includes("<p>"),
+    initialStartingContent = isWelcomeLegacy ? INTRO_ES : diskContent,
+    logicalDiskContent = normalizeToLF(initialStartingContent).text,
+    [content, setContent] = useState<string>(logicalDiskContent),
     [draftRescueBlocked, setDraftRescueBlocked] = useState(false),
     loadedFileNameRef = useRef<string>(""),
     mountedRef = useRef(false),
@@ -191,6 +186,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         saveLastModified(name, prev, current);
         clearDetachedSaveFailure(name);
         markDraftSaved(name, current, savedRevision);
+        fileStore.getState().syncSelectedFileContent(name, current);
       },
       onSaveError: (name, _content, error) => {
         const msg = String(error);
@@ -201,13 +197,19 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         reportSaveFailure(name, error);
       },
       onContentReloaded: (newContent) => {
-        if (mountedRef.current) setContent(normalizeToLF(newContent).text);
+        const normalized = normalizeToLF(newContent).text;
+        if (mountedRef.current) setContent(normalized);
+        fileStore.getState().syncSelectedFileContent(selectedFile.name, normalized);
       },
-      onConflictCreated: (conflictName) => {
+      onConflictCreated: (conflictName, _userEdits, source) => {
         fileStore.getState().editedFile();
+        const i18nKey =
+          source === "external"
+            ? "editor.updatedExternallyConflict"
+            : "editor.updatedFromDriveConflict";
         notification(
           "error",
-          t("editor.updatedFromDriveConflict", {
+          t(i18nKey, {
             name: displayNoteLabel(selectedFile.name),
             conflictName: displayNoteLabel(conflictName),
           }),
@@ -233,9 +235,6 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         }
       },
     });
-    if (hasRealDraft) {
-      coordinatorRef.current.handleUserContentChange(logicalStartingContent);
-    }
   }
 
   useEffect(() => {
@@ -255,6 +254,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         saveLastModified(name, prev, current);
         clearDetachedSaveFailure(name);
         markDraftSaved(name, current, savedRevision);
+        fileStore.getState().syncSelectedFileContent(name, current);
       },
       onSaveError: (name, _content, error) => {
         const msg = String(error);
@@ -265,13 +265,19 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         reportSaveFailure(name, error);
       },
       onContentReloaded: (newContent) => {
-        if (mountedRef.current) setContent(normalizeToLF(newContent).text);
+        const normalized = normalizeToLF(newContent).text;
+        if (mountedRef.current) setContent(normalized);
+        fileStore.getState().syncSelectedFileContent(selectedFile.name, normalized);
       },
-      onConflictCreated: (conflictName) => {
+      onConflictCreated: (conflictName, _userEdits, source) => {
         fileStore.getState().editedFile();
+        const i18nKey =
+          source === "external"
+            ? "editor.updatedExternallyConflict"
+            : "editor.updatedFromDriveConflict";
         notification(
           "error",
-          t("editor.updatedFromDriveConflict", {
+          t(i18nKey, {
             name: displayNoteLabel(selectedFile.name),
             conflictName: displayNoteLabel(conflictName),
           }),
@@ -323,12 +329,6 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
   }, [selectedFile.name]);
 
   useEffect(() => {
-    if (initialDraft && !hasRealDraft && selectedFile.name) {
-      clearDraft(selectedFile.name);
-    }
-  }, [initialDraft, hasRealDraft, selectedFile.name]);
-
-  useEffect(() => {
     if (!selectedFile.name) {
       goTo(PAGES.list);
     }
@@ -344,16 +344,20 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
 
   useEffect(() => {
     const flushOnLifecycleChange = (event?: BeforeUnloadEvent): void => {
-      if (coordinatorRef.current) {
-        const name = coordinatorRef.current.getFileName();
-        // Solo LS síncrono en beforeunload (no garantiza writes asíncronos).
-        const latest = coordinatorRef.current.getLatestContent();
-        const ok = flushDraftSync(name, latest);
-        void coordinatorRef.current.flushAutosave();
-        if (!ok && event) {
-          // Preguntar al usuario: el respaldo aún no está confirmado.
-          event.preventDefault();
-        }
+      const coordinator = coordinatorRef.current;
+      if (!coordinator) return;
+      const name = coordinator.getFileName();
+      if (!coordinator.getIsDirty()) {
+        clearDraft(name);
+        return;
+      }
+      // Solo LS síncrono en beforeunload (no garantiza writes asíncronos).
+      const latest = coordinator.getLatestContent();
+      const ok = flushDraftSync(name, latest);
+      void coordinator.flushAutosave();
+      if (!ok && event) {
+        // Preguntar al usuario: el respaldo aún no está confirmado.
+        event.preventDefault();
       }
     };
     const flushOnPagehide = (): void => flushOnLifecycleChange();
@@ -397,7 +401,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
 
     let isCancelled = false;
     setDraftRescueBlocked(false);
-    const currentDiskContent: string = selectedFile.content ?? "";
+    const currentDiskContent: string = initialDiskContentRef.current;
     const draft: DraftPayload | null = readDraft(selectedFile.name);
 
     const initContent = async () => {
@@ -473,6 +477,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
         diskContent: currentDiskContent,
         draft,
         diskDraft,
+        diskPhysicalHash: getOpenedNotePhysicalHash(selectedFile.name) ?? "",
         diskMtime,
         saveFile: async (name, newContent) => {
           await createFile(name, newContent);
@@ -517,7 +522,7 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       isCancelled = true;
       loadedFileNameRef.current = "";
     };
-  }, [selectedFile.name, selectedFile.content, createFile, getFileMtime, readFile, fileExists]);
+  }, [selectedFile.name, createFile, getFileMtime, readFile, fileExists]);
 
   // GD-007 + Watcher local: Prevención de carreras entre autosave, desmontaje, sincronización remota y cambios externos en disco
   useEffect(() => {
@@ -571,11 +576,18 @@ function FileContentSession({ selectedFile }: { selectedFile: File }): Component
       if (!isMounted || !coordinatorRef.current) return;
       void coordinatorRef.current.handleExternalFileChange();
     };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        onFocus();
+      }
+    };
     window.addEventListener("focus", onFocus);
+    document.addEventListener("visibilitychange", onVisibilityChange);
 
     return () => {
       isMounted = false;
       window.removeEventListener("focus", onFocus);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
       if (unlistenFinished) {
         unlistenFinished();
       }

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use tauri::Manager;
 
+mod cleanup;
 mod default_app;
 mod drafts;
 mod external_links;
@@ -1849,6 +1850,14 @@ async fn check_and_drain_recovered_notes(app: tauri::AppHandle) -> Result<Vec<St
 }
 
 fn main() {
+    if cleanup::has_cleanup_user_data_arg(std::env::args()) {
+        if let Err(err) = cleanup::run_cleanup_user_data() {
+            eprintln!("[cleanup] {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+
     #[cfg(target_os = "linux")]
     {
         // Evita fallos/stuttering del compositor DMA-BUF de WebKitGTK (AppImage, Wayland/NVIDIA).
@@ -1892,14 +1901,6 @@ fn main() {
                     }
                 }
             }
-        }
-
-        // En Wayland/WebKitGTK, el renderizador DMA-BUF provoca que al redimensionar,
-        // arrastrar o poner la ventana en pantalla completa, el compositor estire el buffer
-        // antiguo durante unos milisegundos produciendo parpadeo y contenido deformado.
-        // Desactivar el renderizador DMA-BUF fuerza el uso del buffer sincronizado de GTK.
-        if std::env::var("WEBKIT_DISABLE_DMABUF_RENDERER").is_err() {
-            std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
         }
     }
 
@@ -1976,6 +1977,9 @@ fn main() {
                 .build(),
         )
         .setup(|app| {
+            #[cfg(all(target_os = "linux", not(debug_assertions)))]
+            let _ = default_app::cleanup_stale_debug_desktop_file();
+
             #[cfg(debug_assertions)]
             eprintln!(
                 "[Lyra Backend] Iniciando v{} (compilado: {})",
@@ -2165,6 +2169,7 @@ fn main() {
             open_github_release,
             open_default_apps_settings,
             get_default_app_status,
+            cleanup::reset_os_integration_cmd,
             get_platform_os,
             show_main_window,
             open_main_from_quick_note,

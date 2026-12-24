@@ -586,6 +586,9 @@ fn format_quick_note_exec(exe_path: &Path) -> String {
 
 #[cfg(target_os = "linux")]
 fn ensure_portal_desktop_file(identifier: &str) {
+    if cfg!(debug_assertions) {
+        return;
+    }
     let Ok(exe_path) = std::env::current_exe() else {
         return;
     };

@@ -1,5 +1,6 @@
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
@@ -26,6 +27,8 @@ pub struct TtsModelSpec {
     pub config_url: &'static str,
     pub model_file: &'static str,
     pub config_file: &'static str,
+    pub model_sha256: &'static str,
+    pub config_sha256: &'static str,
     pub approx_download_size: u64,
     pub speaker_id: Option<i64>,
 }
@@ -40,6 +43,8 @@ pub const TTS_MODEL_SPECS: [TtsModelSpec; 4] = [
         config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/es/es_ES/sharvard/medium/es_ES-sharvard-medium.onnx.json",
         model_file: "es_ES-sharvard-medium.onnx",
         config_file: "es_ES-sharvard-medium.onnx.json",
+        model_sha256: "40febfb1679c69a4505ff311dc136e121e3419a13a290ef264fdf43ddedd0fb1",
+        config_sha256: "7438c9b699c72b0c3388dae1b68d3f364dc66a2150fe554a1c11f03372957b2c",
         approx_download_size: 76_733_615,
         speaker_id: Some(0),
     },
@@ -52,6 +57,8 @@ pub const TTS_MODEL_SPECS: [TtsModelSpec; 4] = [
         config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/es/es_MX/claude/high/es_MX-claude-high.onnx.json",
         model_file: "es_MX-claude-high.onnx",
         config_file: "es_MX-claude-high.onnx.json",
+        model_sha256: "3ef40a71ea63852cd8ab7e6fa7d2ecdcfa67a0b47c9c48e3f10e02ee02083ea0",
+        config_sha256: "1afc81f703c0e4cb3b4d7c0dca096b8b54a98806807f0170cf5eb5557723c12d",
         approx_download_size: 63_122_309,
         speaker_id: None,
     },
@@ -64,6 +71,8 @@ pub const TTS_MODEL_SPECS: [TtsModelSpec; 4] = [
         config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/ryan/medium/en_US-ryan-medium.onnx.json",
         model_file: "en_US-ryan-medium.onnx",
         config_file: "en_US-ryan-medium.onnx.json",
+        model_sha256: "abf4c274862564ed647ba0d2c47f8ee7c9b717d27bdad9219100eb310db4047a",
+        config_sha256: "44034c056cb15681b2ad494307c7f3f2e4499d1253c700c711fa0a4607ffe78d",
         approx_download_size: 63_201_294,
         speaker_id: None,
     },
@@ -76,6 +85,8 @@ pub const TTS_MODEL_SPECS: [TtsModelSpec; 4] = [
         config_url: "https://huggingface.co/rhasspy/piper-voices/resolve/v1.0.0/en/en_US/lessac/medium/en_US-lessac-medium.onnx.json",
         model_file: "en_US-lessac-medium.onnx",
         config_file: "en_US-lessac-medium.onnx.json",
+        model_sha256: "5efe09e69902187827af646e1a6e9d269dee769f9877d17b16b1b46eeaaf019f",
+        config_sha256: "efe19c417bed055f2d69908248c6ba650fa135bc868b0e6abb3da181dab690a0",
         approx_download_size: 63_201_294,
         speaker_id: None,
     },
@@ -279,6 +290,19 @@ pub fn tts_get_models_status(
     Ok(statuses)
 }
 
+fn sha256_hex_lower(bytes: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+fn verify_sha256_digest(actual: &str, expected: &str, label: &str) -> Result<(), String> {
+    if actual != expected {
+        return Err(format!(
+            "SHA-256 verification failed for {label} (expected {expected}, got {actual})"
+        ));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub async fn tts_download_model(
     app: AppHandle,
@@ -286,8 +310,10 @@ pub async fn tts_download_model(
     id: String,
 ) -> Result<bool, String> {
     let spec = find_model_spec(&id).ok_or_else(|| format!("Unknown TTS model id: {id}"))?;
+    #[cfg(debug_assertions)]
     eprintln!("[tts-download] start id={}", spec.id);
     let Some(cancel_flag) = state.downloads.try_start(spec.id) else {
+        #[cfg(debug_assertions)]
         eprintln!("[tts-download] already in progress id={}", spec.id);
         return Err("Download already in progress".to_string());
     };
@@ -311,8 +337,10 @@ pub async fn tts_download_model(
     sweep_orphan_temp_entries(&root);
 
     let final_dir = model_dir_for_spec(&root, spec);
+    #[cfg(debug_assertions)]
     eprintln!("[tts-download] root={} final_dir={}", root.display(), final_dir.display());
     if is_model_installed(&final_dir, spec) {
+        #[cfg(debug_assertions)]
         eprintln!("[tts-download] already installed id={}", spec.id);
         return Ok(true);
     }
@@ -335,16 +363,19 @@ pub async fn tts_download_model(
         .build()
         .map_err(|e| format!("HTTP client error: {e}"))?;
 
-    // 1. Descargar archivo de configuración .onnx.json
+    // 1. Descargar y verificar archivo de configuración .onnx.json
+    #[cfg(debug_assertions)]
     eprintln!("[tts-download] fetching config {}", spec.config_url);
     let cfg_res = client
         .get(spec.config_url)
         .send()
         .await
         .map_err(|e| {
+            #[cfg(debug_assertions)]
             eprintln!("[tts-download] config request failed: {e}");
             format!("Config download failed: {e}")
         })?;
+    #[cfg(debug_assertions)]
     eprintln!("[tts-download] config status={}", cfg_res.status());
     if !cfg_res.status().is_success() {
         cleanup();
@@ -358,6 +389,11 @@ pub async fn tts_download_model(
         cleanup();
         return Err("Config file too large".to_string());
     }
+    let cfg_digest = sha256_hex_lower(&cfg_bytes);
+    if let Err(err) = verify_sha256_digest(&cfg_digest, spec.config_sha256, spec.config_file) {
+        cleanup();
+        return Err(err);
+    }
     fs::write(staging_dir.join(spec.config_file), &cfg_bytes)
         .map_err(|e| format!("Failed writing config file: {e}"))?;
 
@@ -366,17 +402,20 @@ pub async fn tts_download_model(
         return Ok(false);
     }
 
-    // 2. Descargar modelo .onnx en streaming con límite y progreso
+    // 2. Descargar modelo .onnx en streaming con límite, progreso y SHA-256
+    #[cfg(debug_assertions)]
     eprintln!("[tts-download] fetching model {}", spec.model_url);
     let response = client
         .get(spec.model_url)
         .send()
         .await
         .map_err(|e| {
+            #[cfg(debug_assertions)]
             eprintln!("[tts-download] model request failed: {e}");
             format!("Download request failed: {e}")
         })?;
 
+    #[cfg(debug_assertions)]
     eprintln!("[tts-download] model status={} content_length={:?}", response.status(), response.content_length());
     if !response.status().is_success() {
         cleanup();
@@ -395,6 +434,7 @@ pub async fn tts_download_model(
     let mut out_file = File::create(staging_dir.join(spec.model_file))
         .map_err(|e| format!("Failed to create model file: {e}"))?;
     let mut stream = response.bytes_stream();
+    let mut hasher = Sha256::new();
     let mut downloaded: u64 = 0;
     let mut last_emit_at = Instant::now();
     let mut last_emit_bytes: u64 = 0;
@@ -429,6 +469,7 @@ pub async fn tts_download_model(
             cleanup();
             return Err(format!("Failed writing model file: {e}"));
         }
+        hasher.update(&chunk);
 
         if downloaded.saturating_sub(last_emit_bytes) >= PROGRESS_EMIT_BYTE_STEP
             || last_emit_at.elapsed() >= PROGRESS_EMIT_INTERVAL
@@ -448,6 +489,7 @@ pub async fn tts_download_model(
 
     let cancelled = cancel_flag.load(Ordering::SeqCst);
     let installed_in_staging = is_model_installed(&staging_dir, spec);
+    #[cfg(debug_assertions)]
     eprintln!(
         "[tts-download] stream done id={} downloaded={} cancelled={} installed_in_staging={}",
         spec.id, downloaded, cancelled, installed_in_staging
@@ -455,6 +497,12 @@ pub async fn tts_download_model(
     if cancelled || !installed_in_staging {
         cleanup();
         return Ok(false);
+    }
+
+    let model_digest = format!("{:x}", hasher.finalize());
+    if let Err(err) = verify_sha256_digest(&model_digest, spec.model_sha256, spec.model_file) {
+        cleanup();
+        return Err(err);
     }
 
     if final_dir.exists() {
@@ -554,5 +602,16 @@ mod tests {
         assert!(installed.exists());
         assert!(!staging.exists());
         assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn model_specs_have_valid_sha256_and_verification_rejects_mismatch() {
+        let is_hex64 = |s: &str| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase());
+        for spec in &TTS_MODEL_SPECS {
+            assert!(is_hex64(spec.model_sha256), "invalid model sha256 for {}", spec.id);
+            assert!(is_hex64(spec.config_sha256), "invalid config sha256 for {}", spec.id);
+        }
+        assert!(verify_sha256_digest("abc", "abc", "test.onnx").is_ok());
+        assert!(verify_sha256_digest("abc", "def", "test.onnx").is_err());
     }
 }

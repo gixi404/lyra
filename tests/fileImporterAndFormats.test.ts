@@ -445,7 +445,7 @@ test("11. handleExternalFileImport con archivo interno: se abre directamente sin
   assert.equal(toasts.some(t => t.msg.includes("se importó")), false);
 });
 
-test("12. handleExternalFileImport con archivo ya abierto: reutiliza la nota activa sin duplicar ni recargar", async () => {
+test("12. handleExternalFileImport con archivo ya seleccionado pero editor desmontado: recarga desde disco", async () => {
   setupMockEnvironment();
   useToastStore.getState().clearToasts();
 
@@ -468,7 +468,9 @@ test("12. handleExternalFileImport con archivo ya abierto: reutiliza la nota act
         errors: [],
       };
     }
-    if (cmd === "open_note_identity") return { identity: "test-id", content: "contenido" };
+    if (cmd === "open_note_identity") {
+      return { identity: "test-id", content: "contenido fresco en disco", physicalHash: "hash-fresco" };
+    }
     if (cmd.startsWith("plugin:path|")) return "lyra/nota.txt";
     return null;
   };
@@ -476,17 +478,17 @@ test("12. handleExternalFileImport con archivo ya abierto: reutiliza la nota act
     invoke: mockInvoke,
   };
 
-  // Simular nota activa en el editor
-  fileStore.getState().setSelectedFile({ name: "activa.txt", content: "Contenido modificado en memoria" });
+  // Simular nota previamente seleccionada en fileStore sin editor montado (usuario en la lista)
+  fileStore.getState().setSelectedFile({ name: "activa.txt", content: "Contenido obsoleto en caché" });
   const generationBefore = fileStore.getState().selectionGeneration;
 
   const ok = await handleExternalFileImport(["/home/user/Documents/lyra/activa.txt"]);
   assert.equal(ok, true);
 
-  // No debe re-ejecutar setSelectedFile (la generación no cambia)
-  assert.equal(fileStore.getState().selectionGeneration, generationBefore);
+  // Al no haber editor montado, debe releer desde disco y actualizar selectedFile
+  assert.equal(fileStore.getState().selectionGeneration, generationBefore + 1);
   assert.equal(fileStore.getState().selectedFile.name, "activa.txt");
-  assert.equal(fileStore.getState().selectedFile.content, "Contenido modificado en memoria");
+  assert.equal(fileStore.getState().selectedFile.content, "contenido fresco en disco");
   assert.equal(navigatedTo, "/file");
 });
 

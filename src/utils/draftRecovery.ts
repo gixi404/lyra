@@ -1,10 +1,12 @@
 import { normalizeText } from "./editorSyncCoordinator.ts";
 import { contentHash, draftIdFor, type DraftDiskPayload } from "./draftStore.ts";
+import { getFileBaseName, isExternalNoteRef } from "./noteName.ts";
 import type { EOLMetadata } from "./eol.ts";
 
 export interface DraftPayload {
   content: string;
   updatedAt: number;
+  baseHash?: string;
   eolMetadata?: EOLMetadata;
 }
 
@@ -28,10 +30,13 @@ export function generateDraftRecoveryFileName(
   dateTag?: string,
   counter?: number
 ): string {
+  const targetName = isExternalNoteRef(originalFileName)
+    ? getFileBaseName(originalFileName)
+    : originalFileName;
   const tag = dateTag ?? new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-  const dotIdx = originalFileName.lastIndexOf(".");
-  const stem = dotIdx !== -1 ? originalFileName.slice(0, dotIdx) : originalFileName;
-  const ext = dotIdx !== -1 ? originalFileName.slice(dotIdx) : ".txt";
+  const dotIdx = targetName.lastIndexOf(".");
+  const stem = dotIdx !== -1 ? targetName.slice(0, dotIdx) : targetName;
+  const ext = dotIdx !== -1 ? targetName.slice(dotIdx) : ".txt";
   const suffix = counter && counter > 0 ? ` (${counter})` : "";
   return `${stem} (borrador recuperado ${tag})${suffix}${ext}`;
 }
@@ -115,6 +120,9 @@ export interface ReconcileDraftParams {
   /** Respaldo en .drafts/ (con revisión y baseHash). Si existe, tiene autoridad
    *  sobre heurísticas de updatedAt del borrador legacy en localStorage. */
   diskDraft?: DraftDiskPayload | null;
+  /** Hash SHA-256 físico actual del archivo en disco (obtenido en open_note_identity).
+   *  Si está presente, un borrador de localStorage solo se aplica si su baseHash coincide exactamente. */
+  diskPhysicalHash?: string;
   diskMtime: number | null;
   saveFile: (name: string, content: string) => Promise<void>;
   readFile: (name: string) => Promise<string>;
@@ -143,6 +151,7 @@ export async function reconcileDraftState(params: ReconcileDraftParams): Promise
     diskContent,
     draft,
     diskDraft,
+    diskPhysicalHash,
     diskMtime,
     saveFile,
     readFile,
@@ -154,21 +163,72 @@ export async function reconcileDraftState(params: ReconcileDraftParams): Promise
   } = params;
 
   if (diskDraft && draft && !isContentEquivalent(diskDraft.content, draft.content)) {
-    // Neither storage's revision is comparable with the other's. Rescue the
-    // other candidate before selecting the one with the later write time.
-    const preferLocal = draft.updatedAt >= diskDraft.updatedAt;
+    const isLegacyDiskDraft = diskDraft.eolMetadata === undefined;
+    const diskDraftBaseMatches =
+      diskDraft.baseHash === contentHash(diskContent) ||
+      (isLegacyDiskDraft && diskDraft.baseHash === draftIdFor(diskContent));
+    const localDraftBaseMatches =
+      diskPhysicalHash !== undefined
+        ? Boolean(draft.baseHash && diskPhysicalHash.length > 0 && draft.baseHash === diskPhysicalHash)
+        : !(diskMtime !== null && diskMtime > draft.updatedAt + 1000);
+
+    // Si ninguno coincide con la base actual en disco (ambos obsoletos o sin base verificable),
+    // rescatar ambos candidatos distintos del disco y cargar diskContent.
+    if (!diskDraftBaseMatches && !localDraftBaseMatches) {
+      const candidates = draft.updatedAt >= diskDraft.updatedAt ? [diskDraft, draft] : [draft, diskDraft];
+      let lastRescueName: string | undefined;
+      try {
+        for (const candidate of candidates) {
+          if (isContentEquivalent(candidate.content, diskContent)) continue;
+          const rescueName = await writeUniqueRecoveryFile(fileName, candidate.content, saveFile, fileExists, dateTag);
+          if (!isContentEquivalent(await readFile(rescueName), candidate.content)) {
+            throw new Error(`Recovery copy could not be verified: ${rescueName}`);
+          }
+          lastRescueName = rescueName;
+          onConflictCreated?.(rescueName);
+        }
+        clearDraft(fileName);
+        return {
+          action: "conflict_created",
+          contentToLoad: diskContent,
+          ...(lastRescueName ? { conflictFileName: lastRescueName } : {}),
+          draftCleared: true,
+        };
+      } catch (error) {
+        onConflictError?.(error);
+        return { action: "conflict_failed", contentToLoad: diskContent, draftCleared: false };
+      }
+    }
+
+    // Al menos uno coincide con la base actual: preferir el que coincide (y desempatar por updatedAt si ambos coinciden).
+    const preferLocal =
+      localDraftBaseMatches !== diskDraftBaseMatches
+        ? localDraftBaseMatches
+        : draft.updatedAt >= diskDraft.updatedAt;
     const selected = preferLocal ? draft : diskDraft;
     const other = preferLocal ? diskDraft : draft;
     try {
-      const rescueName = await writeUniqueRecoveryFile(fileName, other.content, saveFile, fileExists, dateTag);
-      if (!isContentEquivalent(await readFile(rescueName), other.content)) {
-        throw new Error(`Recovery copy could not be verified: ${rescueName}`);
+      let rescueName: string | undefined;
+      if (!isContentEquivalent(other.content, diskContent)) {
+        rescueName = await writeUniqueRecoveryFile(fileName, other.content, saveFile, fileExists, dateTag);
+        if (!isContentEquivalent(await readFile(rescueName), other.content)) {
+          throw new Error(`Recovery copy could not be verified: ${rescueName}`);
+        }
+        onConflictCreated?.(rescueName);
       }
-      onConflictCreated?.(rescueName);
-      return { action: "use_draft", contentToLoad: selected.content, conflictFileName: rescueName, draftCleared: false };
+      return {
+        action: "use_draft",
+        contentToLoad: selected.content,
+        ...(rescueName ? { conflictFileName: rescueName } : {}),
+        draftCleared: false,
+      };
     } catch (error) {
       onConflictError?.(error);
-      return { action: "conflict_failed", contentToLoad: selected.content, draftCleared: false };
+      return {
+        action: "conflict_failed",
+        contentToLoad: diskPhysicalHash !== undefined ? diskContent : selected.content,
+        draftCleared: false,
+      };
     }
   }
 
@@ -219,18 +279,34 @@ export async function reconcileDraftState(params: ReconcileDraftParams): Promise
       };
     }
   } else if (effectiveDraft) {
-    // Legacy sin respaldo en disco: heurística updatedAt (sin cambios).
-    // Si no se puede obtener diskMtime o el borrador es más reciente o concurrente
-    // (con 1s de margen de tolerancia), el borrador es más reciente.
-    const isDiskNewer = diskMtime !== null && diskMtime > effectiveDraft.updatedAt + 1000;
-    if (!isDiskNewer) {
-      return {
-        action: "use_draft",
-        contentToLoad: effectiveDraft.content,
-        draftCleared: false,
-      };
+    if (diskPhysicalHash !== undefined) {
+      // Verificación estricta por baseHash físico: solo auto-aplicar si el archivo en disco
+      // conserva exactamente la misma versión sobre la que se creó el borrador.
+      // Borradores con baseHash distinto o heredados sin baseHash NO sobrescriben el disco.
+      const baseMatches = Boolean(
+        effectiveDraft.baseHash &&
+        diskPhysicalHash.length > 0 &&
+        effectiveDraft.baseHash === diskPhysicalHash
+      );
+      if (baseMatches) {
+        return {
+          action: "use_draft",
+          contentToLoad: effectiveDraft.content,
+          draftCleared: false,
+        };
+      }
+      // De lo contrario (disco modificado o borrador legacy sin baseHash), rescatar por copia y cargar disco.
+    } else {
+      // Fallback sin diskPhysicalHash (entornos fuera de Tauri / pruebas sin hash físico).
+      const isDiskNewer = diskMtime !== null && diskMtime > effectiveDraft.updatedAt + 1000;
+      if (!isDiskNewer) {
+        return {
+          action: "use_draft",
+          contentToLoad: effectiveDraft.content,
+          draftCleared: false,
+        };
+      }
     }
-    // De lo contrario (disco posterior), caer al rescate por copia.
   }
 
   // 4. El disco es posterior y los contenidos difieren:
@@ -263,11 +339,13 @@ export async function reconcileDraftState(params: ReconcileDraftParams): Promise
       draftCleared: true,
     };
   } catch (error) {
-    // Si falla la escritura o verificación, el borrador PERMANECE intacto en localStorage
+    // Si falla la escritura o verificación, el borrador PERMANECE intacto en localStorage.
+    // Cuando hay verificación por diskPhysicalHash, el disco gana por defecto para evitar
+    // cualquier sobrescritura silenciosa del archivo modificado externamente.
     onConflictError?.(error);
     return {
       action: "conflict_failed",
-      contentToLoad: effectiveDraft.content,
+      contentToLoad: diskPhysicalHash !== undefined ? diskContent : effectiveDraft.content,
       draftCleared: false,
     };
   }

@@ -27,6 +27,7 @@ pub const VOICE_FINAL_EVENT: &str = "lyra://voice-final";
 pub const VOICE_STATE_EVENT: &str = "lyra://voice-state";
 
 const AUDIO_CHANNEL_CAPACITY: usize = 64;
+const START_READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Payload emitido en `lyra://voice-partial` y `lyra://voice-final`.
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -416,7 +417,8 @@ impl DictationManager {
                 )
             })?;
 
-        match ready_rx.recv() {
+        let stop_flag_timeout = Arc::clone(&stop_flag);
+        match ready_rx.recv_timeout(START_READY_TIMEOUT) {
             Ok(Ok(())) => {
                 if let Ok(mut guard) = self.active.lock() {
                     *guard = Some(ActiveSession {
@@ -438,7 +440,15 @@ impl DictationManager {
                 let _ = handle.join();
                 Err(err)
             }
-            Err(_) => {
+            Err(RecvTimeoutError::Timeout) => {
+                stop_flag_timeout.store(true, Ordering::SeqCst);
+                log::warn!("[Voice] El subsistema de audio no respondió en {START_READY_TIMEOUT:?} al iniciar el dictado.");
+                Err(DictationError::new(
+                    "audio_stream_error",
+                    "El subsistema de audio no respondió a tiempo al iniciar el dictado",
+                ))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
                 let _ = handle.join();
                 Err(DictationError::new(
                     "audio_stream_error",

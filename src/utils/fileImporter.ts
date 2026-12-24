@@ -5,7 +5,7 @@ import { useToastStore, type ToastAction, type ToastType } from "../store/toastS
 import { noteLabel } from "./noteName.ts";
 import { PAGES } from "./consts.ts";
 import { navigateTo } from "./navigation.ts";
-import { flushActiveEditors } from "./editorPersistence.ts";
+import { flushActiveEditors, reloadActiveEditorIfMounted } from "./editorPersistence.ts";
 import { logger } from "./logger.ts";
 import { t } from "../i18n/index.ts";
 import { rememberNoteIdentity } from "./noteIdentity.ts";
@@ -313,14 +313,20 @@ async function executeImportJob(job: PendingImportJob): Promise<ImportJobOutcome
   const isAlreadyOpen = currentSelected.name === firstItem.file_name;
 
   if (isAlreadyOpen) {
-    navigateTo(PAGES.file);
-    setTimeout(() => {
-      if (typeof document !== "undefined") {
-        const textarea = document.querySelector<HTMLTextAreaElement>(".editor-textarea");
-        textarea?.focus();
-      }
-    }, 50);
-    return finish();
+    const reloadedInPlace = await reloadActiveEditorIfMounted(firstItem.file_name);
+    if (reloadedInPlace) {
+      navigateTo(PAGES.file);
+      setTimeout(() => {
+        if (typeof document !== "undefined") {
+          const textarea = document.querySelector<HTMLTextAreaElement>(".editor-textarea");
+          textarea?.focus();
+        }
+      }, 50);
+      return finish();
+    }
+    // El archivo estaba seleccionado en fileStore pero el editor no está montado
+    // (p. ej. el usuario volvió a la lista o a Preferencias): continuar para leer
+    // desde disco y refrescar selectedFile + openedIdentities antes de navegar.
   }
 
   const savedSuccessfully = await flushActiveEditors();

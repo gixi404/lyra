@@ -8,7 +8,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 pub const WORKSPACE_FS_CHANGED_EVENT: &str = "lyra://workspace-fs-changed";
 
+#[cfg(target_os = "linux")]
 const DEBOUNCE_WINDOW: Duration = Duration::from_millis(120);
+#[cfg(target_os = "linux")]
 const MAX_BATCH_WAIT: Duration = Duration::from_millis(500);
 const SUPPRESS_HASH_TTL: Duration = Duration::from_secs(3);
 const SUPPRESS_PATH_TTL: Duration = Duration::from_millis(500);
@@ -89,9 +91,12 @@ fn should_suppress_event(ws_dir: &Path, lyra_root: Option<&Path>, rel_path: &str
             let target_path = if crate::external_links::is_external_ref(&key) {
                 lyra_root.and_then(|root| {
                     crate::external_links::get_all_external_watch_targets(root)
-                        .into_iter()
-                        .find(|(r, _)| r == &key)
-                        .map(|(_, p)| p)
+                        .and_then(|targets| {
+                            targets
+                                .into_iter()
+                                .find(|(r, _)| r == &key)
+                                .map(|(_, p)| p)
+                        })
                 })
             } else {
                 crate::gdrive::sync::resolve_safe_path(ws_dir, &key).ok()
@@ -202,7 +207,23 @@ mod platform {
             }
         }
 
-        fn sync_external_watches(&mut self, lyra_root: Option<&Path>) {
+        pub(super) fn sync_external_watches(&mut self, lyra_root: Option<&Path>) {
+            let Some(root) = lyra_root else {
+                let old_wds: Vec<i32> = self.ext_wd_to_targets.keys().copied().collect();
+                for wd in old_wds {
+                    if !self.wd_to_rel.contains_key(&wd) {
+                        unsafe {
+                            libc::inotify_rm_watch(self.fd.as_raw_fd(), wd);
+                        }
+                    }
+                }
+                self.ext_wd_to_targets.clear();
+                return;
+            };
+            let Some(targets) = crate::external_links::get_all_external_watch_targets(root) else {
+                // Contención en registry_lock(): conservar los watches externos actuales.
+                return;
+            };
             let old_wds: Vec<i32> = self.ext_wd_to_targets.keys().copied().collect();
             for wd in old_wds {
                 if !self.wd_to_rel.contains_key(&wd) {
@@ -213,12 +234,7 @@ mod platform {
             }
             self.ext_wd_to_targets.clear();
 
-            let Some(root) = lyra_root else {
-                return;
-            };
-            for (ref_name, canonical_path) in
-                crate::external_links::get_all_external_watch_targets(root)
-            {
+            for (ref_name, canonical_path) in targets {
                 let Some(parent) = canonical_path.parent() else {
                     continue;
                 };
@@ -239,7 +255,7 @@ mod platform {
             }
         }
 
-        fn clear_watches(&mut self) {
+        pub(super) fn clear_watches(&mut self) {
             let mut all_wds: BTreeSet<i32> = self.wd_to_rel.keys().copied().collect();
             all_wds.extend(self.ext_wd_to_targets.keys().copied());
             for wd in all_wds {
@@ -433,6 +449,8 @@ mod platform {
                         if ws_dir.is_dir() {
                             watcher.add_dir_recursive(ws_dir, "");
                         }
+                        watcher.sync_external_watches(lyra_root.as_deref());
+                        last_ext_sync = Instant::now();
                     }
                     if !pending_paths.is_empty() || full_rescan {
                         let payload = WorkspaceFsChangedPayload {
@@ -458,7 +476,11 @@ mod fallback {
 
     type Snapshot = HashMap<String, (u64, u128)>;
 
-    fn collect_snapshot(ws_dir: &Path) -> Snapshot {
+    pub(super) fn collect_snapshot(
+        ws_dir: &Path,
+        lyra_root: Option<&Path>,
+        prev_snap: Option<&Snapshot>,
+    ) -> Snapshot {
         let mut snap = Snapshot::new();
         let mut stack = vec![(ws_dir.to_path_buf(), String::new())];
         while let Some((dir, rel_prefix)) = stack.pop() {
@@ -495,11 +517,42 @@ mod fallback {
                 }
             }
         }
+        if let Some(root) = lyra_root {
+            match crate::external_links::get_all_external_watch_targets(root) {
+                Some(targets) => {
+                    for (ref_name, canonical_path) in targets {
+                        if let Ok(meta) = fs::metadata(&canonical_path) {
+                            if meta.is_file() {
+                                let mtime_ns = meta
+                                    .modified()
+                                    .ok()
+                                    .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                                    .map(|d| d.as_nanos())
+                                    .unwrap_or(0);
+                                snap.insert(ref_name, (meta.len(), mtime_ns));
+                            }
+                        }
+                    }
+                }
+                None => {
+                    // Contención al leer el registro externo: preservar las entradas previas
+                    // para no emitir eventos falsos de borrado/cambio.
+                    if let Some(prev) = prev_snap {
+                        for (key, sig) in prev {
+                            if crate::external_links::is_external_ref(key) {
+                                snap.insert(key.clone(), *sig);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         snap
     }
 
     #[allow(dead_code)]
     pub fn run(app: AppHandle) {
+        let lyra_root = app.path().document_dir().ok().map(|d| d.join("lyra"));
         let mut active_ws: Option<(PathBuf, u64)> = None;
         let mut prev_snap: Snapshot = HashMap::new();
 
@@ -510,7 +563,7 @@ mod fallback {
             };
             if active_ws.as_ref() != Some(&(ws_dir.clone(), epoch)) {
                 prev_snap = if ws_dir.is_dir() {
-                    collect_snapshot(&ws_dir)
+                    collect_snapshot(&ws_dir, lyra_root.as_deref(), None)
                 } else {
                     HashMap::new()
                 };
@@ -520,15 +573,19 @@ mod fallback {
             if !ws_dir.is_dir() {
                 continue;
             }
-            let next_snap = collect_snapshot(&ws_dir);
+            let next_snap = collect_snapshot(&ws_dir, lyra_root.as_deref(), Some(&prev_snap));
             let mut changed = BTreeSet::new();
             for (path, sig) in &next_snap {
-                if prev_snap.get(path) != Some(sig) && !should_suppress_event(&ws_dir, None, path) {
+                if prev_snap.get(path) != Some(sig)
+                    && !should_suppress_event(&ws_dir, lyra_root.as_deref(), path)
+                {
                     changed.insert(path.clone());
                 }
             }
             for path in prev_snap.keys() {
-                if !next_snap.contains_key(path) && !should_suppress_event(&ws_dir, None, path) {
+                if !next_snap.contains_key(path)
+                    && !should_suppress_event(&ws_dir, lyra_root.as_deref(), path)
+                {
                     changed.insert(path.clone());
                 }
             }
@@ -636,5 +693,88 @@ mod tests {
         let (id3, c3) = crate::local_identity::open_note(base, "externo.md").unwrap();
         assert_eq!(id3, id1);
         assert_eq!(c3, "v4 externa inmediata");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn inotify_detects_external_link_changes_including_after_full_rescan() {
+        let lyra_root = tempfile::tempdir().unwrap();
+        let ws_dir = lyra_root.path().join("workspaces").join("local");
+        fs::create_dir_all(&ws_dir).unwrap();
+
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("externo_link.txt");
+        fs::write(&ext_file, "v1").unwrap();
+
+        let (ref_name, _) =
+            crate::external_links::register_or_get_external_link(lyra_root.path(), &ext_file)
+                .unwrap();
+
+        let mut watcher = platform::InotifyWatcher::new().unwrap();
+        watcher.add_dir_recursive(&ws_dir, "");
+        watcher.sync_external_watches(Some(lyra_root.path()));
+
+        let drain_events = |w: &mut platform::InotifyWatcher| -> BTreeSet<String> {
+            let mut paths = BTreeSet::new();
+            let mut full_rescan = false;
+            for _ in 0..5 {
+                if !w.poll_events(&ws_dir, Some(lyra_root.path()), &mut paths, &mut full_rescan, 30) {
+                    break;
+                }
+            }
+            paths
+        };
+
+        // Atomic external edit (temp + rename) on linked external file
+        let tmp = ext_dir.path().join(".externo_link.txt.tmp");
+        fs::write(&tmp, "v2 externa atomica").unwrap();
+        fs::rename(&tmp, &ext_file).unwrap();
+        let paths = drain_events(&mut watcher);
+        assert!(
+            paths.contains(&ref_name),
+            "expected inotify event for external ref {ref_name}, got {paths:?}"
+        );
+
+        // Simulate full_rescan recovery: clear_watches + add_dir_recursive + sync_external_watches
+        watcher.clear_watches();
+        watcher.add_dir_recursive(&ws_dir, "");
+        watcher.sync_external_watches(Some(lyra_root.path()));
+
+        fs::write(&ext_file, "v3 tras rescan").unwrap();
+        let paths_after = drain_events(&mut watcher);
+        assert!(
+            paths_after.contains(&ref_name),
+            "expected external ref {ref_name} to remain watched after full_rescan, got {paths_after:?}"
+        );
+    }
+
+    #[test]
+    fn fallback_snapshot_detects_external_link_changes() {
+        let lyra_root = tempfile::tempdir().unwrap();
+        let ws_dir = lyra_root.path().join("workspaces").join("local");
+        fs::create_dir_all(&ws_dir).unwrap();
+
+        let ext_dir = tempfile::tempdir().unwrap();
+        let ext_file = ext_dir.path().join("externo_poll.txt");
+        fs::write(&ext_file, "v1").unwrap();
+
+        let (ref_name, _) =
+            crate::external_links::register_or_get_external_link(lyra_root.path(), &ext_file)
+                .unwrap();
+
+        let snap1 = fallback::collect_snapshot(&ws_dir, Some(lyra_root.path()), None);
+        assert!(
+            snap1.contains_key(&ref_name),
+            "fallback snapshot must include external link {ref_name}"
+        );
+
+        // Modify external file with different length so signature changes even within same mtime tick
+        fs::write(&ext_file, "v2 modificado externamente con distinta longitud").unwrap();
+        let snap2 = fallback::collect_snapshot(&ws_dir, Some(lyra_root.path()), Some(&snap1));
+        assert_ne!(
+            snap1.get(&ref_name),
+            snap2.get(&ref_name),
+            "fallback snapshot must detect external link modification"
+        );
     }
 }

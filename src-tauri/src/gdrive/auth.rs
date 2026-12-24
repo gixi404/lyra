@@ -118,7 +118,8 @@ struct OAuthConfigFile {
 /// exige como identificador de la aplicación, mientras que la autenticidad y seguridad del intercambio
 /// de código está garantizada por PKCE (RFC 7636) con SHA-256 (`S256`).
 pub fn get_client_credentials(app: Option<&tauri::AppHandle>) -> Result<(String, String), String> {
-    // Intentar cargar variables desde .env si existe en el entorno de desarrollo
+    // Intentar cargar variables desde .env solo en desarrollo
+    #[cfg(debug_assertions)]
     let _ = dotenvy::dotenv();
 
     // Nivel 1: Variables de entorno en tiempo de ejecución

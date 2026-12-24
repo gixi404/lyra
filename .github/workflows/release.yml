@@ -56,8 +56,6 @@ jobs:
             args: ''
           - platform: 'windows-latest'
             args: ''
-          - platform: 'macos-latest'
-            args: ''
 
     runs-on: ${{ matrix.platform }}
     env:
@@ -208,31 +206,60 @@ jobs:
             throw 'Expected .msi and .exe installers in target/release/bundle'
           }
 
-      - name: Build and Release with Tauri
-        uses: tauri-apps/tauri-action@v0
+      - name: Upload verified bundles to draft release
+        shell: bash
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
-          NO_STRIP: ${{ matrix.platform == 'ubuntu-24.04' && '1' || '0' }}
-          RUST_MIN_STACK: 67108864
-          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
-          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
-        with:
-          tagName: v__VERSION__
-          releaseName: 'Lyra v__VERSION__'
-          releaseBody: |
-            Lyra v__VERSION__ ya está disponible para Windows, macOS y Linux.
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          VERSION="${RELEASE_TAG#v}"
+          NOTES=$(cat <<EOF
+          Lyra v${VERSION} ya está disponible para Windows y Linux.
 
-            ### Instaladores por plataforma:
-            - **Windows**: `.msi` (instalador Windows) / `.exe`
-            - **macOS**: `.dmg` (Apple Silicon) / `.app`
-            - **Linux**: `.AppImage`, `.deb`, `.rpm`
-          releaseDraft: true
-          prerelease: false
-          uploadUpdaterJson: false
-          uploadUpdaterSignatures: true
-          args: ${{ matrix.args }}
+          ### Instaladores por plataforma:
+          - **Windows**: \`.msi\` (instalador Windows) / \`.exe\`
+          - **Linux**: \`.AppImage\`, \`.deb\`, \`.rpm\`
+          EOF
+          )
+
+          # Crear borrador de forma segura frente a runners concurrentes.
+          if ! gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release create "$RELEASE_TAG" \
+              --draft \
+              --title "Lyra v${VERSION}" \
+              --notes "$NOTES" || gh release view "$RELEASE_TAG" >/dev/null
+          fi
+
+          shopt -s nullglob
+          ASSETS=()
+          if [ "${{ matrix.platform }}" = "ubuntu-24.04" ]; then
+            ASSETS=(
+              src-tauri/target/release/bundle/appimage/*.AppImage
+              src-tauri/target/release/bundle/appimage/*.AppImage.sig
+              src-tauri/target/release/bundle/deb/*.deb
+              src-tauri/target/release/bundle/deb/*.deb.sig
+              src-tauri/target/release/bundle/rpm/*.rpm
+              src-tauri/target/release/bundle/rpm/*.rpm.sig
+            )
+          elif [ "${{ matrix.platform }}" = "windows-latest" ]; then
+            ASSETS=(
+              src-tauri/target/release/bundle/msi/*.msi
+              src-tauri/target/release/bundle/msi/*.msi.sig
+              src-tauri/target/release/bundle/nsis/*-setup.exe
+              src-tauri/target/release/bundle/nsis/*-setup.exe.sig
+            )
+          fi
+
+          if [ "${#ASSETS[@]}" -eq 0 ]; then
+            echo "::error::No verified release artifacts found to upload for ${{ matrix.platform }}"
+            exit 1
+          fi
+
+          echo "Uploading ${#ASSETS[@]} verified artifacts:"
+          printf '  - %s\n' "${ASSETS[@]}"
+          gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
 
   validate-release:
     needs: release

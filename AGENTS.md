@@ -138,7 +138,7 @@ pnpm run tauri dev      # desarrollo con hot-reload
 
 - **Extensiones Compatibles**: 25 extensiones de texto plano registradas en `src/utils/noteName.ts` y `src-tauri/src/gdrive/sync.rs` (`.txt`, `.md`, `.markdown`, `.json`, `.jsonc`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.csv`, `.log`, `.html`, `.htm`, `.xml`, `.css`, `.scss`, `.js`, `.jsx`, `.ts`, `.tsx`, `.py`, `.rs`, `.sh`, `.sql`).
 - **Regla de Visibilidad**: `.txt` y `.md` se ocultan en la lista de notas (`noteTitle`). Todas las demás extensiones técnicas y estructuradas se muestran completas (`config.json`, `script.py`) para evitar ambigüedades.
-- **Importación Segura por Copia**: Archivos abiertos externamente (doble clic del SO, "Abrir con" o Drag-and-Drop) NUNCA se modifican en su origen. Se validan en Rust (`src-tauri/src/importer.rs`), se rechazan si exceden 20 MB o contienen bytes nulos/binarios, se preserva el BOM UTF-8 y saltos de línea originales, y se copian a `~/Documents/lyra/` resolviendo colisiones secuencialmente (`(1)`, `(2)`) con `create_new(true)`.
+- **Vinculación Directa de Archivos Externos (`lyra-ext://`)**: Archivos abiertos externamente (doble clic del SO, "Abrir con" o Drag-and-Drop) fuera del workspace activo NO se copian a `~/Documents/lyra/`. Se validan en Rust (`src-tauri/src/importer.rs`: límite de 20 MB, sin bytes nulos/binarios, UTF-8 válido preservando BOM y EOL) y se vinculan en `~/Documents/lyra/.lyra_external_links.json` como `lyra-ext://<id>/<nombre>` (`src-tauri/src/external_links.rs`), editándose directamente sobre su ruta canónica original con guardado atómico y verificación de hash.
 - **Protección del Editor Activo**: Si el usuario tiene cambios sin guardar en el editor activo al recibir un archivo externo, `flushActiveEditors()` en `src/utils/editorPersistence.ts` fuerza la persistencia atómica inmediata. Si la persistencia falla, la navegación se bloquea para evitar pérdidas de datos en memoria.
 - **Instancia Única y Eventos del SO**: Administrado mediante `tauri-plugin-single-instance` (Windows/Linux) y `RunEvent::Opened` (macOS), emitiendo el evento `lyra://open-files` hacia `src/utils/fileImporter.ts`.
 
@@ -158,9 +158,9 @@ pnpm run tauri dev      # desarrollo con hot-reload
   - Si la asociación es parcial o nula, permanece habilitado.
   - En plataformas con estado desconocido (`unknown` como Windows o macOS), se muestra habilitado inicialmente, se deshabilita tras el primer clic durante la visita a Preferencias para evitar ejecuciones repetidas, y se rehabilita de forma efímera al salir y reingresar.
 - **Apertura de Archivos Internos vs Externos (Anti-Duplicados)**:
-  - Backend Rust `is_internal_lyra_file` detecta canónicamente si la ruta reside directamente en `~/Documents/lyra/`.
-  - Archivos internos: se abren directamente sin crear copias, sin modificar su contenido y sin renombrar. Si la nota ya está abierta en el editor activo, se enfoca sin recargar ni alterar cambios en memoria.
-  - Archivos externos: se crea copia atómica en `~/Documents/lyra/` preservando el original y resolviendo colisiones secuencialmente (`(1)`, `(2)`).
+  - Backend Rust `is_internal_lyra_file` detecta canónicamente si la ruta reside dentro del workspace activo (`~/Documents/lyra/workspaces/<id>/`).
+  - Archivos internos: se abren directamente sin crear copias y sin renombrar. Si la nota ya está abierta en el editor activo, se recarga desde disco si hubo cambios externos (`handleExternalFileChange`); si el editor estaba desmontado, se relee con `open_note_identity` para refrescar contenido y `physicalHash`.
+  - Archivos externos: se vinculan directamente en `.lyra_external_links.json` (`lyra-ext://`) sin copiarlos al workspace, editando siempre el archivo original.
 
 ---
 

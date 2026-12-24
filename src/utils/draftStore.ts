@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { logger } from "./logger.ts";
-import { canAttachDraft, getOpenedNoteIdentity } from "./noteIdentity.ts";
+import { canAttachDraft, getOpenedNoteIdentity, getOpenedNotePhysicalHash } from "./noteIdentity.ts";
 import { getNoteEOL, type EOLMetadata } from "./eol.ts";
 import { getActiveWorkspaceEpoch } from "../store/workspaceStore.ts";
 
@@ -213,6 +213,7 @@ export function flushDraftSync(noteName: string, content: string): boolean {
   if (!noteName) return false;
   try {
     const logicalIdentity = getOpenedNoteIdentity(noteName);
+    const baseHash = getOpenedNotePhysicalHash(noteName);
     const eolRecord = getNoteEOL(logicalIdentity, noteName);
     window.localStorage.setItem(
       draftKey(noteName),
@@ -220,6 +221,7 @@ export function flushDraftSync(noteName: string, content: string): boolean {
         content,
         updatedAt: Date.now(),
         logicalIdentity,
+        ...(baseHash ? { baseHash } : {}),
         eolMetadata: eolRecord?.metadata,
       }),
     );
@@ -290,6 +292,7 @@ export function writeDraft(noteName: string, draftContent: string): void {
   if (!overCap) {
     try {
       const logicalIdentity = getOpenedNoteIdentity(noteName);
+      const baseHash = getOpenedNotePhysicalHash(noteName);
       const eolRecord = getNoteEOL(logicalIdentity, noteName);
       window.localStorage.setItem(
         draftKey(noteName),
@@ -297,6 +300,7 @@ export function writeDraft(noteName: string, draftContent: string): void {
           content: draftContent,
           updatedAt: Date.now(),
           logicalIdentity,
+          ...(baseHash ? { baseHash } : {}),
           eolMetadata: eolRecord?.metadata,
         }),
       );
@@ -411,15 +415,20 @@ export function clearDraft(noteName: string): void {
 }
 
 /** Lectura síncrona legacy (LS) para el render inicial. No toca disco. */
-export function readDraftLS(noteName: string): { content: string; updatedAt: number; logicalIdentity?: string } | null {
+export function readDraftLS(noteName: string): { content: string; updatedAt: number; logicalIdentity?: string; baseHash?: string } | null {
   if (!noteName) return null;
   try {
     const raw = window.localStorage.getItem(draftKey(noteName));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as { content?: unknown; updatedAt?: unknown; logicalIdentity?: unknown };
+    const parsed = JSON.parse(raw) as { content?: unknown; updatedAt?: unknown; logicalIdentity?: unknown; baseHash?: unknown };
     if (typeof parsed.content !== "string" || typeof parsed.updatedAt !== "number") return null;
     if (!canAttachDraft(noteName, typeof parsed.logicalIdentity === "string" ? parsed.logicalIdentity : undefined)) return null;
-    return { content: parsed.content, updatedAt: parsed.updatedAt };
+    return {
+      content: parsed.content,
+      updatedAt: parsed.updatedAt,
+      ...(typeof parsed.logicalIdentity === "string" ? { logicalIdentity: parsed.logicalIdentity } : {}),
+      ...(typeof parsed.baseHash === "string" ? { baseHash: parsed.baseHash } : {}),
+    };
   } catch {
     return null;
   }

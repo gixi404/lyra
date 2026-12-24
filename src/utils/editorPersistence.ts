@@ -54,6 +54,17 @@ export async function flushActiveEditors(): Promise<boolean> {
   return allSaved;
 }
 
+export async function reloadActiveEditorIfMounted(fileName: string): Promise<boolean> {
+  let matched = false;
+  for (const coordinator of [...sessions.keys()]) {
+    if (coordinator.getFileName() === fileName) {
+      matched = true;
+      await coordinator.handleExternalFileChange();
+    }
+  }
+  return matched;
+}
+
 export function registerEditorSession(coordinator: EditorSyncCoordinator): () => void {
   sessions.set(coordinator, (sessions.get(coordinator) ?? 0) + 1);
   membershipRevision++;

@@ -63,6 +63,7 @@ export interface FileStoreState {
   selectedFile: File;
   selectionGeneration: number;
   setSelectedFile: (file: File) => void;
+  syncSelectedFileContent: (name: string, content: string) => void;
   fileIsEdited: boolean;
   editedFile: () => void;
 }
@@ -232,6 +233,12 @@ export const fileStore = create<FileStoreState>(set => ({
       selectionGeneration: state.selectionGeneration + 1,
     }));
   },
+  syncSelectedFileContent: (name: string, content: string) =>
+    set(state =>
+      state.selectedFile.name === name && state.selectedFile.content !== content
+        ? { selectedFile: { ...state.selectedFile, content } }
+        : state
+    ),
   fileIsEdited: false,
   editedFile: () =>
     set(state => ({ fileIsEdited: !state.fileIsEdited, listingGeneration: state.listingGeneration + 1 })),

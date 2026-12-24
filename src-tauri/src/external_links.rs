@@ -248,6 +248,7 @@ pub fn register_or_get_external_link(
     };
     reg.links.insert(id.clone(), entry.clone());
     write_registry(lyra_root, &reg)?;
+    #[cfg(debug_assertions)]
     eprintln!(
         "[LYRA_TRACE] cmd=register_external_link type=external id={id} canonical_path={}",
         entry.canonical_path
@@ -312,6 +313,7 @@ pub fn open_external_note(
         entry.last_physical_id = Some(pid);
     }
     let _ = write_registry(lyra_root, &reg);
+    #[cfg(debug_assertions)]
     eprintln!(
         "[LYRA_TRACE] cmd=open_external_note type=external id={id} read_path={}",
         path.display()
@@ -416,6 +418,7 @@ pub fn save_external_note_versioned(
         entry.last_physical_id = Some(pid);
     }
     let _ = write_registry(lyra_root, &reg);
+    #[cfg(debug_assertions)]
     eprintln!(
         "[LYRA_TRACE] cmd=save_external_note_versioned type=external id={id} save_path={}",
         path.display()
@@ -475,23 +478,21 @@ pub fn stat_external_note(
     Ok((meta.len(), mtime, birthtime, entry.canonical_path.clone()))
 }
 
-pub fn get_all_external_watch_targets(lyra_root: &Path) -> Vec<(String, PathBuf)> {
-    let Ok(guard) = registry_lock().try_lock() else {
-        return Vec::new();
-    };
-    let Ok(reg) = read_registry(lyra_root) else {
-        drop(guard);
-        return Vec::new();
-    };
-    reg.links
-        .values()
-        .map(|entry| {
-            (
-                make_external_ref(&entry.id, &entry.display_name),
-                PathBuf::from(&entry.canonical_path),
-            )
-        })
-        .collect()
+pub fn get_all_external_watch_targets(lyra_root: &Path) -> Option<Vec<(String, PathBuf)>> {
+    let guard = registry_lock().try_lock().ok()?;
+    let reg = read_registry(lyra_root).ok()?;
+    drop(guard);
+    Some(
+        reg.links
+            .values()
+            .map(|entry| {
+                (
+                    make_external_ref(&entry.id, &entry.display_name),
+                    PathBuf::from(&entry.canonical_path),
+                )
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -655,5 +656,33 @@ mod tests {
         assert_eq!(listed[0].0, *ref_name);
         assert_eq!(listed[0].1.canonical_path, fs::canonicalize(&orig_file).unwrap().to_string_lossy());
         assert!(!ws_dir.join("prueba-externa.txt").exists());
+    }
+
+    #[test]
+    fn get_all_external_watch_targets_returns_none_when_registry_is_locked() {
+        let lyra_root = tempdir().unwrap();
+        let ext_dir = tempdir().unwrap();
+        let ext_file = ext_dir.path().join("nota.txt");
+        fs::write(&ext_file, "hola").unwrap();
+
+        let (ref_name, _) = register_or_get_external_link(lyra_root.path(), &ext_file).unwrap();
+
+        let mut unlocked = None;
+        for _ in 0..50 {
+            if let Some(targets) = get_all_external_watch_targets(lyra_root.path()) {
+                unlocked = Some(targets);
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let unlocked = unlocked.expect("expected Some(targets) when registry lock is released");
+        assert_eq!(unlocked.len(), 1);
+        assert_eq!(unlocked[0].0, ref_name);
+
+        let _guard = registry_lock().lock().unwrap_or_else(|p| p.into_inner());
+        assert!(
+            get_all_external_watch_targets(lyra_root.path()).is_none(),
+            "must return None under lock contention so fallback watcher preserves previous entries"
+        );
     }
 }

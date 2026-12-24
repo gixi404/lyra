@@ -11,34 +11,115 @@
     "createUpdaterArtifacts": true,
     "fileAssociations": [
       {
-        "ext": [
-          "txt",
-          "md",
-          "markdown",
-          "json",
-          "jsonc",
-          "yaml",
-          "yml",
-          "toml",
-          "ini",
-          "cfg",
-          "csv",
-          "log",
-          "html",
-          "htm",
-          "xml",
-          "css",
-          "scss",
-          "js",
-          "jsx",
-          "ts",
-          "tsx",
-          "py",
-          "rs",
-          "sh",
-          "sql"
-        ],
+        "ext": ["txt", "log", "ini", "cfg"],
         "name": "Documento de texto",
+        "description": "Documento de texto plano",
+        "mimeType": "text/plain",
+        "role": "Editor"
+      },
+      {
+        "ext": ["md", "markdown"],
+        "name": "Documento Markdown",
+        "description": "Documento Markdown",
+        "mimeType": "text/markdown",
+        "role": "Editor"
+      },
+      {
+        "ext": ["json", "jsonc"],
+        "name": "Documento JSON",
+        "description": "Archivo JSON",
+        "mimeType": "application/json",
+        "role": "Editor"
+      },
+      {
+        "ext": ["yaml", "yml"],
+        "name": "Documento YAML",
+        "description": "Archivo YAML",
+        "mimeType": "application/x-yaml",
+        "role": "Editor"
+      },
+      {
+        "ext": ["toml"],
+        "name": "Documento TOML",
+        "description": "Archivo TOML",
+        "mimeType": "application/toml",
+        "role": "Editor"
+      },
+      {
+        "ext": ["csv"],
+        "name": "Documento CSV",
+        "description": "Archivo CSV",
+        "mimeType": "text/csv",
+        "role": "Editor"
+      },
+      {
+        "ext": ["html", "htm"],
+        "name": "Documento HTML",
+        "description": "Documento HTML",
+        "mimeType": "text/html",
+        "role": "Editor"
+      },
+      {
+        "ext": ["xml"],
+        "name": "Documento XML",
+        "description": "Archivo XML",
+        "mimeType": "text/xml",
+        "role": "Editor"
+      },
+      {
+        "ext": ["css"],
+        "name": "Hoja de estilo CSS",
+        "description": "Hoja de estilo CSS",
+        "mimeType": "text/css",
+        "role": "Editor"
+      },
+      {
+        "ext": ["scss"],
+        "name": "Hoja de estilo SCSS",
+        "description": "Hoja de estilo SCSS",
+        "mimeType": "text/x-scss",
+        "role": "Editor"
+      },
+      {
+        "ext": ["js", "jsx"],
+        "name": "Archivo JavaScript",
+        "description": "Código fuente JavaScript",
+        "mimeType": "text/javascript",
+        "role": "Editor"
+      },
+      {
+        "ext": ["ts", "tsx"],
+        "name": "Archivo TypeScript",
+        "description": "Código fuente TypeScript",
+        "mimeType": "application/typescript",
+        "role": "Editor"
+      },
+      {
+        "ext": ["py"],
+        "name": "Archivo Python",
+        "description": "Código fuente Python",
+        "mimeType": "text/x-python",
+        "role": "Editor"
+      },
+      {
+        "ext": ["rs"],
+        "name": "Archivo Rust",
+        "description": "Código fuente Rust",
+        "mimeType": "text/x-rust",
+        "role": "Editor"
+      },
+      {
+        "ext": ["sh"],
+        "name": "Script Shell",
+        "description": "Script Shell",
+        "mimeType": "application/x-shellscript",
+        "role": "Editor"
+      },
+      {
+        "ext": ["sql"],
+        "name": "Archivo SQL",
+        "description": "Consulta SQL",
+        "mimeType": "application/sql",
         "role": "Editor"
       }
     ],
@@ -46,12 +127,19 @@
       "wix": {
         "language": "es-ES",
         "dialogImagePath": "./assets/dialog.bmp",
-        "bannerPath": "./assets/banner.bmp"
+        "bannerPath": "./assets/banner.bmp",
+        "fragmentPaths": [
+          "./windows/wix-cleanup.wxs"
+        ],
+        "componentRefs": [
+          "LyraUninstallCleanup"
+        ]
       },
       "nsis": {
         "languages": [
           "Spanish"
-        ]
+        ],
+        "installerHooks": "./windows/hooks.nsh"
       },
       "webviewInstallMode": {
         "type": "downloadBootstrapper",

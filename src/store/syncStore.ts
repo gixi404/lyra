@@ -13,6 +13,7 @@ import {
   type PendingAuthorizationRequest,
 } from "../utils/pendingAuthorization.ts";
 import { fileStore } from "./fileStore.ts";
+import { flushActiveEditors } from "../utils/editorPersistence.ts";
 import { acceptsSyncCompletion, isVisibleSyncReason, shouldAcceptSyncStart, shouldShowSyncStart, type SyncReason } from "../utils/syncEventPolicy.ts";
 import { useToastStore } from "./toastStore.ts";
 import { noteLabel } from "../utils/noteName.ts";
@@ -439,7 +440,8 @@ export async function initCloseFlushListener(): Promise<() => void> {
       return;
     }
 
-    if (!state.dirty || !state.isConnected || !isOnline || isClosing) {
+    if (isClosing) {
+      event.preventDefault();
       return;
     }
     event.preventDefault();
@@ -450,7 +452,14 @@ export async function initCloseFlushListener(): Promise<() => void> {
           if (preSyncHandler) {
             await preSyncHandler();
           }
-          await state.flushBackupOnClose(signal);
+          await flushActiveEditors();
+          if (signal.aborted) {
+            return;
+          }
+          const latestState = useSyncStore.getState();
+          if (latestState.dirty && latestState.isConnected && isOnline) {
+            await latestState.flushBackupOnClose(signal);
+          }
         },
         cancelBackend: async () => {
           await invoke("gdrive_cancel_sync");

@@ -477,7 +477,7 @@ pub(crate) fn save_note_versioned(base: &Path, name: &str, expected_id: &str, ex
 
 fn anchor_linked_elsewhere_in_workspace(
     base: &Path,
-    anchor_file: &File,
+    #[cfg_attr(not(unix), allow(unused_variables))] anchor_file: &File,
     anchor_pid: &str,
     exclude_path: &Path,
 ) -> Result<bool, String> {

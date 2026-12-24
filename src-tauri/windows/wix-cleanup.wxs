@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <!--
+      Runs Lyra's own cleanup routine before removing binaries on a real uninstall only
+      (never during an upgrade). Cleans autostart, HKCU app/file-association entries,
+      %LOCALAPPDATA%\com.lyra.dev and %APPDATA%\com.lyra.dev without touching
+      %USERPROFILE%\Documents\lyra.
+    -->
+    <CustomAction
+      Id="LyraCleanupUserData"
+      Directory="INSTALLDIR"
+      Execute="deferred"
+      Impersonate="yes"
+      Return="ignore"
+      ExeCommand='"[INSTALLDIR]Lyra.exe" --cleanup-user-data'
+    />
+
+    <InstallExecuteSequence>
+      <Custom Action="LyraCleanupUserData" Before="RemoveFiles">
+        Installed AND (REMOVE="ALL") AND (NOT UPGRADINGPRODUCTCODE)
+      </Custom>
+    </InstallExecuteSequence>
+
+    <DirectoryRef Id="TARGETDIR">
+      <Component Id="LyraUninstallCleanup" Guid="A3E8B4F2-7D61-4C9E-9A15-6B2F8E4C1D09">
+        <RegistryKey Root="HKCU" Key="Software\com.lyra.dev\UninstallCleanup">
+          <RegistryValue Type="integer" Name="Enabled" Value="1" KeyPath="yes" />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

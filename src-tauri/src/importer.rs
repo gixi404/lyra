@@ -257,9 +257,9 @@ pub fn is_internal_lyra_file(lyra_dir: &Path, file_path: &Path) -> Option<String
     None
 }
 
-/// Importa un conjunto de archivos externos hacia `lyra_dir` de forma atómica y segura,
-/// o reconoce y abre directamente archivos que ya pertenecen internamente a Lyra sin duplicarlos.
-/// Registra cada nota importada en la procedencia local de Google Drive para permitir su sincronización.
+/// Vincula un conjunto de archivos externos en `.lyra_external_links.json` (`lyra-ext://<id>/<nombre>`)
+/// sin copiarlos al workspace, o reconoce y abre directamente archivos que ya pertenecen al
+/// workspace activo de Lyra (`lyra_dir`) sin duplicarlos.
 pub async fn import_paths_with_root(
     lyra_root: &Path,
     lyra_dir: &Path,
@@ -298,6 +298,7 @@ pub async fn import_paths_with_root(
         // Comprobar primero si la ruta apunta a un archivo que ya pertenece directamente a Lyra
         if let Some(internal_name) = is_internal_lyra_file(lyra_dir, &resolved_path) {
             let size = resolved_path.metadata().map(|m| m.len()).unwrap_or(0);
+            #[cfg(debug_assertions)]
             eprintln!(
                 "[LYRA_TRACE] cmd=import_external_files type=internal ref={internal_name} canonical_path={}",
                 resolved_path.display()
@@ -316,10 +317,11 @@ pub async fn import_paths_with_root(
         match read_and_validate_external_file(&resolved_path) {
             Ok((_orig_name, bytes)) => {
                 match crate::external_links::register_or_get_external_link(lyra_root, &resolved_path) {
-                    Ok((ref_name, entry)) => {
+                    Ok((ref_name, _entry)) => {
+                        #[cfg(debug_assertions)]
                         eprintln!(
                             "[LYRA_TRACE] cmd=import_external_files type=external id={} ref={ref_name} canonical_path={}",
-                            entry.id, entry.canonical_path
+                            _entry.id, _entry.canonical_path
                         );
                         result.imported.push(ImportedFile {
                             original_path: trimmed.to_string(),
