@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { configStore } from "../store/configStore.ts";
+import { useToastStore } from "../store/toastStore.ts";
 import {
   buildSpeechSegmentsWithOffsets,
   DEFAULT_TTS_RATE,
@@ -266,7 +267,10 @@ export function useTextToSpeech() {
         );
       }
       return true;
-    } catch {
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[tts] speak failed:", message);
+      useToastStore.getState().addToast("error", message);
       manualActionRef.current = null;
       segmentsRef.current = [];
       chunkIndexRef.current = 0;
@@ -350,7 +354,9 @@ export function useTextToSpeech() {
       if (mountedRef.current) {
         setStatus("paused");
       }
-    } catch {
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error("[tts] pause failed:", message);
       manualActionRef.current = null;
     }
   }, []);

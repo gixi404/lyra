@@ -2,7 +2,8 @@
   "bundle": {
     "resources": {
       "resources/dictionaries/*": "resources/dictionaries/",
-      "native/windows/*.dll": "./"
+      "native/windows/*.dll": "./",
+      "native/espeak-ng-data": "espeak-ng-data"
     }
   }
 }

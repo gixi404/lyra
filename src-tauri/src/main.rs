@@ -2169,7 +2169,6 @@ fn main() {
             open_github_release,
             open_default_apps_settings,
             get_default_app_status,
-            cleanup::reset_os_integration_cmd,
             get_platform_os,
             show_main_window,
             open_main_from_quick_note,

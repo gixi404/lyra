@@ -21,7 +21,6 @@ pub struct CleanupReport {
     pub removed_paths: Vec<String>,
     pub cleaned_mimeapps: bool,
     pub updated_desktop_db: bool,
-    pub dev_restricted: bool,
     pub warnings: Vec<String>,
 }
 
@@ -325,47 +324,6 @@ pub fn run_cleanup_user_data() -> Result<CleanupReport, String> {
     }
 }
 
-/// Restablece la integración con el SO desde Preferencias sin cerrar la app ni borrar
-/// notas ni la configuración de usuario en `~/Documents/lyra`.
-pub fn reset_os_integration() -> Result<CleanupReport, String> {
-    if crate::default_app::is_os_registration_blocked_in_dev() {
-        return Ok(CleanupReport {
-            dev_restricted: true,
-            ..CleanupReport::default()
-        });
-    }
-
-    #[cfg(target_os = "linux")]
-    {
-        let (data_home, config_home, _cache_home) = linux_xdg_dirs_from_env()
-            .ok_or_else(|| "No se pudo determinar el directorio HOME del usuario.".to_string())?;
-        let mut report = cleanup_linux_os_integration_at(&data_home, &config_home);
-        report.updated_desktop_db = run_update_desktop_database(&data_home.join("applications"));
-        Ok(report)
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let report = CleanupReport::default();
-        let reg_deletions: &[&[&str]] = &[
-            &["delete", r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run", "/v", "Lyra", "/f"],
-            &["delete", r"HKCU\Software\Classes\Applications\Lyra.exe", "/f"],
-        ];
-        for args in reg_deletions {
-            let _ = std::process::Command::new("reg").args(*args).status();
-        }
-        Ok(report)
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "windows")))]
-    {
-        Ok(CleanupReport::default())
-    }
-}
-
-#[tauri::command]
-pub fn reset_os_integration_cmd() -> Result<CleanupReport, String> {
-    reset_os_integration()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -479,12 +437,5 @@ text/plain=gedit.desktop;code.desktop;
 
         // ~/Documents/lyra intacto
         assert_eq!(fs::read_to_string(docs_lyra.join("mi_nota.txt")).unwrap(), "datos del usuario");
-    }
-
-    #[test]
-    fn reset_os_integration_is_restricted_in_debug_builds() {
-        let report = reset_os_integration().expect("must return controlled report");
-        assert!(report.dev_restricted);
-        assert!(report.removed_paths.is_empty());
     }
 }

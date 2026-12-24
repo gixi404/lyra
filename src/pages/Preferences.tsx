@@ -18,7 +18,6 @@ import {
   Mouse,
   Power,
   RefreshCw as RefreshCwIcon,
-  RotateCcw,
   SlidersHorizontal,
   Sparkles,
   SpellCheck,
@@ -26,7 +25,6 @@ import {
 } from "lucide-react";
 import { twMerge } from "tailwind-merge";
 import MainContainer from "../components/MainContainer.tsx";
-import Modal from "../components/Modal.tsx";
 import DefaultAppModal from "../components/DefaultAppModal.tsx";
 import DriveBackupSection from "../components/DriveBackupSection.tsx";
 import VoiceModelsSection from "../components/VoiceModelsSection.tsx";
@@ -210,8 +208,6 @@ function Preferences(): Component {
     [autostartEnabled, setAutostartEnabledState] = useState<boolean>(false),
     [autostartDevRestricted, setAutostartDevRestricted] = useState<boolean>(false),
     [togglingAutostart, setTogglingAutostart] = useState<boolean>(false),
-    [showResetIntegrationModal, setShowResetIntegrationModal] = useState<boolean>(false),
-    [resettingOsIntegration, setResettingOsIntegration] = useState<boolean>(false),
     [activeTab, setActiveTab] = useState<PreferencesTab>(() => {
       try {
         if (window.sessionStorage.getItem("preferences_initial_tab") === "dictation") {
@@ -603,31 +599,6 @@ function Preferences(): Component {
     }
   }
 
-  async function handleConfirmResetOsIntegration(): Promise<void> {
-    if (resettingOsIntegration) return;
-    setResettingOsIntegration(true);
-    setShowResetIntegrationModal(false);
-    try {
-      const report = await invoke<{ devRestricted?: boolean; warnings?: string[] }>("reset_os_integration_cmd");
-      if (report.devRestricted) {
-        useToastStore.getState().addToast("info", t("preferences.resetOsIntegrationDevRestricted"));
-      } else {
-        setAutostartEnabledState(false);
-        useToastStore.getState().addToast("success", t("preferences.resetOsIntegrationSuccess"));
-      }
-      try {
-        const statusRes = await checkDefaultAppStatus();
-        setAssociationStatus(statusRes.status);
-      } catch {
-        // Non-fatal status refresh failure
-      }
-    } catch {
-      useToastStore.getState().addToast("error", t("preferences.resetOsIntegrationError"));
-    } finally {
-      setResettingOsIntegration(false);
-    }
-  }
-
   const controlBaseClass =
     "w-[144px] sm:w-[160px] shrink-0 h-10 rounded-md border text-xs sm:text-sm font-medium shadow-sm outline-none transition-colors focus-visible:ring-2 focus-visible:ring-accent";
   const controlSurfaceClass = isDay
@@ -1012,35 +983,6 @@ function Preferences(): Component {
                     </button>
                   </div>
                 </div>
-
-                {/* Restablecer integración con el SO */}
-                <div className="flex flex-col gap-y-1.5 w-full">
-                  <div className="flex justify-between items-center w-full gap-x-2">
-                    <div className="flex items-center gap-x-2 sm:gap-x-3 min-w-0">
-                      <RotateCcw size={22} className="shrink-0 sm:w-[26px] sm:h-[26px]" />
-                      <p className={`text-sm sm:text-md font-medium ${isDay ? "text-neutral-900" : "text-zinc-100"}`}>
-                        {t("preferences.resetOsIntegration")}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={resettingOsIntegration || autostartDevRestricted}
-                      onClick={() => setShowResetIntegrationModal(true)}
-                      className={twMerge(
-                        "cursor-pointer px-3 flex items-center justify-center gap-x-2 disabled:opacity-40 disabled:cursor-not-allowed",
-                        controlBaseClass,
-                        controlSurfaceClass
-                      )}
-                    >
-                      <span>{t("preferences.resetOsIntegrationAction")}</span>
-                    </button>
-                  </div>
-                  {currentOs === "linux" && (
-                    <p className={`text-xs leading-relaxed pl-8 sm:pl-10 ${isDay ? "text-neutral-500" : "text-zinc-500"}`}>
-                      {t("preferences.uninstallHintLinux")}
-                    </p>
-                  )}
-                </div>
               </>
             )}
 
@@ -1232,15 +1174,6 @@ function Preferences(): Component {
         isOpen={showDefaultAppModal}
         onClose={() => setShowDefaultAppModal(false)}
         os={currentOs}
-      />
-      <Modal
-        isOpen={showResetIntegrationModal}
-        onClose={() => setShowResetIntegrationModal(false)}
-        onConfirm={() => void handleConfirmResetOsIntegration()}
-        title={t("preferences.resetOsIntegrationConfirmTitle")}
-        description={t("preferences.resetOsIntegrationConfirmMessage")}
-        confirmText={t("preferences.resetOsIntegrationConfirmButton")}
-        variant="danger"
       />
     </MainContainer>
   );

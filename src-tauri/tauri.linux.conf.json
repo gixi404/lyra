@@ -2,7 +2,8 @@
   "bundle": {
     "resources": {
       "resources/dictionaries/*": "resources/dictionaries/",
-      "native/linux/libvosk.so": "libvosk.so"
+      "native/linux/libvosk.so": "libvosk.so",
+      "native/espeak-ng-data": "espeak-ng-data"
     }
   }
 }

@@ -47,6 +47,9 @@ fn main() {
     if let Err(err) = setup_vosk() {
         panic!("no se pudo preparar libvosk: {err}");
     }
+    if let Err(err) = setup_espeak_data() {
+        println!("cargo:warning=no se pudo preparar espeak-ng-data: {err}");
+    }
 
     let is_release = std::env::var("PROFILE").as_deref() == Ok("release");
     tauri_build::try_build(
@@ -196,4 +199,87 @@ fn copy_files(from: &Path, to: &Path, files: &[&str]) -> Result<(), String> {
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Copia `espeak-ng-data` compilado por `espeak-rs-sys` hacia `src-tauri/native/espeak-ng-data/`
+/// para que Tauri lo incluya en `bundle.resources` (DEB/RPM/AppImage/MSI/NSIS).
+/// Sin esta carpeta, `espeak-rs` falla en producción porque no existe la ruta del runner de build.
+fn setup_espeak_data() -> Result<(), String> {
+    let out_dir = PathBuf::from(std::env::var("OUT_DIR").map_err(|e| e.to_string())?);
+    let manifest_dir =
+        PathBuf::from(std::env::var("CARGO_MANIFEST_DIR").map_err(|e| e.to_string())?);
+    // OUT_DIR = target/<perfil>/build/lyra-<hash>/out -> build_dir = target/<perfil>/build
+    let Some(build_dir) = out_dir.ancestors().nth(2) else {
+        return Err("no se pudo resolver target/<perfil>/build".to_string());
+    };
+    let Some(src_dir) = find_espeak_data_source(build_dir) else {
+        return Err(format!(
+            "no se encontró espeak-ng-data en {}",
+            build_dir.display()
+        ));
+    };
+
+    let dst_dir = manifest_dir.join("native").join("espeak-ng-data");
+    let up_to_date = match (
+        fs::metadata(src_dir.join("phontab")),
+        fs::metadata(dst_dir.join("phontab")),
+    ) {
+        (Ok(a), Ok(b)) => a.len() == b.len() && dst_dir.join("es_dict").is_file(),
+        _ => false,
+    };
+    if up_to_date {
+        return Ok(());
+    }
+
+    let tmp_dir = manifest_dir.join("native").join("espeak-ng-data.tmp");
+    if tmp_dir.exists() {
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+    copy_dir_recursive(&src_dir, &tmp_dir)?;
+    if dst_dir.exists() {
+        fs::remove_dir_all(&dst_dir).map_err(|e| e.to_string())?;
+    }
+    fs::rename(&tmp_dir, &dst_dir).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn find_espeak_data_source(build_dir: &Path) -> Option<PathBuf> {
+    let entries = fs::read_dir(build_dir).ok()?;
+    let mut candidates: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if !name.to_string_lossy().starts_with("espeak-rs-sys-") {
+            continue;
+        }
+        let base = entry.path().join("out");
+        for rel in ["share/espeak-ng-data", "build/espeak-ng-data"] {
+            let dir = base.join(rel);
+            let marker = dir.join("phontab");
+            if marker.is_file() {
+                let mtime = fs::metadata(&marker)
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                candidates.push((mtime, dir));
+                break;
+            }
+        }
+    }
+    candidates.sort_by_key(|b| std::cmp::Reverse(b.0));
+    candidates.into_iter().next().map(|(_, p)| p)
+}
+
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst).map_err(|e| format!("{}: {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("{}: {e}", src.display()))? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let ty = entry.file_type().map_err(|e| e.to_string())?;
+        let from = entry.path();
+        let to = dst.join(entry.file_name());
+        if ty.is_dir() {
+            copy_dir_recursive(&from, &to)?;
+        } else if ty.is_file() {
+            fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+    }
+    Ok(())
 }

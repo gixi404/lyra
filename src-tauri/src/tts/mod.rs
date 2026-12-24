@@ -3,11 +3,12 @@ pub mod models;
 use piper_rs::Piper;
 use rodio::{buffer::SamplesBuffer, OutputStream, Sink};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::Mutex;
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 use models::{
     find_model_spec, is_model_installed, model_dir_for_spec, tts_models_root, TtsDownloadRegistry,
@@ -15,6 +16,8 @@ use models::{
 };
 
 const TTS_STATE_EVENT: &str = "lyra://tts-state";
+const PIPER_ESPEAKNG_DATA_ENV: &str = "PIPER_ESPEAKNG_DATA_DIRECTORY";
+const ESPEAKNG_DATA_DIR_NAME: &str = "espeak-ng-data";
 const PLAYBACK_POLL_INTERVAL: Duration = Duration::from_millis(80);
 const PIPER_NOISE_SCALE: f32 = 0.667;
 const PIPER_NOISE_W: f32 = 0.85;
@@ -196,6 +199,52 @@ pub fn compute_silence_sample_count(
     frames.saturating_mul(channels as usize)
 }
 
+fn has_valid_espeak_data(parent_dir: &Path) -> bool {
+    parent_dir
+        .join(ESPEAKNG_DATA_DIR_NAME)
+        .join("phontab")
+        .is_file()
+}
+
+pub fn find_espeak_data_parent(candidates: &[PathBuf]) -> Option<PathBuf> {
+    candidates
+        .iter()
+        .find(|dir| has_valid_espeak_data(dir))
+        .cloned()
+}
+
+fn ensure_espeak_data_env(app: &AppHandle) -> Result<(), String> {
+    if let Ok(existing) = std::env::var(PIPER_ESPEAKNG_DATA_ENV) {
+        if has_valid_espeak_data(Path::new(&existing)) {
+            return Ok(());
+        }
+    }
+
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(res_dir) = app.path().resource_dir() {
+        candidates.push(res_dir.clone());
+        candidates.push(res_dir.join("resources"));
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.to_path_buf());
+            candidates.push(exe_dir.join("../lib/Lyra"));
+            candidates.push(exe_dir.join("../lib"));
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        candidates.push(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("native"));
+    }
+
+    if let Some(parent) = find_espeak_data_parent(&candidates) {
+        std::env::set_var(PIPER_ESPEAKNG_DATA_ENV, &parent);
+        return Ok(());
+    }
+
+    Err("espeak-ng-data directory not found in app resources".to_string())
+}
+
 fn emit_status(app: Option<&AppHandle>, status: TtsPlaybackStatus) {
     if let Some(handle) = app {
         let _ = handle.emit(TTS_STATE_EVENT, TtsStatePayload { status });
@@ -282,6 +331,13 @@ fn spawn_worker() -> WorkerRuntime {
 
                         if loaded_model_id.as_deref() != Some(spec.id) || loaded_piper.is_none() {
                             drop(loaded_piper.take());
+
+                            if let Err(e) = ensure_espeak_data_env(&app) {
+                                status = TtsPlaybackStatus::Idle;
+                                emit_status(Some(&app), TtsPlaybackStatus::Idle);
+                                let _ = reply.send(Err(e));
+                                continue;
+                            }
 
                             match Piper::new(
                                 &model_dir.join(spec.model_file),
@@ -600,5 +656,20 @@ mod tests {
         assert_eq!(compute_silence_sample_count(22050, 1, 650, 1.5), 9555);
         // 180 ms a 16000 Hz, 2 canales, velocidad 0.8 => (180/0.8 ms * 16) * 2 = 3600 * 2 = 7200
         assert_eq!(compute_silence_sample_count(16000, 2, 180, 0.8), 7200);
+    }
+
+    #[test]
+    fn find_espeak_data_parent_selects_dir_with_phontab() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        let partial = dir.path().join("partial");
+        let valid = dir.path().join("valid");
+        std::fs::create_dir_all(&empty).unwrap();
+        std::fs::create_dir_all(partial.join(ESPEAKNG_DATA_DIR_NAME)).unwrap();
+        std::fs::create_dir_all(valid.join(ESPEAKNG_DATA_DIR_NAME)).unwrap();
+        std::fs::write(valid.join(ESPEAKNG_DATA_DIR_NAME).join("phontab"), b"ok").unwrap();
+
+        let found = find_espeak_data_parent(&[empty, partial, valid.clone()]);
+        assert_eq!(found, Some(valid));
     }
 }
