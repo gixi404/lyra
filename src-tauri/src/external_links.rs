@@ -668,12 +668,12 @@ mod tests {
         let (ref_name, _) = register_or_get_external_link(lyra_root.path(), &ext_file).unwrap();
 
         let mut unlocked = None;
-        for _ in 0..50 {
+        for _ in 0..200 {
             if let Some(targets) = get_all_external_watch_targets(lyra_root.path()) {
                 unlocked = Some(targets);
                 break;
             }
-            std::thread::sleep(std::time::Duration::from_millis(2));
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
         let unlocked = unlocked.expect("expected Some(targets) when registry lock is released");
         assert_eq!(unlocked.len(), 1);

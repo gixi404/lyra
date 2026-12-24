@@ -172,11 +172,13 @@ jobs:
           test -s src-tauri/native/linux/libvosk.so
           for deb in src-tauri/target/release/bundle/deb/*.deb; do
             echo "Checking $deb"
-            dpkg -c "$deb" | grep -q 'libvosk\.so'
+            dpkg_listing=$(dpkg -c "$deb")
+            grep -q 'libvosk\.so' <<<"$dpkg_listing"
           done
           for rpm_pkg in src-tauri/target/release/bundle/rpm/*.rpm; do
             echo "Checking $rpm_pkg"
-            rpm -qlp "$rpm_pkg" | grep -q 'libvosk\.so'
+            rpm_listing=$(rpm -qlp "$rpm_pkg")
+            grep -q 'libvosk\.so' <<<"$rpm_listing"
           done
           appimage_found=$(find src-tauri/target/release/bundle/appimage -name 'libvosk.so' | wc -l)
           if [ "$appimage_found" -eq 0 ]; then
@@ -184,7 +186,8 @@ jobs:
               echo "Extracting $appimg to verify libvosk.so"
               tmpdir=$(mktemp -d)
               (cd "$tmpdir" && "$OLDPWD/$appimg" --appimage-extract >/dev/null 2>&1 || true)
-              find "$tmpdir/squashfs-root" -name 'libvosk.so' | grep -q 'libvosk\.so'
+              appimage_listing=$(find "$tmpdir/squashfs-root" -name 'libvosk.so')
+              grep -q 'libvosk\.so' <<<"$appimage_listing"
               rm -rf "$tmpdir"
             done
           fi
