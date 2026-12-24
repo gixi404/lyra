@@ -1578,7 +1578,7 @@ async fn phase6_no_duplicates_across_consecutive_cycles_and_restarts() {
 
     let mock = spawn_mock_drive();
     let client = DriveClient::new_with_base_url(mock.base_url.clone()).unwrap();
-    let (cancel, _cancel_guard) = CycleCancellation::register_new();
+    let cancel = CycleCancellation::new_isolated();
 
     // Ciclo 1: respaldo inicial
     let mut m1 = load_manifest_v3(ws, "dev1", "sub_dup", "u@example.com").unwrap();
@@ -1718,7 +1718,7 @@ async fn phase6_initial_merge_and_backup_adopt_existing_remote_folder_and_note_w
     }
 
     let client = DriveClient::new_with_base_url(mock.base_url.clone()).unwrap();
-    let (cancel, _cancel_guard) = CycleCancellation::register_new();
+    let cancel = CycleCancellation::new_isolated();
 
     // Workspace local tras copy_workspace_contents_isolated_at: mismas rutas, pero IDs locales distintos
     let dir = TempDir::new().unwrap();
@@ -1834,7 +1834,7 @@ async fn phase6_wal_create_folder_409_conflict_adopts_without_duplicate() {
     }
 
     let client = DriveClient::new_with_base_url(mock.base_url.clone()).unwrap();
-    let (cancel, _cancel_guard) = CycleCancellation::register_new();
+    let cancel = CycleCancellation::new_isolated();
 
     let dir = TempDir::new().unwrap();
     let ws = dir.path();

@@ -710,9 +710,20 @@ mod tests {
             crate::external_links::register_or_get_external_link(lyra_root.path(), &ext_file)
                 .unwrap();
 
+        let sync_ext_retry = |w: &mut platform::InotifyWatcher| {
+            for _ in 0..50 {
+                if crate::external_links::get_all_external_watch_targets(lyra_root.path()).is_some() {
+                    w.sync_external_watches(Some(lyra_root.path()));
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            w.sync_external_watches(Some(lyra_root.path()));
+        };
+
         let mut watcher = platform::InotifyWatcher::new().unwrap();
         watcher.add_dir_recursive(&ws_dir, "");
-        watcher.sync_external_watches(Some(lyra_root.path()));
+        sync_ext_retry(&mut watcher);
 
         let drain_events = |w: &mut platform::InotifyWatcher| -> BTreeSet<String> {
             let mut paths = BTreeSet::new();
@@ -738,7 +749,7 @@ mod tests {
         // Simulate full_rescan recovery: clear_watches + add_dir_recursive + sync_external_watches
         watcher.clear_watches();
         watcher.add_dir_recursive(&ws_dir, "");
-        watcher.sync_external_watches(Some(lyra_root.path()));
+        sync_ext_retry(&mut watcher);
 
         fs::write(&ext_file, "v3 tras rescan").unwrap();
         let paths_after = drain_events(&mut watcher);
@@ -762,7 +773,19 @@ mod tests {
             crate::external_links::register_or_get_external_link(lyra_root.path(), &ext_file)
                 .unwrap();
 
-        let snap1 = fallback::collect_snapshot(&ws_dir, Some(lyra_root.path()), None);
+        let collect_with_retry = |prev: Option<&HashMap<String, (u64, u128)>>| {
+            let mut snap = fallback::collect_snapshot(&ws_dir, Some(lyra_root.path()), prev);
+            for _ in 0..50 {
+                if snap.contains_key(&ref_name) {
+                    return snap;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+                snap = fallback::collect_snapshot(&ws_dir, Some(lyra_root.path()), prev);
+            }
+            snap
+        };
+
+        let snap1 = collect_with_retry(None);
         assert!(
             snap1.contains_key(&ref_name),
             "fallback snapshot must include external link {ref_name}"
@@ -770,7 +793,7 @@ mod tests {
 
         // Modify external file with different length so signature changes even within same mtime tick
         fs::write(&ext_file, "v2 modificado externamente con distinta longitud").unwrap();
-        let snap2 = fallback::collect_snapshot(&ws_dir, Some(lyra_root.path()), Some(&snap1));
+        let snap2 = collect_with_retry(Some(&snap1));
         assert_ne!(
             snap1.get(&ref_name),
             snap2.get(&ref_name),

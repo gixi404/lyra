@@ -784,9 +784,15 @@ mod tests {
 
         // Crear lyra.desktop
         std::fs::write(app_dir.join("lyra.desktop"), "[Desktop Entry]\nName=Lyra").unwrap();
-        assert_eq!(
-            find_lyra_desktop_file_in_dirs(std::slice::from_ref(&app_dir)),
-            Some("lyra.desktop".to_string())
+        let found = find_lyra_desktop_file_in_dirs(std::slice::from_ref(&app_dir));
+        #[cfg(target_os = "linux")]
+        assert_eq!(found, Some("lyra.desktop".to_string()));
+        #[cfg(not(target_os = "linux"))]
+        assert!(
+            found
+                .as_deref()
+                .is_some_and(|name| name.eq_ignore_ascii_case("lyra.desktop")),
+            "Esperaba lyra.desktop (insensible a mayúsculas en macOS/Windows), obtuvo {found:?}"
         );
     }
 

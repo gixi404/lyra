@@ -1057,6 +1057,16 @@ impl CycleCancellation {
         (token, CycleRegistrationGuard { cycle_id })
     }
 
+    #[cfg(test)]
+    pub fn new_isolated() -> Arc<Self> {
+        let cycle_id = NEXT_CYCLE_ID.fetch_add(1, Ordering::SeqCst);
+        Arc::new(Self {
+            cycle_id,
+            cancelled: AtomicBool::new(false),
+            notify: tokio::sync::Notify::new(),
+        })
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.cancelled.load(Ordering::SeqCst)
     }
