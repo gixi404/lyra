@@ -5,9 +5,14 @@
 //! (`%USERPROFILE%\Documents\lyra`).
 
 use serde::Serialize;
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
+use std::path::Path;
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+use std::path::PathBuf;
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 pub const APP_IDENTIFIER: &str = "com.lyra.dev";
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
@@ -29,16 +34,19 @@ where
     args.into_iter().skip(1).any(|a| a.as_ref() == "--cleanup-user-data")
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn is_lyra_desktop_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.ends_with(".desktop") && (lower.contains("lyra") || lower == "com.lyra.dev.desktop")
 }
 
+#[cfg(any(target_os = "linux", test))]
 pub fn is_lyra_autostart_filename(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     lower.contains("lyra") || lower.contains("com.lyra.dev")
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn is_lyra_desktop_entry_token(token: &str) -> bool {
     let lower = token.trim().to_ascii_lowercase();
     lower.ends_with(".desktop") && (lower.contains("lyra") || lower == "com.lyra.dev.desktop")
@@ -46,6 +54,7 @@ fn is_lyra_desktop_entry_token(token: &str) -> bool {
 
 /// Elimina únicamente las referencias a archivos `.desktop` de Lyra dentro de un
 /// `mimeapps.list`, preservando secciones, comentarios y asociaciones de otras apps.
+#[cfg(any(target_os = "linux", test))]
 pub fn strip_lyra_from_mimeapps_content(content: &str) -> (String, bool) {
     let mut out_lines: Vec<String> = Vec::new();
     let mut changed = false;
@@ -98,6 +107,7 @@ pub fn strip_lyra_from_mimeapps_content(content: &str) -> (String, bool) {
     (result, changed)
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn remove_matching_files_in_dir<F>(
     dir: &Path,
     predicate: F,
@@ -138,6 +148,7 @@ fn remove_matching_files_in_dir<F>(
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "windows", test))]
 fn remove_dir_if_exists(dir: &Path, report: &mut CleanupReport) {
     if !dir.exists() {
         return;
@@ -150,6 +161,7 @@ fn remove_dir_if_exists(dir: &Path, report: &mut CleanupReport) {
     }
 }
 
+#[cfg(any(target_os = "linux", test))]
 fn clean_mimeapps_file(mimeapps_path: &Path, report: &mut CleanupReport) {
     let Ok(content) = fs::read_to_string(mimeapps_path) else {
         return;
@@ -168,6 +180,7 @@ fn clean_mimeapps_file(mimeapps_path: &Path, report: &mut CleanupReport) {
 
 /// Elimina lanzadores `.desktop`, entradas de `mimeapps.list` y archivos de `autostart`
 /// de usuario en Linux, sin tocar cachés ni `~/Documents/lyra`.
+#[cfg(any(target_os = "linux", test))]
 pub fn cleanup_linux_os_integration_at(
     data_home: &Path,
     config_home: &Path,
@@ -188,6 +201,7 @@ pub fn cleanup_linux_os_integration_at(
 
 /// Limpieza completa en Linux: integración con el SO + cachés/configuración/datos de la app
 /// (`com.lyra.dev`). Nunca recibe ni toca `~/Documents/lyra`.
+#[cfg(any(target_os = "linux", test))]
 pub fn cleanup_linux_user_data_at(
     data_home: &Path,
     config_home: &Path,
@@ -202,7 +216,7 @@ pub fn cleanup_linux_user_data_at(
     report
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 fn linux_xdg_dirs_from_env() -> Option<(PathBuf, PathBuf, PathBuf)> {
     let home = std::env::var_os("HOME").map(PathBuf::from)?;
     let data_home = std::env::var_os("XDG_DATA_HOME")
