@@ -130,18 +130,23 @@ export function reconcileManifest(existingManifest, expectedVersion, releaseNote
     const expectedInfo = platformAssetMap[pkgName];
     if (!expectedInfo) continue;
 
+    const expectedUrl = `https://github.com/gixi404/lyra/releases/download/v${expectedVersion}/${expectedInfo.binary.name}`;
     const currentEntry = manifest.platforms[platformKey];
     if (!currentEntry || !currentEntry.url || !currentEntry.signature) {
       const sigContent = getSigContent(expectedInfo.sig.name);
       manifest.platforms[platformKey] = {
         signature: sigContent,
-        url: expectedInfo.binary.url,
+        url: expectedUrl,
       };
       wasModified = true;
     } else {
       const expectedSig = getSigContent(expectedInfo.sig.name);
       if (currentEntry.signature.trim() !== expectedSig.trim()) {
         currentEntry.signature = expectedSig;
+        wasModified = true;
+      }
+      if (currentEntry.url !== expectedUrl) {
+        currentEntry.url = expectedUrl;
         wasModified = true;
       }
     }

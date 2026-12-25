@@ -150,6 +150,36 @@ test("reconcileManifest: does not modify manifest when all platforms and signatu
   assert.equal(result.wasModified, false);
 });
 
+test("reconcileManifest: normalizes draft untagged asset URLs to canonical version tag URLs", () => {
+  const draftAssets = sampleValidAssets.map(asset => ({
+    ...asset,
+    url: `https://github.com/gixi404/lyra/releases/download/untagged-8745355aec50e74ccbdb/${asset.name}`,
+  }));
+  const assetMap = validateReleaseAssets(draftAssets);
+  const { manifest, wasModified } = reconcileManifest(null, "2.0.29", "Notes", assetMap, getSigMock);
+
+  assert.equal(wasModified, true);
+  assert.equal(
+    manifest.platforms["linux-x86_64"].url,
+    "https://github.com/gixi404/lyra/releases/download/v2.0.29/Lyra_2.0.29_amd64.AppImage"
+  );
+  assert.ok(validateManifest(manifest, "2.0.29", assetMap, {
+    publicKey: testKeys.publicKey,
+    getBinaryData: (name: string) => mockInstallerData[name],
+  }));
+
+  // Also repairs an existing manifest that already contains an untagged draft URL
+  const staleManifest = JSON.parse(JSON.stringify(manifest));
+  staleManifest.platforms["linux-x86_64"].url =
+    "https://github.com/gixi404/lyra/releases/download/untagged-8745355aec50e74ccbdb/Lyra_2.0.29_amd64.AppImage";
+  const healed = reconcileManifest(staleManifest, "2.0.29", "Notes", assetMap, getSigMock);
+  assert.equal(healed.wasModified, true);
+  assert.equal(
+    healed.manifest.platforms["linux-x86_64"].url,
+    "https://github.com/gixi404/lyra/releases/download/v2.0.29/Lyra_2.0.29_amd64.AppImage"
+  );
+});
+
 test("validateManifest: validates a 100% correct manifest and rejects invalid ones", () => {
   const assetMap = validateReleaseAssets(sampleValidAssets);
   const { manifest } = reconcileManifest(null, "2.0.29", "Notes", assetMap, getSigMock);
